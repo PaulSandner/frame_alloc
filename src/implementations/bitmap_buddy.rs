@@ -279,6 +279,8 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
             return Err(AllocError::RequestTooLarge);
         }
         let result = self.alloc_order(order);
+        #[cfg(audit)]
+        self.audit();
         result
     }
 
@@ -300,6 +302,8 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
         {
             unsafe { self.dealloc_order(order, phys) };
         }
+        #[cfg(audit)]
+        self.audit();
     }
 
     #[inline]
@@ -403,8 +407,9 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
                 } else {
                     // Buddy allocated — mark this block free.
                     let new = old | (1usize << i_bit);
-                    if let Ok(_) =
-                        cell.compare_exchange_weak(old, new, Ordering::AcqRel, Ordering::Acquire)
+                    if cell
+                        .compare_exchange_weak(old, new, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
                     {
                         return;
                     }
@@ -532,6 +537,112 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
         let bitmap_words = alloc_bitmap_words_for(total, ORDERS);
         let bitmap_bytes = bitmap_words * size_of::<usize>();
         bitmap_bytes.div_ceil(self.base_frame.bytes())
+    }
+
+    /// Full structural-invariant check, run after every op under `--cfg audit`
+    /// (test builds only). The bitmap is lock-free, so this reads `Relaxed` and is
+    /// only meaningful for the sequential audit tests (`--skip concurrent`).
+    ///
+    /// Asserts the invariants the split/merge machinery is responsible for:
+    ///
+    /// * **valid bits** — every set bit is a real block index, never a stray bit
+    ///   in the padding tail of an order's last word;
+    /// * **merge completeness** — no block and its buddy are both free at the same
+    ///   order; they must have coalesced into the parent. This is *stronger* than
+    ///   the list-buddy audit can assert: the bitmap always merges, whereas the
+    ///   list registers adjacent buddies without merging, so the list can only
+    ///   forbid overlap, not adjacency;
+    /// * **no overlap** — expanded to byte intervals, free blocks across all
+    ///   orders are pairwise disjoint (catches a sub-block aliased inside a larger
+    ///   free block);
+    /// * the free total never exceeds the allocatable capacity.
+    #[cfg(audit)]
+    fn audit(&self) {
+        let base_bytes = self.base_frame.bytes();
+        let total_frames = self.total_frames.load(Relaxed);
+        if total_frames == 0 {
+            return; // not initialised yet
+        }
+
+        let mut blocks: alloc::vec::Vec<(usize, usize)> = alloc::vec::Vec::new();
+
+        for k in 0..ORDERS {
+            let n_blocks = total_frames.div_ceil(1 << k);
+            let off = self.order_word_offsets[k].load(Relaxed);
+            let n_words = self.bitmap_lens[k].load(Relaxed);
+            let block_size = base_bytes << k;
+            for wi in 0..n_words {
+                let mut bits = unsafe { self.bitmap_word(off + wi) }.load(Relaxed);
+                while bits != 0 {
+                    let block_i = wi * usize::BITS as usize + bits.trailing_zeros() as usize;
+                    bits &= bits - 1; // clear lowest set bit
+
+                    assert!(
+                        block_i < n_blocks,
+                        "audit: stray free bit at order {k}, block {block_i} \
+                         ({n_blocks} blocks at this order)"
+                    );
+
+                    // Merge completeness: below the top order, a free block's
+                    // buddy must not also be free.
+                    if k + 1 < ORDERS {
+                        let buddy = block_i ^ 1;
+                        if buddy < n_blocks {
+                            let (bw, bb) = self.bit_addr(k, buddy);
+                            let buddy_free =
+                                (unsafe { self.bitmap_word(bw) }.load(Relaxed) >> bb) & 1 == 1;
+                            assert!(
+                                !buddy_free,
+                                "audit: order-{k} buddies {block_i} and {buddy} both free \
+                                 (should have merged)"
+                            );
+                        }
+                    }
+
+                    let phys = self.block_to_phys(block_i, k);
+                    blocks.push((phys, phys + block_size));
+                }
+            }
+        }
+
+        // No two free blocks may overlap (adjacency is fine).
+        blocks.sort_unstable_by_key(|&(start, _)| start);
+        for w in blocks.windows(2) {
+            assert!(
+                w[0].1 <= w[1].0,
+                "audit: overlapping free blocks [{:#x},{:#x}) and [{:#x},{:#x})",
+                w[0].0,
+                w[0].1,
+                w[1].0,
+                w[1].1
+            );
+        }
+
+        // The free total can never exceed the allocatable (non-bitmap) capacity.
+        // Compute the reserved bitmap frames inline so `audit` needs no stats/test
+        // introspection.
+        let bitmap_words = alloc_bitmap_words_for(total_frames, ORDERS);
+        let reserved = (bitmap_words * size_of::<usize>()).div_ceil(base_bytes);
+        let free: usize = blocks.iter().map(|&(s, e)| e - s).sum();
+        let allocatable = (total_frames - reserved) * base_bytes;
+        assert!(
+            free <= allocatable,
+            "audit: free bytes {free:#x} exceed allocatable capacity {allocatable:#x}"
+        );
+    }
+
+    /// Test-only corruption hooks used by the audit non-vacuity tests to prove
+    /// `audit` actually rejects a broken bitmap (rather than passing vacuously).
+    #[cfg(all(test, audit))]
+    pub(crate) fn corrupt_set_free_bit(&self, order: usize, block_i: usize) {
+        let (w, b) = self.bit_addr(order, block_i);
+        unsafe { self.bitmap_word(w) }.fetch_or(1usize << b, Relaxed);
+    }
+
+    /// Test-only: run the structural audit on demand (see [`Self::audit`]).
+    #[cfg(all(test, audit))]
+    pub(crate) fn run_audit(&self) {
+        self.audit();
     }
 }
 

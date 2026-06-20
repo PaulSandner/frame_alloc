@@ -1,0 +1,288 @@
+//! Black-box API conformance suite.
+//!
+//! Every test here is written against the public `PhysicalAllocator` +
+//! `RegionInit` + `AllocatorStats` contract and instantiated for all three
+//! allocators via [`conformance_suite!`], so each implementation is held to one
+//! identical spec (differential conformance).
+//!
+//! Assertions are *report-derived* — they read `free_bytes`/`total_bytes` from
+//! the allocator rather than hard-coding capacity constants — so allocators that
+//! carve metadata out of the managed pool (e.g. the bitmap buddy's in-pool
+//! bitmap) pass without special-casing.
+//!
+//! `AllocatorStats` is gated behind the `stats` feature, so this whole file is
+//! too; run with `cargo test --features stats`. Implementation-specific
+//! behaviour lives in the white-box unit tests under `src/tests`.
+#![cfg(feature = "stats")]
+
+mod common;
+
+use common::{N1, OwnedRegion, PS_64, PS_256, TestProvenance, n};
+use frame_alloc::{
+    AllocError, AllocatorStats, BitmapBuddyAllocator, FreeListAllocator, ListBuddyAllocator,
+    PageSize, PhysRange, PhysicalAllocator, RegionInit,
+};
+
+/// Page size below the base frame — must be rejected before any pool access.
+const PS_32: PageSize = PageSize::from_log2(5);
+
+/// Generate the full conformance suite for one allocator. `$make` is a closure
+/// `Fn(PageSize) -> A` returning a freshly-constructed (un-initialised)
+/// allocator.
+macro_rules! conformance_suite {
+    ($name:ident, $make:expr) => {
+        mod $name {
+            use super::*;
+            use core::sync::atomic::{AtomicUsize, Ordering};
+            use std::collections::HashSet;
+            use std::sync::Arc;
+            use std::thread;
+            use std::vec::Vec;
+
+            /// Build an `$frames`-frame, fully-usable pool aligned to the max
+            /// block (so buddy registration is deterministic), binding `$a` to
+            /// the allocator and `$region` to the backing memory (kept alive for
+            /// the rest of the scope). 
+            macro_rules! pool {
+                ($a:ident, $region:ident, $frames:expr) => {
+                    let fs = PS_64.bytes();
+                    let $region = OwnedRegion::new(fs * ($frames), PS_256.bytes());
+                    let $a = ($make)(PS_64);
+                    unsafe { $a.init_region($region.addr(), $region.as_mut_ptr(), fs * ($frames)) };
+                };
+            }
+
+            #[test]
+            fn alloc_is_frame_aligned_and_roundtrips() {
+                let fs = PS_64.bytes();
+                pool!(a, _region, 8);
+                let before = a.free_bytes();
+
+                let p = a.allocate_physical(PS_64, N1).expect("single-frame alloc");
+                assert_eq!(p % fs, 0, "address {p:#x} not frame-aligned");
+                assert_eq!(
+                    a.free_bytes(),
+                    before - fs,
+                    "exactly one frame leaves the free pool"
+                );
+
+                unsafe { a.deallocate_physical(PS_64, N1, p) };
+                assert_eq!(a.free_bytes(), before, "free pool restored after dealloc");
+            }
+
+            #[test]
+            fn total_bytes_stable_across_alloc() {
+                pool!(a, _region, 8);
+                let total = a.total_bytes();
+                assert!(a.free_bytes() <= total, "free can never exceed total");
+                assert!(
+                    a.largest_free_bytes() <= total,
+                    "largest free block can never exceed total"
+                );
+
+                let p = a.allocate_physical(PS_64, N1).expect("alloc");
+                assert_eq!(
+                    a.total_bytes(),
+                    total,
+                    "total_bytes must not shrink on alloc"
+                );
+                unsafe { a.deallocate_physical(PS_64, N1, p) };
+                assert_eq!(a.total_bytes(), total, "total_bytes unaffected by dealloc");
+            }
+
+            #[test]
+            fn drain_to_empty_then_recover() {
+                let fs = PS_64.bytes();
+                pool!(a, _region, 8);
+                let capacity = a.free_bytes();
+
+                let mut held = Vec::new();
+                while let Ok(p) = a.allocate_physical(PS_64, N1) {
+                    held.push(p);
+                }
+                assert_eq!(a.free_bytes(), 0, "drained pool reports zero free");
+                assert_eq!(a.largest_free_bytes(), 0, "nothing left to hand out");
+                assert_eq!(
+                    held.len() * fs,
+                    capacity,
+                    "drained exactly the free capacity"
+                );
+
+                for p in held {
+                    unsafe { a.deallocate_physical(PS_64, N1, p) };
+                }
+                assert_eq!(a.free_bytes(), capacity, "every frame recovered (no leak)");
+            }
+
+            #[test]
+            fn page_size_below_base_is_invalid() {
+                pool!(a, _region, 4);
+                assert_eq!(
+                    a.allocate_physical(PS_32, N1),
+                    Err(AllocError::InvalidPageSize)
+                );
+            }
+
+            #[test]
+            fn oversized_request_errors() {
+                pool!(a, _region, 8);
+                // Far more frames than any pool could hold: a buddy rejects it as
+                // RequestTooLarge, a list as OutOfMemory — both are errors.
+                assert!(a.allocate_physical(PS_64, n(1 << 40)).is_err());
+            }
+
+            #[test]
+            fn holes_are_never_handed_out() {
+                let fb = PS_64.bytes();
+                let region = OwnedRegion::new(fb * 16, PS_256.bytes());
+                let base = region.addr();
+                let a = ($make)(PS_64);
+                // Frames [0,4) and [12,16) usable; [4,12) reserved.
+                let usable = [
+                    PhysRange { base, len: 4 * fb },
+                    PhysRange {
+                        base: base + 12 * fb,
+                        len: 4 * fb,
+                    },
+                ];
+                unsafe { a.init(base, region.as_mut_ptr(), fb * 16, &usable) };
+
+                let (hole_lo, hole_hi) = (base + 4 * fb, base + 12 * fb);
+                while let Ok(p) = a.allocate_physical(PS_64, N1) {
+                    assert!(
+                        !(hole_lo..hole_hi).contains(&p),
+                        "handed out a reserved hole frame {p:#x}"
+                    );
+                }
+            }
+
+            #[test]
+            fn add_usable_grows_free_pool() {
+                let fb = PS_64.bytes();
+                let region = OwnedRegion::new(fb * 16, PS_256.bytes());
+                let base = region.addr();
+                let a = ($make)(PS_64);
+                let usable = [
+                    PhysRange { base, len: 4 * fb },
+                    PhysRange {
+                        base: base + 12 * fb,
+                        len: 4 * fb,
+                    },
+                ];
+                unsafe { a.init(base, region.as_mut_ptr(), fb * 16, &usable) };
+                let before = a.free_bytes();
+
+                // Activate the previously-reserved hole [4,12).
+                unsafe { a.add_usable(base + 4 * fb, 8 * fb) };
+                assert_eq!(
+                    a.free_bytes(),
+                    before + 8 * fb,
+                    "activating the hole adds exactly its frames"
+                );
+            }
+
+            #[test]
+            fn concurrent_alloc_no_duplicates() {
+                const N_THREADS: usize = 8;
+                const N_FRAMES: usize = 64;
+                let fs = PS_64.bytes();
+                let region = OwnedRegion::new(fs * N_FRAMES, PS_256.bytes());
+                let a = Arc::new(($make)(PS_64));
+                unsafe { a.init_region(region.addr(), region.as_mut_ptr(), fs * N_FRAMES) };
+
+                // Allocatable frames (excludes any in-pool metadata reservation).
+                let capacity = a.free_bytes() / fs;
+
+                // The buddies' relaxed-peek fast path can return a spurious
+                // OutOfMemory while a block is mid-split, so threads retry until
+                // every allocatable frame is provably accounted for.
+                let handed_out = Arc::new(AtomicUsize::new(0));
+                let handles: Vec<_> = (0..N_THREADS)
+                    .map(|_| {
+                        let a = Arc::clone(&a);
+                        let handed_out = Arc::clone(&handed_out);
+                        thread::spawn(move || {
+                            let mut local = Vec::new();
+                            loop {
+                                match a.allocate_physical(PS_64, N1) {
+                                    Ok(addr) => {
+                                        handed_out.fetch_add(1, Ordering::Relaxed);
+                                        local.push(addr);
+                                    }
+                                    Err(_) => {
+                                        if handed_out.load(Ordering::Relaxed) >= capacity {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            local
+                        })
+                    })
+                    .collect();
+
+                let all: Vec<usize> = handles
+                    .into_iter()
+                    .flat_map(|h| h.join().unwrap())
+                    .collect();
+                let unique: HashSet<usize> = all.iter().copied().collect();
+                assert_eq!(unique.len(), all.len(), "duplicate addresses allocated");
+                assert_eq!(all.len(), capacity, "wrong total number of frames");
+
+                for addr in unique {
+                    unsafe { a.deallocate_physical(PS_64, N1, addr) };
+                }
+                assert_eq!(a.free_bytes(), capacity * fs, "pool fully reassembled");
+            }
+
+            #[test]
+            fn concurrent_alloc_dealloc_churn() {
+                // A pool much smaller than the thread count forces every alloc to
+                // race against other threads' concurrent deallocs.
+                const N_THREADS: usize = 8;
+                const N_FRAMES: usize = 4;
+                const ITERS: usize = 4000;
+                let fs = PS_64.bytes();
+                let region = OwnedRegion::new(fs * N_FRAMES, PS_256.bytes());
+                let a = Arc::new(($make)(PS_64));
+                unsafe { a.init_region(region.addr(), region.as_mut_ptr(), fs * N_FRAMES) };
+                let before = a.free_bytes();
+
+                let handles: Vec<_> = (0..N_THREADS)
+                    .map(|_| {
+                        let a = Arc::clone(&a);
+                        thread::spawn(move || {
+                            for _ in 0..ITERS {
+                                loop {
+                                    if let Ok(p) = a.allocate_physical(PS_64, N1) {
+                                        unsafe { a.deallocate_physical(PS_64, N1, p) };
+                                        break;
+                                    }
+                                }
+                            }
+                        })
+                    })
+                    .collect();
+                for h in handles {
+                    h.join().unwrap();
+                }
+
+                assert_eq!(
+                    a.free_bytes(),
+                    before,
+                    "every alloc matched by a dealloc; no leak"
+                );
+            }
+        }
+    };
+}
+
+conformance_suite!(list_buddy, |ps: PageSize| {
+    ListBuddyAllocator::<3, TestProvenance>::new(ps)
+});
+conformance_suite!(free_list, |ps: PageSize| {
+    FreeListAllocator::<TestProvenance>::new(ps)
+});
+conformance_suite!(bitmap_buddy, |ps: PageSize| {
+    BitmapBuddyAllocator::<3>::new(ps)
+});

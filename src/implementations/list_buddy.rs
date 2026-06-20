@@ -106,7 +106,7 @@ pub struct ListBuddyAllocator<const ORDERS: usize, P: Provenance> {
     lists: [OrderList; ORDERS],
     /// Total base-frames ever registered, for [`AllocatorStats::total_bytes`].
     /// Written single-threaded at init; read for diagnostics. Stats-only.
-    #[cfg(any(feature = "stats", test))]
+    #[cfg(any(feature = "stats", test, audit))]
     capacity_frames: core::sync::atomic::AtomicUsize,
     _provenance: PhantomData<P>,
 }
@@ -130,7 +130,7 @@ impl<const ORDERS: usize, P: Provenance> ListBuddyAllocator<ORDERS, P> {
         Self {
             base,
             lists: [const { OrderList::new() }; ORDERS],
-            #[cfg(any(feature = "stats", test))]
+            #[cfg(any(feature = "stats", test, audit))]
             capacity_frames: core::sync::atomic::AtomicUsize::new(0),
             _provenance: PhantomData,
         }
@@ -160,7 +160,7 @@ impl<const ORDERS: usize, P: Provenance> ListBuddyAllocator<ORDERS, P> {
             base.checked_add(len).is_some(),
             "add_region: base + len overflows"
         );
-        #[cfg(any(feature = "stats", test))]
+        #[cfg(any(feature = "stats", test, audit))]
         self.capacity_frames
             .fetch_add(len / base_bytes, Ordering::Relaxed);
 
@@ -197,7 +197,7 @@ impl<const ORDERS: usize, P: Provenance> ListBuddyAllocator<ORDERS, P> {
             return Err(AllocError::RequestTooLarge);
         }
         let result = self.alloc_order(order);
-        #[cfg(all(test, audit))]
+        #[cfg(audit)]
         self.audit();
         result
     }
@@ -220,7 +220,7 @@ impl<const ORDERS: usize, P: Provenance> ListBuddyAllocator<ORDERS, P> {
         {
             unsafe { self.dealloc_order(order, phys) };
         }
-        #[cfg(all(test, audit))]
+        #[cfg(audit)]
         self.audit();
     }
 
@@ -374,7 +374,7 @@ impl<const ORDERS: usize, P: Provenance> ListBuddyAllocator<ORDERS, P> {
     ///   double-frees (which this allocator does not detect inline) and any list
     ///   corruption that aliases a block into two places;
     /// * the free total never exceeds the registered capacity.
-    #[cfg(all(test, audit))]
+    #[cfg(audit)]
     fn audit(&self) {
         let base_bytes = self.base.bytes();
         let mut blocks: alloc::vec::Vec<(usize, usize)> = alloc::vec::Vec::new();
@@ -417,6 +417,26 @@ impl<const ORDERS: usize, P: Provenance> ListBuddyAllocator<ORDERS, P> {
             free <= capacity,
             "audit: free bytes {free:#x} exceed registered capacity {capacity:#x}"
         );
+    }
+
+    /// Test-only corruption hook used by the audit non-vacuity tests: register a
+    /// block at `phys` in order `order`'s list directly. Passing an address that
+    /// is not aligned to that order's block size lets a test prove `audit` rejects
+    /// it. The caller must own `phys` (drain the pool first) so the node write is
+    /// sound.
+    #[cfg(all(test, audit))]
+    pub(crate) fn corrupt_push_block(&self, order: usize, phys: usize) {
+        // SAFETY: caller guarantees `phys` is exclusively-owned node storage.
+        let nn: NonNull<BuddyNode> = unsafe { P::create(phys) }.cast();
+        self.lists[order].lock.acquire();
+        unsafe { self.lists[order].push_locked(nn.as_ptr(), phys) };
+        self.lists[order].lock.release();
+    }
+
+    /// Test-only: run the structural audit on demand (see [`Self::audit`]).
+    #[cfg(all(test, audit))]
+    pub(crate) fn run_audit(&self) {
+        self.audit();
     }
 }
 

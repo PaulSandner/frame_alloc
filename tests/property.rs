@@ -1,10 +1,10 @@
 //! Property / oracle tests: randomised alloc/free sequences checked against an
 //! independent reference model of frame occupancy.
 //!
-//! This test checks each allocator against a model built from first
-//! principles (a set of occupied frame addresses), so any genuine aliasing,
-//! out-of-range, or leak bug is caught regardless of how the allocator is
-//! implemented.
+//! This is a black-box test over the public `PhysicalAllocator` + `RegionInit`
+//! API: every allocator is held to the *same* model built from first principles
+//! (a set of occupied frame addresses), so any genuine aliasing, out-of-range, or
+//! leak bug is caught regardless of how the allocator is implemented.
 //!
 //! The model-checked invariants, on every operation:
 //!
@@ -12,20 +12,25 @@
 //!   allocation already holds. This is the cardinal allocator bug; the occupancy
 //!   set catches it directly, with a wide detection window (frames stay marked for
 //!   as long as the allocation is live).
-//! * **In range** — every returned frame lies inside the registered pool.
+//! * **In range** — every returned frame lies inside a usable range (never in a
+//!   reserved hole or outside the pool).
 //! * **Frame alignment** — every returned address is base-frame aligned.
 //! * **Conservation** — after freeing everything, the full allocatable count is
-//!   recoverable (nothing leaked).
+//!   recoverable (nothing leaked). The allocatable count is *measured* up front by
+//!   draining the fresh pool, so allocators that carve metadata out of the pool
+//!   (e.g. the bitmap buddy's in-pool bitmap) are handled without special-casing.
 //!
 //! Requests use power-of-two frame counts, so a buddy's power-of-two rounding and
 //! a list's exact sizing both consume exactly `count` contiguous frames — keeping
 //! the oracle allocator-agnostic.
 
-extern crate std;
+mod common;
 
-use crate::allocator::PhysRange;
-use crate::tests::common::{HhdmProvenance, OwnedRegion, TestProvenance, n};
-use crate::{FreeListAllocator, ListBuddyAllocator, PageSize, PhysicalAllocator, RegionInit};
+use common::{HhdmProvenance, OwnedRegion, TestProvenance, n};
+use frame_alloc::{
+    BitmapBuddyAllocator, FreeListAllocator, ListBuddyAllocator, PageSize, PhysRange,
+    PhysicalAllocator, RegionInit,
+};
 use std::collections::HashSet;
 
 const BASE: PageSize = PageSize::from_log2(6);
@@ -46,6 +51,22 @@ fn max_block() -> usize {
     BASE.bytes() << (ORDERS - 1)
 }
 
+/// Drain every order-0 frame the (freshly-initialised) pool can hand out, count
+/// them, and return them all so the pool is fully free again. This is the
+/// allocatable capacity the conservation check measures against — independent of
+/// any metadata the allocator reserves inside the pool.
+fn measure_capacity<A: PhysicalAllocator>(a: &A) -> usize {
+    let mut drained = Vec::new();
+    while let Ok(addr) = a.allocate_physical(BASE, n(1)) {
+        drained.push(addr);
+    }
+    let count = drained.len();
+    for addr in drained {
+        unsafe { a.deallocate_physical(BASE, n(1), addr) };
+    }
+    count
+}
+
 /// Drive `a` through a randomised power-of-two alloc/free churn seeded by `seed`,
 /// checking the occupancy invariants on every step. `usable` is the set of
 /// `[lo, hi)` byte ranges that may legitimately be handed out (one entry for a
@@ -56,8 +77,11 @@ fn max_block() -> usize {
 /// replayed under several seeds.
 fn oracle_churn<A: PhysicalAllocator>(a: &A, usable: &[(usize, usize)], seed: u64) {
     let fb = BASE.bytes();
+    let capacity = measure_capacity(a);
+    assert!(capacity > 0, "pool has no allocatable frames");
+
     let mut occupied: HashSet<usize> = HashSet::new();
-    let mut live: std::vec::Vec<(usize, usize)> = std::vec::Vec::new();
+    let mut live: Vec<(usize, usize)> = Vec::new();
     let mut rng = seed;
     let mut next = || {
         rng ^= rng << 13;
@@ -101,19 +125,19 @@ fn oracle_churn<A: PhysicalAllocator>(a: &A, usable: &[(usize, usize)], seed: u6
         }
     }
 
-    // Conservation: free everything still live, then confirm full recovery.
+    // Conservation: free everything still live, then confirm full recovery
+    // against the capacity measured before the churn.
     for &(addr, count) in &live {
         unsafe { a.deallocate_physical(BASE, n(count), addr) };
     }
-    let mut recovered: std::vec::Vec<usize> = std::vec::Vec::new();
+    let mut recovered: Vec<usize> = Vec::new();
     while let Ok(addr) = a.allocate_physical(BASE, n(1)) {
         recovered.push(addr);
     }
-    let expected: usize = usable.iter().map(|&(lo, hi)| (hi - lo) / fb).sum();
     assert_eq!(
         recovered.len(),
-        expected,
-        "frames leaked: recovered {} of {expected}",
+        capacity,
+        "frames leaked: recovered {} of {capacity}",
         recovered.len()
     );
 
@@ -124,90 +148,8 @@ fn oracle_churn<A: PhysicalAllocator>(a: &A, usable: &[(usize, usize)], seed: u6
     }
 }
 
-#[test]
-fn list_buddy_matches_occupancy_oracle() {
-    let region = OwnedRegion::new(FRAMES * BASE.bytes(), max_block());
-    let a = ListBuddyAllocator::<ORDERS, TestProvenance>::new(BASE);
-    unsafe {
-        a.init_region(
-            region.addr(),
-            region.addr() as *mut u8,
-            FRAMES * BASE.bytes(),
-        )
-    };
-    let usable = [(region.addr(), region.addr() + FRAMES * BASE.bytes())];
-    for &seed in &SEEDS {
-        oracle_churn(&a, &usable, seed);
-    }
-}
-
-#[test]
-fn list_buddy_matches_occupancy_oracle_hhdm() {
-    let span = FRAMES * BASE.bytes();
-    let region = OwnedRegion::new(span, max_block());
-    let virt = region.addr();
-    let phys_base = region.phys_addr();
-    let a = ListBuddyAllocator::<ORDERS, HhdmProvenance>::new(BASE);
-    unsafe {
-        a.init(
-            phys_base,
-            virt as *mut u8,
-            span,
-            &[PhysRange {
-                base: phys_base,
-                len: span,
-            }],
-        )
-    };
-    let usable = [(phys_base, phys_base + span)];
-    for &seed in &SEEDS {
-        oracle_churn(&a, &usable, seed);
-    }
-}
-
-#[test]
-fn free_list_matches_occupancy_oracle() {
-    let region = OwnedRegion::new(FRAMES * BASE.bytes(), max_block());
-    let a = FreeListAllocator::<TestProvenance>::new(BASE);
-    unsafe {
-        a.init_region(
-            region.addr(),
-            region.addr() as *mut u8,
-            FRAMES * BASE.bytes(),
-        )
-    };
-    let usable = [(region.addr(), region.addr() + FRAMES * BASE.bytes())];
-    for &seed in &SEEDS {
-        oracle_churn(&a, &usable, seed);
-    }
-}
-
-#[test]
-fn free_list_matches_occupancy_oracle_hhdm() {
-    let span = FRAMES * BASE.bytes();
-    let region = OwnedRegion::new(span, max_block());
-    let virt = region.addr();
-    let phys_base = region.phys_addr();
-    let a = FreeListAllocator::<HhdmProvenance>::new(BASE);
-    unsafe {
-        a.init(
-            phys_base,
-            virt as *mut u8,
-            span,
-            &[PhysRange {
-                base: phys_base,
-                len: span,
-            }],
-        )
-    };
-    let usable = [(phys_base, phys_base + span)];
-    for &seed in &SEEDS {
-        oracle_churn(&a, &usable, seed);
-    }
-}
-
 /// Build a holed span: a max-block-aligned region of `total` frames with a hole
-/// punched at `[hole_lo_frame, hole_hi_frame)`. Returns the two usable byte
+/// punched at `[hole_lo, hole_hi)` (in frames). Returns the two usable byte
 /// ranges (sorted) for the oracle to validate against.
 fn holed_usable(base: usize, total: usize, hole_lo: usize, hole_hi: usize) -> [(usize, usize); 2] {
     let fb = BASE.bytes();
@@ -217,26 +159,102 @@ fn holed_usable(base: usize, total: usize, hole_lo: usize, hole_hi: usize) -> [(
     ]
 }
 
-#[test]
-fn list_buddy_matches_occupancy_oracle_holed() {
-    // Hole straddling the interior; both sides max-block aligned so merges work.
-    let (hlo, hhi) = (64, 96);
-    let region = OwnedRegion::new(FRAMES * BASE.bytes(), max_block());
-    let base = region.addr();
+fn holed_ranges(base: usize, total: usize, hole_lo: usize, hole_hi: usize) -> [PhysRange; 2] {
     let fb = BASE.bytes();
-    let usable = holed_usable(base, FRAMES, hlo, hhi);
-    let ranges = [
+    [
         PhysRange {
             base,
-            len: hlo * fb,
+            len: hole_lo * fb,
         },
         PhysRange {
-            base: base + hhi * fb,
-            len: (FRAMES - hhi) * fb,
+            base: base + hole_hi * fb,
+            len: (total - hole_hi) * fb,
         },
-    ];
+    ]
+}
+
+// Hole straddling the interior; both sides max-block aligned so merges work.
+const HOLE: (usize, usize) = (64, 96);
+
+#[test]
+fn list_buddy_matches_occupancy_oracle() {
+    let span = FRAMES * BASE.bytes();
+    let region = OwnedRegion::new(span, max_block());
     let a = ListBuddyAllocator::<ORDERS, TestProvenance>::new(BASE);
-    unsafe { a.init(base, base as *mut u8, FRAMES * fb, &ranges) };
+    unsafe { a.init_region(region.addr(), region.as_mut_ptr(), span) };
+    let usable = [(region.addr(), region.addr() + span)];
+    for &seed in &SEEDS {
+        oracle_churn(&a, &usable, seed);
+    }
+}
+
+#[test]
+fn list_buddy_matches_occupancy_oracle_hhdm() {
+    let span = FRAMES * BASE.bytes();
+    let region = OwnedRegion::new(span, max_block());
+    let phys_base = region.phys_addr();
+    let a = ListBuddyAllocator::<ORDERS, HhdmProvenance>::new(BASE);
+    unsafe {
+        a.init(
+            phys_base,
+            region.as_mut_ptr(),
+            span,
+            &[PhysRange {
+                base: phys_base,
+                len: span,
+            }],
+        )
+    };
+    let usable = [(phys_base, phys_base + span)];
+    for &seed in &SEEDS {
+        oracle_churn(&a, &usable, seed);
+    }
+}
+
+#[test]
+fn list_buddy_matches_occupancy_oracle_holed() {
+    let span = FRAMES * BASE.bytes();
+    let region = OwnedRegion::new(span, max_block());
+    let base = region.addr();
+    let usable = holed_usable(base, FRAMES, HOLE.0, HOLE.1);
+    let ranges = holed_ranges(base, FRAMES, HOLE.0, HOLE.1);
+    let a = ListBuddyAllocator::<ORDERS, TestProvenance>::new(BASE);
+    unsafe { a.init(base, region.as_mut_ptr(), span, &ranges) };
+    for &seed in &SEEDS {
+        oracle_churn(&a, &usable, seed);
+    }
+}
+
+#[test]
+fn free_list_matches_occupancy_oracle() {
+    let span = FRAMES * BASE.bytes();
+    let region = OwnedRegion::new(span, max_block());
+    let a = FreeListAllocator::<TestProvenance>::new(BASE);
+    unsafe { a.init_region(region.addr(), region.as_mut_ptr(), span) };
+    let usable = [(region.addr(), region.addr() + span)];
+    for &seed in &SEEDS {
+        oracle_churn(&a, &usable, seed);
+    }
+}
+
+#[test]
+fn free_list_matches_occupancy_oracle_hhdm() {
+    let span = FRAMES * BASE.bytes();
+    let region = OwnedRegion::new(span, max_block());
+    let phys_base = region.phys_addr();
+    let a = FreeListAllocator::<HhdmProvenance>::new(BASE);
+    unsafe {
+        a.init(
+            phys_base,
+            region.as_mut_ptr(),
+            span,
+            &[PhysRange {
+                base: phys_base,
+                len: span,
+            }],
+        )
+    };
+    let usable = [(phys_base, phys_base + span)];
     for &seed in &SEEDS {
         oracle_churn(&a, &usable, seed);
     }
@@ -244,23 +262,62 @@ fn list_buddy_matches_occupancy_oracle_holed() {
 
 #[test]
 fn free_list_matches_occupancy_oracle_holed() {
-    let (hlo, hhi) = (64, 96);
-    let region = OwnedRegion::new(FRAMES * BASE.bytes(), max_block());
+    let span = FRAMES * BASE.bytes();
+    let region = OwnedRegion::new(span, max_block());
     let base = region.addr();
-    let fb = BASE.bytes();
-    let usable = holed_usable(base, FRAMES, hlo, hhi);
-    let ranges = [
-        PhysRange {
-            base,
-            len: hlo * fb,
-        },
-        PhysRange {
-            base: base + hhi * fb,
-            len: (FRAMES - hhi) * fb,
-        },
-    ];
+    let usable = holed_usable(base, FRAMES, HOLE.0, HOLE.1);
+    let ranges = holed_ranges(base, FRAMES, HOLE.0, HOLE.1);
     let a = FreeListAllocator::<TestProvenance>::new(BASE);
-    unsafe { a.init(base, base as *mut u8, FRAMES * fb, &ranges) };
+    unsafe { a.init(base, region.as_mut_ptr(), span, &ranges) };
+    for &seed in &SEEDS {
+        oracle_churn(&a, &usable, seed);
+    }
+}
+
+#[test]
+fn bitmap_buddy_matches_occupancy_oracle() {
+    let span = FRAMES * BASE.bytes();
+    let region = OwnedRegion::new(span, max_block());
+    let a = BitmapBuddyAllocator::<ORDERS>::new(BASE);
+    unsafe { a.init_region(region.addr(), region.as_mut_ptr(), span) };
+    let usable = [(region.addr(), region.addr() + span)];
+    for &seed in &SEEDS {
+        oracle_churn(&a, &usable, seed);
+    }
+}
+
+#[test]
+fn bitmap_buddy_matches_occupancy_oracle_hhdm() {
+    let span = FRAMES * BASE.bytes();
+    let region = OwnedRegion::new(span, max_block());
+    let phys_base = region.phys_addr();
+    let a = BitmapBuddyAllocator::<ORDERS>::new(BASE);
+    unsafe {
+        a.init(
+            phys_base,
+            region.as_mut_ptr(),
+            span,
+            &[PhysRange {
+                base: phys_base,
+                len: span,
+            }],
+        )
+    };
+    let usable = [(phys_base, phys_base + span)];
+    for &seed in &SEEDS {
+        oracle_churn(&a, &usable, seed);
+    }
+}
+
+#[test]
+fn bitmap_buddy_matches_occupancy_oracle_holed() {
+    let span = FRAMES * BASE.bytes();
+    let region = OwnedRegion::new(span, max_block());
+    let base = region.addr();
+    let usable = holed_usable(base, FRAMES, HOLE.0, HOLE.1);
+    let ranges = holed_ranges(base, FRAMES, HOLE.0, HOLE.1);
+    let a = BitmapBuddyAllocator::<ORDERS>::new(BASE);
+    unsafe { a.init(base, region.as_mut_ptr(), span, &ranges) };
     for &seed in &SEEDS {
         oracle_churn(&a, &usable, seed);
     }

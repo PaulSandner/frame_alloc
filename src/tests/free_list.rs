@@ -1,69 +1,31 @@
+//! White-box, free-list-specific tests.
+//!
+//! Allocator-agnostic API conformance (alloc/dealloc round-trips, holes, stats
+//! invariants, concurrency) and the randomised occupancy oracle live in the
+//! external black-box suite under `tests/`.
+
 extern crate std;
 
-use crate::allocator::PhysRange;
 use crate::tests::common::{HhdmProvenance, N1, OwnedRegion, TestProvenance, n};
-use crate::{
-    AllocError, AllocatorStats, FreeListAllocator, PageSize, PhysicalAllocator, RegionInit,
-};
-use alloc::sync::Arc;
+use crate::{AllocatorStats, FreeListAllocator, PageSize, PhysicalAllocator, RegionInit};
 use alloc::vec::Vec;
 use core::num::NonZeroUsize;
-use std::{collections::HashSet, thread};
 
 pub const PS_64: PageSize = PageSize::from_log2(6);
 pub const PS_256: PageSize = PageSize::from_log2(8);
 
-#[test]
-fn init_with_holes_registers_only_usable() {
-    let fb = PS_64.bytes();
-    let region = OwnedRegion::new(fb * 16, fb);
-    let base = region.addr();
+// `new` must be `const fn`.
+static _STATIC_FREE: FreeListAllocator<TestProvenance> = FreeListAllocator::new(PS_64);
 
-    // Empty usable -> nothing registered -> allocation fails.
-    let empty = FreeListAllocator::<TestProvenance>::new(PS_64);
-    unsafe { empty.init(base, base as *mut u8, fb * 16, &[]) };
-    assert_eq!(empty.free_bytes(), 0);
-    assert_eq!(empty.largest_free_run(), 0, "no run to serve when empty");
-    assert_eq!(
-        empty.largest_free_bytes(),
-        0,
-        "no block can be served when empty"
-    );
-    assert!(empty.allocate_physical(PS_64, N1).is_err());
-
-    // Holed map: frames [0,4) and [12,16) usable, [4,12) reserved.
-    let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    let usable = [
-        PhysRange { base, len: 4 * fb },
-        PhysRange {
-            base: base + 12 * fb,
-            len: 4 * fb,
-        },
-    ];
-    unsafe { alloc.init(base, base as *mut u8, fb * 16, &usable) };
-    assert_eq!(alloc.free_bytes(), 8 * fb, "only usable frames registered");
-
-    let hole_lo = base + 4 * fb;
-    let hole_hi = base + 12 * fb;
-    while let Ok(a) = alloc.allocate_physical(PS_64, N1) {
-        assert!(!(hole_lo..hole_hi).contains(&a), "handed out a hole frame");
-    }
-}
-
-#[test]
-fn alloc_single_frame() {
+/// Helper: build an allocator over `frames` base-frames and return it plus the
+/// region (kept alive by the caller) and the physical base.
+fn pool(frames: usize) -> (FreeListAllocator<TestProvenance>, OwnedRegion, usize) {
     let fs = PS_64.bytes();
-    let region = OwnedRegion::new(fs * 8, fs);
+    let region = OwnedRegion::new(fs * frames, fs);
+    let base = region.addr();
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    unsafe { alloc.init_region(region.addr(), region.addr() as *mut u8, fs * 8) };
-
-    let phys = alloc.allocate_physical(PS_64, N1).expect("alloc failed");
-    assert_eq!(phys % fs, 0);
-    unsafe { alloc.deallocate_physical(PS_64, N1, phys) };
-
-    // After dealloc the whole region is one run again.
-    assert_eq!(alloc.free_bytes(), fs * 8);
-    assert_eq!(alloc.free_run_count(), 1);
+    unsafe { alloc.init_region(base, base as *mut u8, fs * frames) };
+    (alloc, region, base)
 }
 
 #[test]
@@ -102,42 +64,10 @@ fn stats_total_largest_and_free_bytes() {
 }
 
 #[test]
-fn page_size_smaller_than_base_errors() {
-    const PS_32: PageSize = PageSize::from_log2(5);
-    let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    assert_eq!(
-        alloc.allocate_physical(PS_32, N1),
-        Err(AllocError::InvalidPageSize)
-    );
-}
-
-#[test]
-fn request_frame_count_overflow_is_too_large() {
-    // A 2^57-frames-per-block page size times 2^10 blocks overflows -> RequestTooLarge
-    let huge_ps = PageSize::from_log2(63); // 2^(63-6) = 2^57 base frames per block
-    let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    assert_eq!(
-        alloc.allocate_physical(huge_ps, n(1 << 10)),
-        Err(AllocError::RequestTooLarge)
-    );
-}
-
-#[test]
 #[should_panic(expected = "base page size too small to hold a FreeNode")]
 fn base_too_small_panics() {
     // shift=4 -> 16 B, smaller than size_of::<FreeNode>() = 24 B on 64-bit.
     let _ = FreeListAllocator::<TestProvenance>::new(PageSize::from_log2(4));
-}
-
-/// Helper: build an allocator over `frames` base-frames and return it plus the
-/// region (kept alive by the caller) and the physical base.
-fn pool(frames: usize) -> (FreeListAllocator<TestProvenance>, OwnedRegion, usize) {
-    let fs = PS_64.bytes();
-    let region = OwnedRegion::new(fs * frames, fs);
-    let base = region.addr();
-    let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    unsafe { alloc.init_region(base, base as *mut u8, fs * frames) };
-    (alloc, region, base)
 }
 
 #[test]
@@ -373,47 +303,6 @@ fn adjacent_add_regions_merge() {
     unsafe { alloc.deallocate_physical(PS_64, n(8), whole) };
 }
 
-#[test]
-fn add_usable_activates_reserved_hole() {
-    let fb = PS_64.bytes();
-    let region = OwnedRegion::new(fb * 16, fb);
-    let base = region.addr();
-    let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-
-    // Frames [0,4) and [12,16) usable; [4,12) reserved (never freed by init).
-    let usable = [
-        PhysRange { base, len: 4 * fb },
-        PhysRange {
-            base: base + 12 * fb,
-            len: 4 * fb,
-        },
-    ];
-    unsafe { alloc.init(base, base as *mut u8, fb * 16, &usable) };
-    assert_eq!(
-        alloc.free_run_count(),
-        2,
-        "two disjoint usable ranges, not yet adjacent"
-    );
-
-    let hole_base = base + 4 * fb;
-    let hole_len = 8 * fb;
-    unsafe { alloc.add_usable(hole_base, hole_len) };
-
-    // The hole exactly fills the gap between the two existing runs -> full coalesce.
-    assert_eq!(
-        alloc.free_run_count(),
-        1,
-        "activating the hole must merge with both neighbouring runs"
-    );
-    assert_eq!(alloc.free_bytes(), 16 * fb);
-
-    let whole = alloc
-        .allocate_physical(PS_64, n(16))
-        .expect("whole region allocatable after hole activation");
-    assert_eq!(whole, base);
-    unsafe { alloc.deallocate_physical(PS_64, n(16), whole) };
-}
-
 /// Recomputes the expected free list as the complement of `live` within
 /// `[base, base + total_frames * fs)` and asserts it matches the allocator's
 /// actual runs exactly — subsumes conservation, ordering, full coalescing, and bounds.
@@ -517,79 +406,14 @@ fn invariant_holds_after_random_ops() {
     assert_eq!(alloc.free_bytes(), FRAMES * fs);
 }
 
+#[cfg(audit)]
 #[test]
-fn concurrent_alloc_no_duplicates() {
-    const N_THREADS: usize = 8;
-    const N_FRAMES: usize = 64;
-    let fs = PS_64.bytes();
-    let region = OwnedRegion::new(fs * N_FRAMES, fs);
-    let alloc = Arc::new(FreeListAllocator::<TestProvenance>::new(PS_64));
-    unsafe { alloc.init_region(region.addr(), region.addr() as *mut u8, fs * N_FRAMES) };
-
-    let handles: Vec<_> = (0..N_THREADS)
-        .map(|_| {
-            let alloc = Arc::clone(&alloc);
-            thread::spawn(move || {
-                let mut local = Vec::new();
-                while let Ok(addr) = alloc.allocate_physical(PS_64, N1) {
-                    local.push(addr);
-                }
-                local
-            })
-        })
-        .collect();
-
-    let all: Vec<usize> = handles
-        .into_iter()
-        .flat_map(|h| h.join().unwrap())
-        .collect();
-    let unique: HashSet<usize> = all.iter().copied().collect();
-    assert_eq!(unique.len(), all.len(), "duplicate addresses allocated");
-    assert_eq!(all.len(), N_FRAMES, "wrong total number of frames");
-
-    for addr in unique {
-        unsafe { alloc.deallocate_physical(PS_64, N1, addr) };
-    }
-    // After returning everything the pool reassembles to a single run.
-    assert_eq!(alloc.free_run_count(), 1);
-    assert_eq!(alloc.free_bytes(), N_FRAMES * fs);
-}
-
-#[test]
-fn concurrent_alloc_dealloc_churn() {
-    // A pool much smaller than the thread count forces every allocate_physical
-    // to race against other threads' concurrent deallocate_physical calls,
-    // not just against other allocations.
-    const N_THREADS: usize = 8;
-    const N_FRAMES: usize = 4;
-    const ITERS: usize = 4000;
-    let fs = PS_64.bytes();
-    let region = OwnedRegion::new(fs * N_FRAMES, fs);
-    let alloc = Arc::new(FreeListAllocator::<TestProvenance>::new(PS_64));
-    unsafe { alloc.init_region(region.addr(), region.addr() as *mut u8, fs * N_FRAMES) };
-
-    let handles: Vec<_> = (0..N_THREADS)
-        .map(|_| {
-            let alloc = Arc::clone(&alloc);
-            thread::spawn(move || {
-                for _ in 0..ITERS {
-                    // Spin until the contended pool yields a frame.
-                    loop {
-                        if let Ok(a) = alloc.allocate_physical(PS_64, N1) {
-                            unsafe { alloc.deallocate_physical(PS_64, N1, a) };
-                            break;
-                        }
-                    }
-                }
-            })
-        })
-        .collect();
-
-    for h in handles {
-        h.join().unwrap();
-    }
-
-    // Every alloc was matched by a dealloc: no leaks, no corruption.
-    assert_eq!(alloc.free_run_count(), 1, "pool must reassemble to one run");
-    assert_eq!(alloc.free_bytes(), N_FRAMES * fs);
+#[should_panic(expected = "not strictly ascending or not coalesced")]
+fn audit_detects_noncoalesced_runs() {
+    // Drain the pool so we own the frames, then install two physically-adjacent
+    // free runs without coalescing. audit must reject the missed merge.
+    let (alloc, _region, base) = pool(4);
+    while alloc.allocate_physical(PS_64, N1).is_ok() {}
+    alloc.corrupt_install_contiguous_runs(base);
+    alloc.run_audit();
 }

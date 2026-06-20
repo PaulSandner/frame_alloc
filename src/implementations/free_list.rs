@@ -94,7 +94,7 @@ impl<P: Provenance> FreeListAllocator<P> {
         // SAFETY: the list only holds runs from add_region/dealloc; lock held.
         let result = unsafe { self.alloc_frames(total, align) };
         self.lock.release();
-        #[cfg(all(test, audit))]
+        #[cfg(audit)]
         self.audit();
         result.ok_or(AllocError::OutOfMemory)
     }
@@ -120,7 +120,7 @@ impl<P: Provenance> FreeListAllocator<P> {
         // previously handed out by alloc; lock held.
         unsafe { self.insert_coalesce(phys, total) };
         self.lock.release();
-        #[cfg(all(test, audit))]
+        #[cfg(audit)]
         self.audit();
     }
 
@@ -374,7 +374,7 @@ impl<P: Provenance> FreeListAllocator<P> {
     /// * runs are in **strictly ascending** `base` order;
     /// * every run is non-empty (`count > 0`) and base-frame aligned;
     /// * **no two runs are physically contiguous**.
-    #[cfg(all(test, audit))]
+    #[cfg(audit)]
     fn audit(&self) {
         let fs = self.base.bytes();
         self.lock.acquire();
@@ -400,6 +400,29 @@ impl<P: Provenance> FreeListAllocator<P> {
             curr = unsafe { (*curr).next };
         }
         self.lock.release();
+    }
+
+    /// Test-only corruption hook used by the audit non-vacuity tests: install two
+    /// physically-contiguous one-frame runs at `[base, base+fs)` and
+    /// `[base+fs, base+2*fs)` *without* coalescing, bypassing `insert_coalesce`.
+    /// `audit` must reject this as a missed merge. The caller must own those two
+    /// frames (drain the pool first) so the node writes are sound.
+    #[cfg(all(test, audit))]
+    pub(crate) fn corrupt_install_contiguous_runs(&self, base: usize) {
+        let fs = self.base.bytes();
+        self.lock.acquire();
+        let head_ptr = self.head.get();
+        // SAFETY: the caller guarantees both frames are exclusively owned.
+        let second = unsafe { self.write_node(base + fs, ptr::null_mut(), 1) };
+        let first = unsafe { self.write_node(base, second, 1) };
+        unsafe { *head_ptr = first };
+        self.lock.release();
+    }
+
+    /// Test-only: run the structural audit on demand (see [`Self::audit`]).
+    #[cfg(all(test, audit))]
+    pub(crate) fn run_audit(&self) {
+        self.audit();
     }
 }
 

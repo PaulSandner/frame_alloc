@@ -31,6 +31,9 @@ pub use provenance::Provenance;
 
 // Tests:
 
+// Allocator-agnostic API conformance and the randomised occupancy oracle live in
+// the external black-box suite under `tests/`; only white-box, implementation-
+// specific tests remain here.
 #[cfg(test)]
 mod tests {
     mod bitmap_buddy;
@@ -38,5 +41,4 @@ mod tests {
     mod free_list;
     mod list_buddy;
     mod page_size;
-    mod property;
 }

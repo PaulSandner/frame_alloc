@@ -18,8 +18,10 @@
 #                                    required because the *test harness* fakes
 #                                    physical memory via exposed provenance.
 #   4. audit (structural invariants) — compiles with --cfg audit, which enables
-#                                    per-op assertions after every alloc/free.
-#                                    Concurrent tests are skipped.
+#                                    per-op assertions after every alloc/free,
+#                                    across the unit tests AND the external
+#                                    randomised occupancy oracle (the heaviest
+#                                    sequence generator). Concurrent tests are skipped.
 #
 # Run all layers:   ./scripts/verify.sh
 # Run one layer:    ./scripts/verify.sh tsan   (or: tests | miri | audit)
@@ -35,14 +37,22 @@ run_tsan() {
     echo "== ThreadSanitizer — data-race check on the real allocators =="
     local target
     target=$(rustc -vV | sed -n 's/host: //p')
+    # The concurrency tests live in the external `conformance` suite (one set,
+    # run against all three allocators); `-- concurrent` restricts both the lib
+    # and that binary to the threaded tests.
     RUSTFLAGS="-Zsanitizer=thread" \
-        cargo +nightly test -Zbuild-std --target "$target" --lib --features stats
+        cargo +nightly test -Zbuild-std --target "$target" --features stats \
+        --lib --test conformance -- concurrent
 }
 
+# Curated white-box unit tests (in src/tests, so reachable via --lib) that
+# exercise the crate's core unsafe.
 MIRI_TESTS=(
-    alloc_single_frame
     coalesce_left_right_both
     hhdm_round_trip
+    large_page_aligned_alloc
+    managed_frames_not_written
+    phantom_origin
 )
 
 run_miri() {
@@ -53,7 +63,9 @@ run_miri() {
 
 run_audit() {
     echo "== audit — per-op structural invariant check (sequential tests) =="
-    RUSTFLAGS="--cfg audit" cargo test --lib --features stats -- --skip concurrent
+    # No --lib: the heaviest per-op exerciser is the external `property` oracle,
+    # so audit spans the unit tests and the integration suites.
+    RUSTFLAGS="--cfg audit" cargo test --features stats -- --skip concurrent
 }
 
 case "${1:-all}" in
