@@ -1,0 +1,479 @@
+use crate::lock::Lock;
+use crate::{AllocError, PageSize, PhysicalAllocator, Provenance, RegionInit};
+use core::marker::PhantomData;
+use core::num::NonZeroUsize;
+use core::ptr;
+use core::ptr::NonNull;
+use core::sync::atomic::{AtomicPtr, Ordering};
+
+/// Intrusive node stored inside a free block.
+/// The order is implicit from which order-level list the node lives in.
+#[repr(C)]
+struct BuddyNode {
+    /// Pointer to the next free block, or null at tail.
+    next: *mut BuddyNode,
+    /// Physical base address of this block.
+    phys: usize,
+}
+
+/// Spin-locked free list for a single order.
+///
+/// `repr(align(64))` places each order on its own cache line, preventing
+/// false-sharing invalidations between threads operating on different orders.
+///
+/// `head` is an `AtomicPtr` rather than `UnsafeCell<*mut BuddyNode>` to allow a
+/// cheap relaxed load in the allocation fast path before acquiring the lock.
+#[repr(align(64))]
+struct OrderList {
+    head: AtomicPtr<BuddyNode>,
+    lock: Lock,
+}
+
+impl OrderList {
+    const fn new() -> Self {
+        Self {
+            head: AtomicPtr::new(ptr::null_mut()),
+            lock: Lock::new(),
+        }
+    }
+
+    /// # Safety
+    ///
+    /// Caller must hold the lock. `phys` must be the physical base address of
+    /// the block that `node` points into.
+    #[inline]
+    unsafe fn push_locked(&self, node: *mut BuddyNode, phys: usize) {
+        let old_head = self.head.load(Ordering::Relaxed);
+        unsafe {
+            (*node).next = old_head;
+            (*node).phys = phys;
+        }
+        self.head.store(node, Ordering::Relaxed);
+    }
+
+    /// # Safety
+    ///
+    /// Caller must hold the lock.
+    #[inline]
+    unsafe fn pop_locked(&self) -> Option<*mut BuddyNode> {
+        let node = self.head.load(Ordering::Relaxed);
+        if node.is_null() {
+            return None;
+        }
+        let next = unsafe { (*node).next };
+        self.head.store(next, Ordering::Relaxed);
+        Some(node)
+    }
+
+    /// Scan for the node at `buddy_phys`, unlink it, and destroy its provenance.
+    /// Returns `true` if found.
+    ///
+    /// # Safety
+    ///
+    /// Caller must hold the lock.
+    #[inline]
+    unsafe fn remove_buddy_locked<P: Provenance>(&self, buddy_phys: usize) -> bool {
+        let mut prev: *mut BuddyNode = ptr::null_mut();
+        let mut curr = self.head.load(Ordering::Relaxed);
+
+        while !curr.is_null() {
+            if unsafe { (*curr).phys } == buddy_phys {
+                let next = unsafe { (*curr).next };
+                if prev.is_null() {
+                    self.head.store(next, Ordering::Relaxed);
+                } else {
+                    unsafe { (*prev).next = next };
+                }
+                // SAFETY: curr was inserted via P::create and is now leaving the list.
+                unsafe { P::destroy(NonNull::new_unchecked(curr)) };
+                return true;
+            }
+            prev = curr;
+            curr = unsafe { (*curr).next };
+        }
+        false
+    }
+}
+
+/// A power-of-two buddy allocator for physical frames using per-order lists.
+///
+/// `ORDERS` is the number of size classes: order `0` corresponds to the base
+/// frame size (`base.bytes()`), order `ORDERS - 1` to the largest block
+/// (`base.bytes() << (ORDERS - 1)`).  `P` is the user-supplied [`Provenance`]
+/// strategy.
+pub struct ListBuddyAllocator<const ORDERS: usize, P: Provenance> {
+    base: PageSize,
+    lists: [OrderList; ORDERS],
+    /// Total base-frames ever registered, for [`AllocatorStats::total_bytes`].
+    /// Written single-threaded at init; read for diagnostics. Stats-only.
+    #[cfg(any(feature = "stats", test))]
+    capacity_frames: core::sync::atomic::AtomicUsize,
+    _provenance: PhantomData<P>,
+}
+
+impl<const ORDERS: usize, P: Provenance> ListBuddyAllocator<ORDERS, P> {
+    /// Create a new, empty allocator with the given base frame size.
+    pub const fn new(base: PageSize) -> Self {
+        assert!(ORDERS > 0, "ORDERS must be > 0");
+        assert!(
+            ORDERS <= usize::BITS as usize,
+            "ORDERS exceeds usize bit width; largest block would overflow"
+        );
+        assert!(
+            base.bytes() >= size_of::<BuddyNode>(),
+            "base frame size must be at least size_of::<BuddyNode>()"
+        );
+        assert!(
+            (base.log2() as usize) + ORDERS - 1 < usize::BITS as usize,
+            "base.bytes() << (ORDERS - 1) overflows usize; reduce ORDERS or base"
+        );
+        Self {
+            base,
+            lists: [const { OrderList::new() }; ORDERS],
+            #[cfg(any(feature = "stats", test))]
+            capacity_frames: core::sync::atomic::AtomicUsize::new(0),
+            _provenance: PhantomData,
+        }
+    }
+
+    /// Register the region `[base, base + len)` as free memory.
+    ///
+    /// Uses a greedy algorithm: at each address, the largest order whose block
+    /// fits within the remaining range *and* is naturally aligned to that block
+    /// size is inserted. This handles arbitrary-aligned, arbitrary-length
+    /// regions. Blocks whose buddy falls outside the registered range will
+    /// never merge.
+    ///
+    /// # Safety
+    ///
+    /// * `base` must be aligned to `self.base.bytes()`.
+    /// * `len` must be a non-zero multiple of `self.base.bytes()`.
+    /// * The memory must be exclusively owned, accessible through the virtual
+    ///   address returned by `P::create`, and must not be used for anything
+    ///   else after this call.
+    unsafe fn add_region(&self, base: usize, len: usize) {
+        let base_bytes = self.base.bytes();
+        debug_assert_eq!(base % base_bytes, 0, "base not aligned to base frame size");
+        debug_assert_eq!(len % base_bytes, 0, "len not a multiple of base frame size");
+        debug_assert!(len > 0, "empty region");
+        debug_assert!(
+            base.checked_add(len).is_some(),
+            "add_region: base + len overflows"
+        );
+        #[cfg(any(feature = "stats", test))]
+        self.capacity_frames
+            .fetch_add(len / base_bytes, Ordering::Relaxed);
+
+        let end = base + len;
+        let mut addr = base;
+
+        while addr < end {
+            let remaining = end - addr;
+            let order = (0..ORDERS).rev().find(|&k| {
+                let block = base_bytes << k;
+                block <= remaining && addr.is_multiple_of(block)
+            });
+            let Some(order) = order else { break };
+            let block_size = base_bytes << order;
+            // SAFETY: addr is within the caller-guaranteed region.
+            let nn: NonNull<BuddyNode> = unsafe { P::create(addr) }.cast();
+            self.lists[order].lock.acquire();
+            unsafe { self.lists[order].push_locked(nn.as_ptr(), addr) };
+            self.lists[order].lock.release();
+            addr += block_size;
+        }
+    }
+
+    /// Allocate `count` contiguous frames of size `ps`.
+    ///
+    /// The total `count * ps.bytes()` is rounded up to the next power-of-two
+    /// multiple of `base.bytes()` to select the buddy order. If the requested
+    /// total is not already such a multiple, the allocated block is larger than
+    /// requested and the excess bytes are wasted until the corresponding
+    /// `deallocate_physical` call (which must use the same `ps` and `count`).
+    #[inline]
+    fn alloc(&self, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError> {
+        let order = Self::order_for(self.base.bytes(), ps, count)?;
+        if order >= ORDERS {
+            return Err(AllocError::RequestTooLarge);
+        }
+        let result = self.alloc_order(order);
+        #[cfg(all(test, audit))]
+        self.audit();
+        result
+    }
+
+    /// Return a block of `order` starting at `phys`.
+    ///
+    /// # Safety
+    ///
+    /// `phys` must have been returned by [`alloc`](Self::alloc) with the same
+    /// `order`, and must not be used after this call.
+    #[inline]
+    unsafe fn dealloc(&self, ps: PageSize, count: NonZeroUsize, phys: usize) {
+        let order = Self::order_for(self.base.bytes(), ps, count);
+        debug_assert!(
+            order.is_ok(),
+            "deallocate_physical: invalid page size or count"
+        );
+        if let Ok(order) = order
+            && order < ORDERS
+        {
+            unsafe { self.dealloc_order(order, phys) };
+        }
+        #[cfg(all(test, audit))]
+        self.audit();
+    }
+
+    #[inline]
+    fn alloc_order(&self, order: usize) -> Result<usize, AllocError> {
+        // Walk upward from `order` to find the lowest level that has a free block.
+        // The relaxed peek order skip may lead to a spurious OutOfMemory.
+        let mut k = order;
+        let node = loop {
+            if k >= ORDERS {
+                return Err(AllocError::OutOfMemory);
+            }
+            if self.lists[k].head.load(Ordering::Relaxed).is_null() {
+                k += 1;
+                continue;
+            }
+            self.lists[k].lock.acquire();
+            let node = unsafe { self.lists[k].pop_locked() };
+            self.lists[k].lock.release();
+            if let Some(n) = node {
+                break n;
+            }
+            k += 1;
+        };
+
+        // SAFETY: node was inserted via P::create and is now leaving the list.
+        let phys = unsafe { P::destroy(NonNull::new_unchecked(node)) };
+
+        // Split down from k to order, reinserting the upper buddy at each level.
+        while k > order {
+            k -= 1;
+            let buddy_phys = phys + (self.base.bytes() << k);
+            // SAFETY: buddy_phys is within the exclusively-owned block.
+            let buddy_nn: NonNull<BuddyNode> = unsafe { P::create(buddy_phys) }.cast();
+            self.lists[k].lock.acquire();
+            unsafe { self.lists[k].push_locked(buddy_nn.as_ptr(), buddy_phys) };
+            self.lists[k].lock.release();
+        }
+
+        Ok(phys)
+    }
+
+    #[inline]
+    unsafe fn dealloc_order(&self, order: usize, phys: usize) {
+        let mut k = order;
+        let mut addr = phys;
+
+        loop {
+            let nn: NonNull<BuddyNode> = unsafe { P::create(addr) }.cast();
+
+            if k + 1 == ORDERS {
+                // At the top order — cannot merge further.
+                self.lists[k].lock.acquire();
+                unsafe { self.lists[k].push_locked(nn.as_ptr(), addr) };
+                self.lists[k].lock.release();
+                return;
+            }
+
+            let buddy_phys = addr ^ (self.base.bytes() << k);
+
+            self.lists[k].lock.acquire();
+            let buddy_free = unsafe { self.lists[k].remove_buddy_locked::<P>(buddy_phys) };
+
+            if buddy_free {
+                // Both halves are free: discard the pre-created pointer and merge.
+                // The lock is released before ascending -> may lead to a spurious OutOfMemory.
+                self.lists[k].lock.release();
+                unsafe { P::destroy(nn) };
+                addr = addr.min(buddy_phys);
+                k += 1;
+            } else {
+                // Buddy is still allocated: insert this block and stop.
+                unsafe { self.lists[k].push_locked(nn.as_ptr(), addr) };
+                self.lists[k].lock.release();
+                return;
+            }
+        }
+    }
+
+    /// Compute the buddy order for `count` frames of size `ps`.
+    ///
+    /// `ps` must be a power-of-two multiple of `base_bytes`, which is guaranteed
+    /// by construction because [`PageSize`] only represents powers of two and the
+    /// caller rejects `ps < base_bytes` below.
+    #[inline]
+    fn order_for(
+        base_bytes: usize,
+        ps: PageSize,
+        count: NonZeroUsize,
+    ) -> Result<usize, AllocError> {
+        if ps.bytes() < base_bytes {
+            return Err(AllocError::InvalidPageSize);
+        }
+        let total = ps
+            .bytes()
+            .checked_mul(count.get())
+            .ok_or(AllocError::RequestTooLarge)?;
+        let frames = total.div_ceil(base_bytes);
+        Ok(frames.next_power_of_two().trailing_zeros() as usize)
+    }
+
+    /// Returns the total number of free bytes currently managed by this allocator.
+    ///
+    /// Acquires each order's lock in turn to walk its list. O(free blocks).
+    /// Non-linearizable under concurrent use: may transiently over- or under-count
+    /// blocks that are in flight across a merge.
+    #[cfg(any(feature = "stats", test))]
+    pub(crate) fn free_bytes(&self) -> usize {
+        let mut total = 0usize;
+        for (order, list) in self.lists.iter().enumerate() {
+            let block_size = self.base.bytes() << order;
+            list.lock.acquire();
+            let mut curr = list.head.load(Ordering::Relaxed);
+            while !curr.is_null() {
+                total = total.saturating_add(block_size);
+                curr = unsafe { (*curr).next };
+            }
+            list.lock.release();
+        }
+        total
+    }
+
+    /// Returns the number of free blocks at each order level.
+    ///
+    /// Acquires each order's lock in turn. O(free blocks).
+    /// Non-linearizable under concurrent use: may transiently over- or under-count
+    /// blocks that are in flight across a merge.
+    #[cfg(any(feature = "stats", test))]
+    pub fn free_stats(&self) -> [usize; ORDERS] {
+        let mut counts = [0usize; ORDERS];
+        for (order, list) in self.lists.iter().enumerate() {
+            list.lock.acquire();
+            let mut curr = list.head.load(Ordering::Relaxed);
+            while !curr.is_null() {
+                counts[order] += 1;
+                curr = unsafe { (*curr).next };
+            }
+            list.lock.release();
+        }
+        counts
+    }
+
+    /// Full structural-invariant check, run after every op under `--cfg audit`
+    /// (test builds only). Walks every order's free list and asserts the
+    /// invariants the split/merge machinery is responsible for maintaining:
+    ///
+    /// * every free block at order `k` is aligned to its block size
+    ///   `base.bytes() << k` — the precondition the XOR-buddy computation
+    ///   (`addr ^ (base << k)`) relies on;
+    /// * **no two free blocks overlap**, across all orders — this catches
+    ///   double-frees (which this allocator does not detect inline) and any list
+    ///   corruption that aliases a block into two places;
+    /// * the free total never exceeds the registered capacity.
+    #[cfg(all(test, audit))]
+    fn audit(&self) {
+        let base_bytes = self.base.bytes();
+        let mut blocks: alloc::vec::Vec<(usize, usize)> = alloc::vec::Vec::new();
+
+        for (order, list) in self.lists.iter().enumerate() {
+            let block_size = base_bytes << order;
+            list.lock.acquire();
+            let mut curr = list.head.load(Ordering::Relaxed);
+            while !curr.is_null() {
+                let phys = unsafe { (*curr).phys };
+                assert_eq!(
+                    phys % block_size,
+                    0,
+                    "audit: order-{order} block at {phys:#x} misaligned (block size {block_size:#x})"
+                );
+                blocks.push((phys, phys + block_size));
+                curr = unsafe { (*curr).next };
+            }
+            list.lock.release();
+        }
+
+        // No two free blocks may overlap. Adjacency (`end == start`) is allowed:
+        // buddies registered separately can touch without ever being merged.
+        blocks.sort_unstable_by_key(|&(start, _)| start);
+        for w in blocks.windows(2) {
+            assert!(
+                w[0].1 <= w[1].0,
+                "audit: overlapping free blocks [{:#x},{:#x}) and [{:#x},{:#x})",
+                w[0].0,
+                w[0].1,
+                w[1].0,
+                w[1].1
+            );
+        }
+
+        // The free total can never exceed everything ever registered.
+        let free: usize = blocks.iter().map(|&(s, e)| e - s).sum();
+        let capacity = self.capacity_frames.load(Ordering::Relaxed) * base_bytes;
+        assert!(
+            free <= capacity,
+            "audit: free bytes {free:#x} exceed registered capacity {capacity:#x}"
+        );
+    }
+}
+
+unsafe impl<const ORDERS: usize, P: Provenance> RegionInit for ListBuddyAllocator<ORDERS, P> {
+    unsafe fn init(
+        &self,
+        _phys_base: usize,
+        _virt_base: *mut u8,
+        _span_len: usize,
+        usable: &[crate::allocator::PhysRange],
+    ) {
+        // All metadata lives inside the free frames, not the managed pool, so
+        // virt_base and the span window are unused.
+        for r in usable {
+            unsafe { self.add_region(r.base, r.len) };
+        }
+    }
+
+    unsafe fn add_usable(&self, base: usize, len: usize) {
+        unsafe { self.add_region(base, len) };
+    }
+}
+
+unsafe impl<const ORDERS: usize, P: Provenance> PhysicalAllocator
+    for ListBuddyAllocator<ORDERS, P>
+{
+    #[inline]
+    fn allocate_physical(&self, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError> {
+        self.alloc(ps, count)
+    }
+
+    #[inline]
+    unsafe fn deallocate_physical(&self, ps: PageSize, count: NonZeroUsize, phys: usize) {
+        unsafe { self.dealloc(ps, count, phys) }
+    }
+}
+
+#[cfg(any(feature = "stats", test))]
+impl<const ORDERS: usize, P: Provenance> crate::AllocatorStats for ListBuddyAllocator<ORDERS, P> {
+    fn total_bytes(&self) -> usize {
+        self.capacity_frames.load(Ordering::Relaxed) * self.base.bytes()
+    }
+
+    fn free_bytes(&self) -> usize {
+        // Inherent method (same name) wins method-call resolution — no recursion.
+        self.free_bytes()
+    }
+
+    fn largest_free_bytes(&self) -> usize {
+        let counts = self.free_stats();
+        // Highest order with a free block is the largest run that can be served.
+        for k in (0..ORDERS).rev() {
+            if counts[k] > 0 {
+                return self.base.bytes() << k;
+            }
+        }
+        0
+    }
+}

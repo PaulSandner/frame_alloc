@@ -2,7 +2,9 @@ extern crate std;
 
 use crate::allocator::PhysRange;
 use crate::tests::common::{HhdmProvenance, N1, OwnedRegion, TestProvenance, n};
-use crate::{AllocError, AllocatorStats, FreeListAllocator, PageSize, PhysicalAllocator, RegionInit};
+use crate::{
+    AllocError, AllocatorStats, FreeListAllocator, PageSize, PhysicalAllocator, RegionInit,
+};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::num::NonZeroUsize;
@@ -21,6 +23,8 @@ fn init_with_holes_registers_only_usable() {
     let empty = FreeListAllocator::<TestProvenance>::new(PS_64);
     unsafe { empty.init(base, base as *mut u8, fb * 16, &[]) };
     assert_eq!(empty.free_bytes(), 0);
+    assert_eq!(empty.largest_free_run(), 0, "no run to serve when empty");
+    assert_eq!(empty.largest_free_bytes(), 0, "no block can be served when empty");
     assert!(empty.allocate_physical(PS_64, N1).is_err());
 
     // Holed map: frames [0,4) and [12,16) usable, [4,12) reserved.
@@ -68,15 +72,29 @@ fn stats_total_largest_and_free_bytes() {
     assert_eq!(alloc.largest_free_bytes(), 8 * fs);
 
     // Split off a chunk; largest free run shrinks but total_bytes must not.
-    let a = alloc.allocate_physical(PS_64, n(3)).expect("alloc 3 frames");
+    let a = alloc
+        .allocate_physical(PS_64, n(3))
+        .expect("alloc 3 frames");
     assert_eq!(a, base);
     assert_eq!(alloc.largest_free_run(), 5, "remaining run after split");
     assert_eq!(alloc.largest_free_bytes(), 5 * fs);
-    assert_eq!(alloc.total_bytes(), 8 * fs, "total_bytes must not shrink on alloc");
+    assert_eq!(
+        alloc.total_bytes(),
+        8 * fs,
+        "total_bytes must not shrink on alloc"
+    );
 
     unsafe { alloc.deallocate_physical(PS_64, n(3), a) };
-    assert_eq!(alloc.largest_free_run(), 8, "coalesces back to the full pool");
-    assert_eq!(alloc.total_bytes(), 8 * fs, "total_bytes unaffected by dealloc");
+    assert_eq!(
+        alloc.largest_free_run(),
+        8,
+        "coalesces back to the full pool"
+    );
+    assert_eq!(
+        alloc.total_bytes(),
+        8 * fs,
+        "total_bytes unaffected by dealloc"
+    );
 }
 
 #[test]

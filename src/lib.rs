@@ -11,6 +11,7 @@ mod provenance;
 
 pub(crate) mod implementations {
     pub(crate) mod free_list;
+    pub(crate) mod list_buddy;
 }
 
 // Public API:
@@ -21,6 +22,7 @@ pub use allocator::AllocatorStats;
 pub use allocator::PhysicalAllocator;
 pub use allocator::RegionInit;
 pub use implementations::free_list::FreeListAllocator;
+pub use implementations::list_buddy::ListBuddyAllocator;
 pub use page_size::PageSize;
 pub use provenance::Provenance;
 
@@ -29,5 +31,6 @@ pub use provenance::Provenance;
 mod tests {
     mod common;
     mod free_list;
+    mod list_buddy;
     mod page_size;
 }
