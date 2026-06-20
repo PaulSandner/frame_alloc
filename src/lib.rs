@@ -1,5 +1,9 @@
 #![no_std]
 
+// Modules:
+
+extern crate alloc;
+
 mod allocator;
 mod lock;
 mod page_size;
@@ -9,11 +13,21 @@ pub(crate) mod implementations {
     pub(crate) mod free_list;
 }
 
-// Public API ======================================================================================
+// Public API:
 
 pub use allocator::AllocError;
+#[cfg(any(feature = "stats", test))]
+pub use allocator::AllocatorStats;
 pub use allocator::PhysicalAllocator;
 pub use allocator::RegionInit;
 pub use implementations::free_list::FreeListAllocator;
 pub use page_size::PageSize;
 pub use provenance::Provenance;
+
+// Tests:
+#[cfg(test)]
+mod tests {
+    mod common;
+    mod free_list;
+    mod page_size;
+}

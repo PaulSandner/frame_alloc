@@ -36,6 +36,9 @@ pub struct FreeListAllocator<P: Provenance> {
     _provenance: PhantomData<P>,
 }
 
+unsafe impl<P: Provenance> Sync for FreeListAllocator<P> {}
+unsafe impl<P: Provenance> Send for FreeListAllocator<P> {}
+
 impl<P: Provenance> FreeListAllocator<P> {
     /// Create a new, empty allocator over base frame size `base`.
     pub const fn new(base: PageSize) -> Self {
@@ -314,7 +317,7 @@ impl<P: Provenance> FreeListAllocator<P> {
     /// Largest single contiguous free run, in base frames — the largest
     /// allocation that can currently succeed. Non-destructive. O(free runs).
     #[cfg(any(feature = "stats", test))]
-    pub(crate) fn largest_free_run(&self) -> usize {
+    pub fn largest_free_run(&self) -> usize {
         self.lock.acquire();
         let mut max = 0usize;
         let mut curr = unsafe { *self.head.get() };
@@ -327,6 +330,36 @@ impl<P: Provenance> FreeListAllocator<P> {
         }
         self.lock.release();
         max
+    }
+
+    /// Number of distinct free runs (list nodes). A coalescing-quality metric:
+    /// fewer runs for the same free bytes means less fragmentation. O(free runs).
+    #[cfg(any(feature = "stats", test))]
+    pub fn free_run_count(&self) -> usize {
+        self.lock.acquire();
+        let mut n = 0usize;
+        let mut curr = unsafe { *self.head.get() };
+        while !curr.is_null() {
+            n += 1;
+            curr = unsafe { (*curr).next };
+        }
+        self.lock.release();
+        n
+    }
+
+    /// Snapshot of the free list as `(base, count)` pairs, in ascending address
+    /// order. Test-only, not a real diagnostic.
+    #[cfg(test)]
+    pub(crate) fn free_runs(&self) -> alloc::vec::Vec<(usize, usize)> {
+        self.lock.acquire();
+        let mut runs = alloc::vec::Vec::new();
+        let mut curr = unsafe { *self.head.get() };
+        while !curr.is_null() {
+            runs.push((unsafe { (*curr).base }, unsafe { (*curr).count }));
+            curr = unsafe { (*curr).next };
+        }
+        self.lock.release();
+        runs
     }
 }
 

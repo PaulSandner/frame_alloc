@@ -123,4 +123,3 @@ pub trait AllocatorStats {
     /// Largest single allocation, in bytes, that can currently succeed.
     fn largest_free_bytes(&self) -> usize;
 }
-

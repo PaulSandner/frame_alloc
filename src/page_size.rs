@@ -32,4 +32,27 @@ impl PageSize {
     pub const fn total_bytes(self, count: NonZeroUsize) -> Option<usize> {
         self.bytes().checked_mul(count.get())
     }
+
+    /// True if `addr` is naturally aligned to this page size.
+    #[inline]
+    pub const fn is_aligned(self, addr: usize) -> bool {
+        addr & (self.bytes() - 1) == 0
+    }
+
+    /// Round `addr` down to the nearest aligned frame base.
+    #[inline]
+    pub const fn align_down(self, addr: usize) -> usize {
+        addr & !(self.bytes() - 1)
+    }
+
+    /// Round `addr` up to the next aligned frame base.
+    /// Returns `None` on overflow.
+    #[inline]
+    pub const fn align_up(self, addr: usize) -> Option<usize> {
+        let mask = self.bytes() - 1;
+        match addr.checked_add(mask) {
+            Some(a) => Some(a & !mask),
+            None => None,
+        }
+    }
 }
