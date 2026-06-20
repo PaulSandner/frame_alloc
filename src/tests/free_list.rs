@@ -2,9 +2,10 @@ extern crate std;
 
 use crate::allocator::PhysRange;
 use crate::tests::common::{HhdmProvenance, N1, OwnedRegion, TestProvenance, n};
-use crate::{AllocError, FreeListAllocator, PageSize, PhysicalAllocator, RegionInit};
+use crate::{AllocError, AllocatorStats, FreeListAllocator, PageSize, PhysicalAllocator, RegionInit};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::num::NonZeroUsize;
 use std::{collections::HashSet, thread};
 
 pub const PS_64: PageSize = PageSize::from_log2(6);
@@ -58,6 +59,27 @@ fn alloc_single_frame() {
 }
 
 #[test]
+fn stats_total_largest_and_free_bytes() {
+    let fs = PS_64.bytes();
+    let (alloc, _region, base) = pool(8);
+
+    assert_eq!(alloc.total_bytes(), 8 * fs, "registered capacity");
+    assert_eq!(alloc.largest_free_run(), 8);
+    assert_eq!(alloc.largest_free_bytes(), 8 * fs);
+
+    // Split off a chunk; largest free run shrinks but total_bytes must not.
+    let a = alloc.allocate_physical(PS_64, n(3)).expect("alloc 3 frames");
+    assert_eq!(a, base);
+    assert_eq!(alloc.largest_free_run(), 5, "remaining run after split");
+    assert_eq!(alloc.largest_free_bytes(), 5 * fs);
+    assert_eq!(alloc.total_bytes(), 8 * fs, "total_bytes must not shrink on alloc");
+
+    unsafe { alloc.deallocate_physical(PS_64, n(3), a) };
+    assert_eq!(alloc.largest_free_run(), 8, "coalesces back to the full pool");
+    assert_eq!(alloc.total_bytes(), 8 * fs, "total_bytes unaffected by dealloc");
+}
+
+#[test]
 fn page_size_smaller_than_base_errors() {
     const PS_32: PageSize = PageSize::from_log2(5);
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
@@ -94,6 +116,52 @@ fn pool(frames: usize) -> (FreeListAllocator<TestProvenance>, OwnedRegion, usize
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
     unsafe { alloc.init_region(base, base as *mut u8, fs * frames) };
     (alloc, region, base)
+}
+
+#[test]
+#[should_panic(expected = "dealloc: invalid page size or count")]
+fn dealloc_invalid_page_size_panics() {
+    const PS_32: PageSize = PageSize::from_log2(5);
+    let (alloc, _region, base) = pool(4);
+    unsafe { alloc.deallocate_physical(PS_32, N1, base) };
+}
+
+#[test]
+#[should_panic(expected = "dealloc: phys not aligned to ps")]
+fn dealloc_misaligned_phys_panics() {
+    let (alloc, _region, _base) = pool(4);
+    let a = alloc.allocate_physical(PS_64, N1).expect("alloc failed");
+    unsafe { alloc.deallocate_physical(PS_64, N1, a + 1) };
+}
+
+#[test]
+#[should_panic(expected = "freed run overlaps following free run (double free?)")]
+fn double_free_succ_overlap_panics() {
+    // Single frame, alloc/dealloc once (legitimate), then dealloc the same
+    // address again: the duplicate is the new head, so it overlaps its own
+    // successor (itself).
+    let (alloc, _region, _base) = pool(8);
+    let a = alloc.allocate_physical(PS_64, N1).expect("alloc failed");
+    unsafe { alloc.deallocate_physical(PS_64, N1, a) };
+    unsafe { alloc.deallocate_physical(PS_64, N1, a) };
+}
+
+#[test]
+#[should_panic(expected = "freed run overlaps preceding free run (double free?)")]
+fn double_free_pred_overlap_panics() {
+    // Free frame 0, then frame 1 (merges left into a single 2-frame run),
+    // then double-free frame 1 again: it's now interior to that run, so the
+    // duplicate overlaps its preceding node.
+    let (alloc, _region, _base) = pool(3);
+    let mut addrs = Vec::new();
+    while let Ok(a) = alloc.allocate_physical(PS_64, N1) {
+        addrs.push(a);
+    }
+    assert_eq!(addrs.len(), 3);
+
+    unsafe { alloc.deallocate_physical(PS_64, N1, addrs[0]) };
+    unsafe { alloc.deallocate_physical(PS_64, N1, addrs[1]) };
+    unsafe { alloc.deallocate_physical(PS_64, N1, addrs[1]) };
 }
 
 #[test]
@@ -283,6 +351,47 @@ fn adjacent_add_regions_merge() {
     unsafe { alloc.deallocate_physical(PS_64, n(8), whole) };
 }
 
+#[test]
+fn add_usable_activates_reserved_hole() {
+    let fb = PS_64.bytes();
+    let region = OwnedRegion::new(fb * 16, fb);
+    let base = region.addr();
+    let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
+
+    // Frames [0,4) and [12,16) usable; [4,12) reserved (never freed by init).
+    let usable = [
+        PhysRange { base, len: 4 * fb },
+        PhysRange {
+            base: base + 12 * fb,
+            len: 4 * fb,
+        },
+    ];
+    unsafe { alloc.init(base, base as *mut u8, fb * 16, &usable) };
+    assert_eq!(
+        alloc.free_run_count(),
+        2,
+        "two disjoint usable ranges, not yet adjacent"
+    );
+
+    let hole_base = base + 4 * fb;
+    let hole_len = 8 * fb;
+    unsafe { alloc.add_usable(hole_base, hole_len) };
+
+    // The hole exactly fills the gap between the two existing runs -> full coalesce.
+    assert_eq!(
+        alloc.free_run_count(),
+        1,
+        "activating the hole must merge with both neighbouring runs"
+    );
+    assert_eq!(alloc.free_bytes(), 16 * fb);
+
+    let whole = alloc
+        .allocate_physical(PS_64, n(16))
+        .expect("whole region allocatable after hole activation");
+    assert_eq!(whole, base);
+    unsafe { alloc.deallocate_physical(PS_64, n(16), whole) };
+}
+
 /// Recomputes the expected free list as the complement of `live` within
 /// `[base, base + total_frames * fs)` and asserts it matches the allocator's
 /// actual runs exactly — subsumes conservation, ordering, full coalescing, and bounds.
@@ -324,9 +433,9 @@ fn check_invariants(
 
 #[test]
 fn invariant_holds_after_random_ops() {
-    // Deterministic xorshift; alloc/free random sizes and assert the list stays
-    // strictly address-ordered with no two physically-adjacent runs, and that
-    // no frame is ever lost or duplicated.
+    // Deterministic xorshift; alloc/free random sizes across two page sizes
+    // and assert the list stays strictly address-ordered with no two
+    // physically-adjacent runs, and that no frame is ever lost or duplicated.
     let fs = PS_64.bytes();
     const FRAMES: usize = 256;
     let region = OwnedRegion::new(fs * FRAMES, fs);
@@ -342,35 +451,45 @@ fn invariant_holds_after_random_ops() {
         rng
     };
 
-    // Track live allocations as (phys, frames).
-    let mut live: Vec<(usize, usize)> = Vec::new();
+    // Track live allocations as the exact (phys, page_size, count) triple
+    // passed to allocate_physical, so dealloc replays the same contract —
+    // mixing page sizes also randomizes coverage of the alignment-driven
+    // head-split path in alloc_frames.
+    let mut live: Vec<(usize, PageSize, NonZeroUsize)> = Vec::new();
 
     for _ in 0..4000 {
         let do_alloc = live.is_empty() || (next() & 1 == 0);
         if do_alloc {
-            let count = 1 + (next() as usize % 8); // 1..=8 frames
-            if let Ok(a) = alloc.allocate_physical(PS_64, n(count)) {
+            let ps = if next() & 1 == 0 { PS_64 } else { PS_256 };
+            let count = n(1 + (next() as usize % 8)); // 1..=8 blocks of `ps`
+            if let Ok(a) = alloc.allocate_physical(ps, count) {
+                let span = ps.bytes() * count.get();
                 // Returned block must not overlap any live allocation.
-                for &(p, c) in &live {
+                for &(p, p_ps, p_count) in &live {
+                    let p_span = p_ps.bytes() * p_count.get();
                     assert!(
-                        a + count * fs <= p || p + c * fs <= a,
+                        a + span <= p || p + p_span <= a,
                         "allocator handed out overlapping memory"
                     );
                 }
-                live.push((a, count));
+                live.push((a, ps, count));
             }
         } else {
             let idx = next() as usize % live.len();
-            let (p, c) = live.swap_remove(idx);
-            unsafe { alloc.deallocate_physical(PS_64, n(c), p) };
+            let (p, ps, count) = live.swap_remove(idx);
+            unsafe { alloc.deallocate_physical(ps, count, p) };
         }
 
-        check_invariants(&alloc, base, FRAMES, fs, &live);
+        let live_frames: Vec<(usize, usize)> = live
+            .iter()
+            .map(|&(p, ps, count)| (p, (ps.bytes() / fs) * count.get()))
+            .collect();
+        check_invariants(&alloc, base, FRAMES, fs, &live_frames);
     }
 
     // Drain remaining and confirm the pool fully reassembles.
-    for (p, c) in live.drain(..) {
-        unsafe { alloc.deallocate_physical(PS_64, n(c), p) };
+    for (p, ps, count) in live.drain(..) {
+        unsafe { alloc.deallocate_physical(ps, count, p) };
     }
     assert_eq!(alloc.free_run_count(), 1, "pool must reassemble to one run");
     assert_eq!(alloc.free_bytes(), FRAMES * fs);
@@ -411,5 +530,44 @@ fn concurrent_alloc_no_duplicates() {
     }
     // After returning everything the pool reassembles to a single run.
     assert_eq!(alloc.free_run_count(), 1);
+    assert_eq!(alloc.free_bytes(), N_FRAMES * fs);
+}
+
+#[test]
+fn concurrent_alloc_dealloc_churn() {
+    // A pool much smaller than the thread count forces every allocate_physical
+    // to race against other threads' concurrent deallocate_physical calls,
+    // not just against other allocations.
+    const N_THREADS: usize = 8;
+    const N_FRAMES: usize = 4;
+    const ITERS: usize = 4000;
+    let fs = PS_64.bytes();
+    let region = OwnedRegion::new(fs * N_FRAMES, fs);
+    let alloc = Arc::new(FreeListAllocator::<TestProvenance>::new(PS_64));
+    unsafe { alloc.init_region(region.addr(), region.addr() as *mut u8, fs * N_FRAMES) };
+
+    let handles: Vec<_> = (0..N_THREADS)
+        .map(|_| {
+            let alloc = Arc::clone(&alloc);
+            thread::spawn(move || {
+                for _ in 0..ITERS {
+                    // Spin until the contended pool yields a frame.
+                    loop {
+                        if let Ok(a) = alloc.allocate_physical(PS_64, N1) {
+                            unsafe { alloc.deallocate_physical(PS_64, N1, a) };
+                            break;
+                        }
+                    }
+                }
+            })
+        })
+        .collect();
+
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    // Every alloc was matched by a dealloc: no leaks, no corruption.
+    assert_eq!(alloc.free_run_count(), 1, "pool must reassemble to one run");
     assert_eq!(alloc.free_bytes(), N_FRAMES * fs);
 }

@@ -94,6 +94,8 @@ impl<P: Provenance> FreeListAllocator<P> {
         // SAFETY: the list only holds runs from add_region/dealloc; lock held.
         let result = unsafe { self.alloc_frames(total, align) };
         self.lock.release();
+        #[cfg(all(test, audit))]
+        self.audit();
         result.ok_or(AllocError::OutOfMemory)
     }
 
@@ -118,6 +120,8 @@ impl<P: Provenance> FreeListAllocator<P> {
         // previously handed out by alloc; lock held.
         unsafe { self.insert_coalesce(phys, total) };
         self.lock.release();
+        #[cfg(all(test, audit))]
+        self.audit();
     }
 
     /// Insert a run of `frames` base-frames at `phys`, coalescing with the
@@ -360,6 +364,42 @@ impl<P: Provenance> FreeListAllocator<P> {
         }
         self.lock.release();
         runs
+    }
+
+    /// Full structural-invariant check, run after every op under `--cfg audit`
+    /// (test builds only). Walks the free list under the lock and asserts the
+    /// invariants [`insert_coalesce`](Self::insert_coalesce) is responsible for
+    /// maintaining:
+    ///
+    /// * runs are in **strictly ascending** `base` order;
+    /// * every run is non-empty (`count > 0`) and base-frame aligned;
+    /// * **no two runs are physically contiguous**.
+    #[cfg(all(test, audit))]
+    fn audit(&self) {
+        let fs = self.base.bytes();
+        self.lock.acquire();
+        let mut curr = unsafe { *self.head.get() };
+        let mut prev_end: Option<usize> = None;
+        while !curr.is_null() {
+            let base = unsafe { (*curr).base };
+            let count = unsafe { (*curr).count };
+            assert!(count > 0, "audit: free run at {base:#x} has zero count");
+            assert_eq!(
+                base % fs,
+                0,
+                "audit: free run base {base:#x} not aligned to base frame size"
+            );
+            if let Some(pe) = prev_end {
+                assert!(
+                    pe < base,
+                    "audit: free runs not strictly ascending or not coalesced \
+                     (previous run ends at {pe:#x}, next run starts at {base:#x})"
+                );
+            }
+            prev_end = Some(base + count * fs);
+            curr = unsafe { (*curr).next };
+        }
+        self.lock.release();
     }
 }
 
