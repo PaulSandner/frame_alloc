@@ -32,3 +32,76 @@ pub unsafe trait PhysicalAllocator {
     /// with the same `ps` and `count`, and must not be used after this call.
     unsafe fn deallocate_physical(&self, ps: PageSize, count: NonZeroUsize, phys: usize);
 }
+
+/// A physically-contiguous, base-frame-aligned range of usable RAM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PhysRange {
+    /// Physical base address. Must be aligned to the allocator's base frame size.
+    pub base: usize,
+    /// Length in bytes. Must be a non-zero multiple of the base frame size.
+    pub len: usize,
+}
+
+/// Memory-map-aware initialisation interface for physical frame allocators.
+///
+/// [`init`](RegionInit::init) configures the allocator's metadata over the whole
+/// *span* and frees only the `usable` ranges; holes between them stay reserved
+/// (never handed out).
+///
+/// # Safety
+///
+/// * `phys_base` must be aligned to the allocator's base frame size.
+///   It does **not** need itself to be usable RAM.
+/// * `virt_base` is the virtual address of `phys_base` and must point to at
+///   least `span_len` exclusively-owned bytes spanning the whole window.
+/// * `virt_base` must carry valid compiler provenance over the span.
+///   Establish provenance once, exactly as [`Provenance::create`](crate::Provenance::create)
+///   does for individual frames.
+/// * `span_len` must be a non-zero multiple of the base frame size.
+/// * Every range in `usable` must be base-frame-aligned, non-empty, and lie
+///   within `[phys_base, phys_base + span_len)`; the slice must be sorted
+///   ascending and non-overlapping. Each range's memory must be exclusively
+///   owned and not aliased while registered.
+/// * Must be called once, single-threaded, before any concurrent allocation.
+pub unsafe trait RegionInit {
+    /// Configure metadata over `[phys_base, phys_base + span_len)` and mark only
+    /// the `usable` ranges free. Holes stay reserved.
+    ///
+    /// # Safety
+    ///
+    /// See the trait-level safety documentation.
+    unsafe fn init(
+        &self,
+        phys_base: usize,
+        virt_base: *mut u8,
+        span_len: usize,
+        usable: &[PhysRange],
+    );
+
+    /// Transition a reserved (never-freed) in-span range to free. Repeatable
+    /// after [`init`](RegionInit::init). `base`/`len` must satisfy the same per-range
+    /// constraints as a `usable` entry.
+    ///
+    /// # Safety
+    ///
+    /// `init` must have run first. `[base, base + len)` must be base-frame
+    /// aligned, lie within the span, be currently reserved (not already free),
+    /// exclusively owned, and not aliased while registered.
+    unsafe fn add_usable(&self, base: usize, len: usize);
+
+    /// Convenience: initialise from a single fully-usable contiguous region
+    /// `[phys_base, phys_base + len)`.
+    ///
+    /// # Safety
+    ///
+    /// See the trait-level safety documentation; the whole region is `usable`.
+    unsafe fn init_region(&self, phys_base: usize, virt_base: *mut u8, len: usize) {
+        let all = [PhysRange {
+            base: phys_base,
+            len,
+        }];
+        // SAFETY: forwarded under the caller's trait-level guarantees; the single
+        // range covers the whole span and trivially satisfies the slice preconditions.
+        unsafe { self.init(phys_base, virt_base, len, &all) };
+    }
+}
