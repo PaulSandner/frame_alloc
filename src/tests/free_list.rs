@@ -24,7 +24,11 @@ fn init_with_holes_registers_only_usable() {
     unsafe { empty.init(base, base as *mut u8, fb * 16, &[]) };
     assert_eq!(empty.free_bytes(), 0);
     assert_eq!(empty.largest_free_run(), 0, "no run to serve when empty");
-    assert_eq!(empty.largest_free_bytes(), 0, "no block can be served when empty");
+    assert_eq!(
+        empty.largest_free_bytes(),
+        0,
+        "no block can be served when empty"
+    );
     assert!(empty.allocate_physical(PS_64, N1).is_err());
 
     // Holed map: frames [0,4) and [12,16) usable, [4,12) reserved.
