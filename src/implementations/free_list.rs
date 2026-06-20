@@ -1,0 +1,319 @@
+use crate::lock::Lock;
+use crate::{AllocError, PageSize, PhysicalAllocator, Provenance, RegionInit};
+use core::cell::UnsafeCell;
+use core::marker::PhantomData;
+use core::num::NonZeroUsize;
+use core::ptr;
+use core::ptr::NonNull;
+
+/// Metadata stored *inside* the head (lowest-address) frame of a free run.
+///
+/// `next` carries the compiler provenance for the next node's frame.
+#[repr(C)]
+struct FreeNode {
+    /// Pointer to the next free node (strictly higher than `base`), or null at tail.
+    next: *mut FreeNode,
+    /// Physical base address of this run's first frame.
+    base: usize,
+    /// Number of contiguous base-frames in this run.
+    count: usize,
+}
+
+/// A coalescing physical frame allocator backed by a single address-ordered
+/// intrusive free list over the base frame size.
+///
+/// The type parameter `P` is the user-supplied [`Provenance`] strategy. The
+/// allocator stores no runtime-sized data, so `new` is `const fn` and it can be
+/// declared as a `static`.
+pub struct FreeListAllocator<P: Provenance> {
+    base: PageSize,
+    head: UnsafeCell<*mut FreeNode>,
+    lock: Lock,
+    _provenance: PhantomData<P>,
+}
+
+impl<P: Provenance> FreeListAllocator<P> {
+    /// Create a new, empty allocator over base frame size `base`.
+    pub const fn new(base: PageSize) -> Self {
+        assert!(
+            base.bytes() >= size_of::<FreeNode>(),
+            "base page size too small to hold a FreeNode"
+        );
+        Self {
+            base,
+            head: UnsafeCell::new(ptr::null_mut()),
+            lock: Lock::new(),
+            _provenance: PhantomData,
+        }
+    }
+
+    /// Register the region `[base, base + len)` as free base-frames.
+    ///
+    /// Internal function behind [`RegionInit::init`]/[`RegionInit::add_usable`].
+    /// Adjacent regions coalesce with anything already registered.
+    ///
+    /// # Safety
+    ///
+    /// * `base` must be aligned to the base frame size.
+    /// * `len` must be a non-zero multiple of the base frame size.
+    /// * The memory must be exclusively owned, accessible through the virtual
+    ///   address returned by `P::create`, and must not be used for anything
+    ///   else after this call.
+    unsafe fn add_region(&self, base: usize, len: usize) {
+        let fs = self.base.bytes();
+        debug_assert_eq!(base % fs, 0, "base not aligned to base frame size");
+        debug_assert_eq!(len % fs, 0, "len not a multiple of base frame size");
+        debug_assert!(len > 0, "empty region");
+        self.lock.acquire();
+        // SAFETY: caller guarantees the region is valid and exclusively owned;
+        // lock held.
+        unsafe { self.insert_coalesce(base, len / fs) };
+        self.lock.release();
+    }
+
+    /// Allocate `count` contiguous frames of size `ps`.
+    ///
+    /// Returns the physical base address (aligned to `ps.bytes()`) on success.
+    #[inline]
+    fn alloc(&self, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError> {
+        let total = self.request_frames(ps, count)?;
+        let align = ps.bytes();
+        self.lock.acquire();
+        // SAFETY: the list only holds runs from add_region/dealloc; lock held.
+        let result = unsafe { self.alloc_frames(total, align) };
+        self.lock.release();
+        result.ok_or(AllocError::OutOfMemory)
+    }
+
+    /// Return `count` contiguous frames of size `ps` starting at `phys`.
+    ///
+    /// # Safety
+    ///
+    /// `phys` must have been returned by [`alloc`](Self::alloc) with the same
+    /// `ps` and `count`, and must not be used after this call.
+    #[inline]
+    unsafe fn dealloc(&self, ps: PageSize, count: NonZeroUsize, phys: usize) {
+        let total = match self.request_frames(ps, count) {
+            Ok(t) => t,
+            Err(_) => {
+                debug_assert!(false, "dealloc: invalid page size or count");
+                return;
+            }
+        };
+        debug_assert_eq!(phys % ps.bytes(), 0, "dealloc: phys not aligned to ps");
+        self.lock.acquire();
+        // SAFETY: caller guarantees phys covers `total` exclusively-owned frames
+        // previously handed out by alloc; lock held.
+        unsafe { self.insert_coalesce(phys, total) };
+        self.lock.release();
+    }
+
+    /// Insert a run of `frames` base-frames at `phys`, coalescing with the
+    /// physically-adjacent preceding and following runs.
+    ///
+    /// Maintains the list invariants: nodes are in strictly ascending `base`
+    /// order and no two nodes are physically contiguous.
+    ///
+    /// # Safety
+    ///
+    /// Caller must hold the lock. `phys` must be exclusively owned and not
+    /// overlap any free run already in the list.
+    unsafe fn insert_coalesce(&self, phys: usize, frames: usize) {
+        let fs = self.base.bytes();
+        let head_ptr = self.head.get();
+
+        // Find pred = last node with base < phys, and succ = the node after it.
+        let mut pred: *mut FreeNode = ptr::null_mut();
+        let mut curr: *mut FreeNode = unsafe { *head_ptr };
+        while !curr.is_null() && unsafe { (*curr).base } < phys {
+            pred = curr;
+            curr = unsafe { (*curr).next };
+        }
+        let succ = curr;
+
+        // Debug: adjacency / no-overlap: catches double-free and bad args.
+        debug_assert!(
+            pred.is_null() || unsafe { (*pred).base + (*pred).count * fs } <= phys,
+            "freed run overlaps preceding free run (double free?)"
+        );
+        debug_assert!(
+            succ.is_null() || phys + frames * fs <= unsafe { (*succ).base },
+            "freed run overlaps following free run (double free?)"
+        );
+
+        let merge_left = !pred.is_null() && unsafe { (*pred).base + (*pred).count * fs } == phys;
+        let merge_right = !succ.is_null() && phys + frames * fs == unsafe { (*succ).base };
+
+        match (merge_left, merge_right) {
+            (true, true) => {
+                // pred absorbs the freed run and succ.
+                let succ_next = unsafe { (*succ).next };
+                let succ_count = unsafe { (*succ).count };
+                unsafe {
+                    (*pred).count += frames + succ_count;
+                    (*pred).next = succ_next;
+                    // succ is no longer a node; end its provenance.
+                    let _ = P::destroy(NonNull::new_unchecked(succ));
+                }
+            }
+            (true, false) => {
+                // Extend pred; the freed frames become interior.
+                unsafe { (*pred).count += frames };
+            }
+            (false, true) => {
+                // A new run head at phys absorbs succ.
+                let succ_next = unsafe { (*succ).next };
+                let succ_count = unsafe { (*succ).count };
+                let node = unsafe { self.write_node(phys, succ_next, frames + succ_count) };
+                unsafe {
+                    let _ = P::destroy(NonNull::new_unchecked(succ));
+                    self.link(pred, node, head_ptr);
+                }
+            }
+            (false, false) => {
+                let node = unsafe { self.write_node(phys, succ, frames) };
+                unsafe { self.link(pred, node, head_ptr) };
+            }
+        }
+    }
+
+    /// First-fit search for an `align`-aligned run of `total_frames` base-frames.
+    ///
+    /// On success the surrounding frames (the unaligned head before the chosen
+    /// start, and the tail after it) are returned to the list as their own runs,
+    /// and the aligned physical start is returned. Returns `None` if no run can
+    /// hold an aligned block of the requested size.
+    ///
+    /// # Safety
+    ///
+    /// Caller must hold the lock.
+    unsafe fn alloc_frames(&self, total_frames: usize, align: usize) -> Option<usize> {
+        let fs = self.base.bytes();
+        let shift = self.base.log2();
+        let head_ptr = self.head.get();
+
+        let mut pred: *mut FreeNode = ptr::null_mut();
+        let mut curr: *mut FreeNode = unsafe { *head_ptr };
+
+        while !curr.is_null() {
+            let run_base = unsafe { (*curr).base };
+            let run_frames = unsafe { (*curr).count };
+            let run_end = run_base + run_frames * fs;
+
+            // Lowest `align`-aligned address in this run.
+            let start = (run_base + (align - 1)) & !(align - 1);
+
+            // Fits if the aligned block ends within the run. All quantities are
+            // multiples of `fs`, so the shift is exact.
+            if start <= run_end && ((run_end - start) >> shift) >= total_frames {
+                let head_frames = (start - run_base) >> shift;
+                let tail_base = start + total_frames * fs;
+                let tail_frames = run_frames - head_frames - total_frames;
+
+                if head_frames > 0 {
+                    // The run head stays as the node, shrunk to the gap [run_base, start).
+                    unsafe { (*curr).count = head_frames };
+                    if tail_frames > 0 {
+                        let next = unsafe { (*curr).next };
+                        let t = unsafe { self.write_node(tail_base, next, tail_frames) };
+                        unsafe { (*curr).next = t };
+                    }
+                } else {
+                    // The run head itself is handed out; drop its node.
+                    let after = unsafe { (*curr).next };
+                    unsafe {
+                        let _ = P::destroy(NonNull::new_unchecked(curr));
+                    }
+                    if tail_frames > 0 {
+                        let t = unsafe { self.write_node(tail_base, after, tail_frames) };
+                        unsafe { self.link(pred, t, head_ptr) };
+                    } else {
+                        unsafe { self.link(pred, after, head_ptr) };
+                    }
+                }
+                return Some(start);
+            }
+
+            pred = curr;
+            curr = unsafe { (*curr).next };
+        }
+        None
+    }
+
+    /// Write a new `FreeNode` into the frame at physical `base`.
+    ///
+    /// # Safety
+    ///
+    /// Caller must hold the lock. `base` must be exclusively owned and
+    /// accessible through `P::create`.
+    #[inline]
+    unsafe fn write_node(&self, base: usize, next: *mut FreeNode, count: usize) -> *mut FreeNode {
+        // SAFETY: caller guarantees base is valid and exclusively owned.
+        let nn: NonNull<FreeNode> = unsafe { P::create(base) }.cast();
+        let node = nn.as_ptr();
+        // SAFETY: node points to exclusively-owned memory large enough for FreeNode.
+        unsafe { ptr::write(node, FreeNode { next, base, count }) };
+        node
+    }
+
+    /// Link `node` into the list as the successor of `pred` (or as the new head
+    /// if `pred` is null).
+    ///
+    /// # Safety
+    ///
+    /// Caller must hold the lock and `node`/`pred` must be valid list nodes.
+    #[inline]
+    unsafe fn link(&self, pred: *mut FreeNode, node: *mut FreeNode, head_ptr: *mut *mut FreeNode) {
+        if pred.is_null() {
+            unsafe { *head_ptr = node };
+        } else {
+            unsafe { (*pred).next = node };
+        }
+    }
+
+    /// Number of base-frames a `(ps, count)` request spans, or an error if the
+    /// page size is smaller than the base or the product overflows.
+    #[inline]
+    fn request_frames(&self, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError> {
+        if ps.bytes() < self.base.bytes() {
+            return Err(AllocError::InvalidPageSize);
+        }
+        // ps and base are both powers of two with ps >= base, so this is exact.
+        let frames_per_block = ps.bytes() >> self.base.log2();
+        frames_per_block
+            .checked_mul(count.get())
+            .ok_or(AllocError::RequestTooLarge)
+    }
+}
+
+unsafe impl<P: Provenance> RegionInit for FreeListAllocator<P> {
+    unsafe fn init(
+        &self,
+        _phys_base: usize,
+        _virt_base: *mut u8,
+        _span_len: usize,
+        usable: &[crate::allocator::PhysRange],
+    ) {
+        // All metadata lives inside the free frames, not the managed pool, so
+        // virt_base and the span window are unused.
+        for r in usable {
+            unsafe { self.add_region(r.base, r.len) };
+        }
+    }
+
+    unsafe fn add_usable(&self, base: usize, len: usize) {
+        unsafe { self.add_region(base, len) };
+    }
+}
+
+unsafe impl<P: Provenance> PhysicalAllocator for FreeListAllocator<P> {
+    #[inline]
+    fn allocate_physical(&self, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError> {
+        self.alloc(ps, count)
+    }
+
+    #[inline]
+    unsafe fn deallocate_physical(&self, ps: PageSize, count: NonZeroUsize, phys: usize) {
+        unsafe { self.dealloc(ps, count, phys) }
+    }
+}
