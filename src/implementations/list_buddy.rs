@@ -166,7 +166,6 @@ impl<const ORDERS: usize, P: Provenance> ListBuddyAllocator<ORDERS, P> {
 
         let end = base + len;
         let mut addr = base;
-
         while addr < end {
             let remaining = end - addr;
             let order = (0..ORDERS).rev().find(|&k| {
@@ -462,7 +461,7 @@ impl<const ORDERS: usize, P: Provenance> crate::AllocatorStats for ListBuddyAllo
     }
 
     fn free_bytes(&self) -> usize {
-        // Inherent method (same name) wins method-call resolution — no recursion.
+        // Inherent method (same name) wins method-call resolution - no recursion.
         self.free_bytes()
     }
 

@@ -1,0 +1,591 @@
+use crate::allocator::PhysRange;
+use crate::{AllocError, PageSize, PhysicalAllocator, RegionInit};
+use core::num::NonZeroUsize;
+use core::ptr;
+use core::sync::atomic::Ordering::Relaxed;
+use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+
+/// Compute the number of `usize` words needed for the bitmap.
+const fn alloc_bitmap_words_for(total_frames: usize, orders: usize) -> usize {
+    const BPW: usize = usize::BITS as usize;
+    let mut total = 0usize;
+    let mut k = 0;
+    while k < orders {
+        let bits = total_frames.div_ceil(1 << k);
+        let words = bits.div_ceil(BPW);
+        total += words;
+        k += 1;
+    }
+    total
+}
+
+/// A lock-free, bitmap-only buddy allocator that carves its bitmap out of the
+/// managed physical memory region at init time.
+pub struct BitmapBuddyAllocator<const ORDERS: usize> {
+    base_frame: PageSize,
+    /// Largest page size a caller may request. Caps both the allocation size
+    /// and, equivalently, the `phys_base` alignment `init` requires.
+    max_page: PageSize,
+    /// Physical base of the entire managed region (including bitmap frames).
+    base_phys: AtomicUsize,
+    /// Total base-frame count (including bitmap frames). Zero before init.
+    total_frames: AtomicUsize,
+    /// Virtual pointer to the flat bitmap stored in its hosting usable range.
+    /// Null before `init` runs.
+    bitmap: AtomicPtr<u8>,
+    /// Word offset into the flat bitmap where order k's segment begins.
+    order_word_offsets: [AtomicUsize; ORDERS],
+    /// Number of `usize` words in order k's bitmap segment (precomputed).
+    bitmap_lens: [AtomicUsize; ORDERS],
+}
+
+impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
+    /// Create a new, empty allocator with the given base frame size.
+    ///
+    /// All runtime state is zeroed. Call `init` / `init_region` to finish
+    /// initialisation before allocating. `max_page` defaults to the max block
+    /// (`base_frame << (ORDERS-1)`), he most conservative choice; use
+    /// [`with_max_page`](Self::with_max_page) to relax the `phys_base` alignment
+    /// `init` requires.
+    pub const fn new(base_frame: PageSize) -> Self {
+        let max_block = PageSize::from_log2(base_frame.log2() + (ORDERS as u8) - 1);
+        Self::with_max_page(base_frame, max_block)
+    }
+
+    /// Like [`new`](Self::new) but pins `max_page`, the largest page a caller may
+    /// request. It caps allocations (`ps > max_page` -> `InvalidPageSize`) and,
+    /// equivalently, the `phys_base` alignment `init` requires — the two are the
+    /// same bound. Must lie in `base_frame ..= base_frame << (ORDERS-1)`.
+    pub const fn with_max_page(base_frame: PageSize, max_page: PageSize) -> Self {
+        assert!(ORDERS > 0, "ORDERS must be > 0");
+        assert!(
+            ORDERS <= usize::BITS as usize,
+            "ORDERS exceeds usize bit width"
+        );
+        assert!(
+            (base_frame.log2() as usize) + ORDERS - 1 < usize::BITS as usize,
+            "base_frame.bytes() << (ORDERS-1) overflows usize; reduce ORDERS or base_frame"
+        );
+        assert!(
+            base_frame.log2() <= max_page.log2()
+                && (max_page.log2() as usize) < base_frame.log2() as usize + ORDERS,
+            "max_page must be in base_frame ..= base_frame << (ORDERS-1)"
+        );
+        Self {
+            base_frame,
+            max_page,
+            base_phys: AtomicUsize::new(0),
+            total_frames: AtomicUsize::new(0),
+            bitmap: AtomicPtr::new(ptr::null_mut()),
+            order_word_offsets: [const { AtomicUsize::new(0) }; ORDERS],
+            bitmap_lens: [const { AtomicUsize::new(0) }; ORDERS],
+        }
+    }
+
+    /// Coordinate origin and span for real RAM whose base isn't `max_page`-aligned.
+    ///
+    /// Rounds the origin **down** to a `max_page` boundary so `init`'s alignment
+    /// holds; the gap `[phys_base, real_base)` is a phantom prefix — left out of
+    /// `usable`, never handed out (cost: bitmap only, `< max_page`). Returns
+    /// `(phys_base, span_len)`; pass `[PhysRange { base: real_base, len: real_len }]`
+    /// as `usable` and a `virt_base` for `phys_base` (not `real_base`). Empty
+    /// prefix when `real_base` is already `max_page`-aligned.
+    pub const fn phantom_origin(&self, real_base: usize, real_len: usize) -> (usize, usize) {
+        let phys_base = self.max_page.align_down(real_base);
+        (phys_base, real_base - phys_base + real_len)
+    }
+
+    /// Internal function behind [`RegionInit::init`](RegionInit::init). The bitmap is carved
+    /// from the first usable range large enough to hold it; the remainder of that
+    /// range stays allocatable. Holes between usable ranges stay reserved.
+    ///
+    /// `phys_base` is a pure coordinate origin: it must be max-block-aligned but
+    /// need not itself be usable RAM (a phantom prefix is never freed).
+    ///
+    /// # Safety
+    ///
+    /// See [`RegionInit::init`](RegionInit::init). `virt_base` must carry
+    /// valid provenance over the span and point to ≥ `total_frames * frame_bytes`
+    /// exclusively-owned bytes; call once, single-threaded, before any concurrent
+    /// allocation.
+    unsafe fn init_impl(
+        &self,
+        phys_base: usize,
+        virt_base: *mut u8,
+        total_frames: usize,
+        usable: &[PhysRange],
+    ) {
+        let frame_bytes = self.base_frame.bytes();
+
+        assert!(total_frames > 0, "total_frames must be > 0");
+        assert_eq!(
+            phys_base % frame_bytes,
+            0,
+            "phys_base must be aligned to base_frame.bytes()"
+        );
+        assert_eq!(
+            phys_base % self.max_page.bytes(),
+            0,
+            "phys_base must be aligned to max_page; a returned page (≤ max_page) is \
+               then naturally aligned per the PhysicalAllocator contract"
+        );
+        assert_eq!(
+            virt_base.align_offset(align_of::<AtomicUsize>()),
+            0,
+            "virt_base must be aligned to align_of::<AtomicUsize>()"
+        );
+        debug_assert!(
+            self.bitmap.load(Relaxed).is_null(),
+            "allocator already initialised"
+        );
+
+        let span_end = phys_base + total_frames * frame_bytes;
+        let mut prev_end = phys_base;
+        for r in usable {
+            assert!(r.len > 0, "usable range must be non-empty");
+            assert_eq!(
+                r.base % frame_bytes,
+                0,
+                "usable range base must be aligned to base_frame.bytes()"
+            );
+            assert_eq!(
+                r.len % frame_bytes,
+                0,
+                "usable range len must be a multiple of base_frame.bytes()"
+            );
+            assert!(
+                r.base >= prev_end,
+                "usable ranges must be sorted ascending and non-overlapping"
+            );
+            let r_end = r.base.checked_add(r.len).expect("usable range overflows");
+            assert!(r_end <= span_end, "usable range falls outside the span");
+            prev_end = r_end;
+        }
+
+        let bitmap_words = alloc_bitmap_words_for(total_frames, ORDERS);
+        let bitmap_bytes = bitmap_words * size_of::<usize>();
+        let reserved = bitmap_bytes.div_ceil(frame_bytes);
+
+        // Find the first usable range that can host the bitmap.
+        let host_idx = usable
+            .iter()
+            .position(|r| r.len >= reserved * frame_bytes)
+            .expect("pool too small: no usable range large enough to host the bitmap");
+        let bitmap_phys = usable[host_idx].base;
+        // SAFETY: `bitmap_phys` is in-span, so the offset is within the mapping.
+        let bitmap_virt = unsafe { virt_base.add(bitmap_phys - phys_base) };
+
+        // Zero the bitmap:
+        // SAFETY: the host range holds ≥ `reserved` frames within virt_base's mapping.
+        unsafe { ptr::write_bytes(bitmap_virt, 0, reserved * frame_bytes) };
+
+        // Initialise lookup metadata.
+        let mut off = 0usize;
+        for k in 0..ORDERS {
+            self.order_word_offsets[k].store(off, Relaxed);
+            let bits = total_frames.div_ceil(1 << k);
+            let words = bits.div_ceil(usize::BITS as usize);
+            self.bitmap_lens[k].store(words, Relaxed);
+            off += words;
+        }
+
+        self.base_phys.store(phys_base, Relaxed);
+        self.total_frames.store(total_frames, Relaxed);
+        self.bitmap.store(bitmap_virt, Relaxed);
+
+        // Register usable frames.
+        let host_alloc_base = bitmap_phys + reserved * frame_bytes;
+        for (i, r) in usable.iter().enumerate() {
+            let (base, len) = if i == host_idx {
+                (host_alloc_base, r.len - reserved * frame_bytes)
+            } else {
+                (r.base, r.len)
+            };
+            if len > 0 {
+                // SAFETY: `[base, base + len)` is an in-span, frame-aligned,
+                // exclusively-owned sub-range; metadata is fully published above.
+                unsafe { self.add_region(base, len) };
+            }
+        }
+    }
+
+    /// Register `[base, base + len)` as free memory.
+    ///
+    /// `init` calls this internally for each usable range. It is also the
+    /// primitive behind [`add_usable`](RegionInit::add_usable), so it may
+    /// be called after `init` to register a currently-reserved in-span sub-range,
+    /// provided it lies within the bitmap's address range `[base_phys, base_phys +
+    /// total_frames * base_frame)` and is not already free.
+    ///
+    /// # Safety
+    ///
+    /// * `init` must have been called before this method.
+    /// * `base` must be aligned to `self.base_frame.bytes()`.
+    /// * `len` must be a non-zero multiple of `self.base_frame.bytes()`.
+    /// * The memory must be exclusively owned and not accessed through any
+    ///   other alias while registered with this allocator.
+    pub unsafe fn add_region(&self, base: usize, len: usize) {
+        let base_bytes = self.base_frame.bytes();
+        let base_phys = self.base_phys.load(Relaxed);
+        let total_frames = self.total_frames.load(Relaxed);
+
+        // Uninitialised allocator -> null deref (UB).
+        assert!(
+            !self.bitmap.load(Relaxed).is_null(),
+            "add_usable/add_region called before init"
+        );
+        // An out-of-span range -> out-of-bounds atomic write (UB).
+        assert!(
+            base >= base_phys && base + len <= base_phys + total_frames * base_bytes,
+            "add_region: [{base:#x}, {:#x}) falls outside the initialised span [{:#x}, {:#x})",
+            base + len,
+            base_phys,
+            base_phys + total_frames * base_bytes,
+        );
+        debug_assert_eq!(base % base_bytes, 0, "base not aligned to base frame size");
+        debug_assert_eq!(len % base_bytes, 0, "len not a multiple of base frame size");
+        debug_assert!(len > 0, "empty region");
+        debug_assert!(
+            base.checked_add(len).is_some(),
+            "add_region: base + len overflows"
+        );
+
+        let end = base + len;
+        let mut addr = base;
+        while addr < end {
+            let remaining = end - addr;
+            let order = (0..ORDERS).rev().find(|&k| {
+                let block = base_bytes << k;
+                block <= remaining && (addr - base_phys).is_multiple_of(block)
+            });
+            let Some(order) = order else { break };
+            let block_size = base_bytes << order;
+            unsafe { self.dealloc_order(order, addr) };
+            addr += block_size;
+        }
+    }
+
+    /// Allocate `count` contiguous frames of size `ps`.
+    ///
+    /// The total `count * ps.bytes()` is rounded up to the next power-of-two
+    /// multiple of `base.bytes()` to select the buddy order. If the requested
+    /// total is not already such a multiple, the allocated block is larger than
+    /// requested and the excess bytes are wasted until the corresponding
+    /// `deallocate_physical` call (which must use the same `ps` and `count`).
+    #[inline]
+    fn alloc(&self, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError> {
+        let order = Self::order_for(self.base_frame.bytes(), ps, count)?;
+        if order >= ORDERS {
+            return Err(AllocError::RequestTooLarge);
+        }
+        let result = self.alloc_order(order);
+        result
+    }
+
+    /// Return a block of `order` starting at `phys`.
+    ///
+    /// # Safety
+    ///
+    /// `phys` must have been returned by [`alloc`](Self::alloc) with the same
+    /// `order`, and must not be used after this call.
+    #[inline]
+    unsafe fn dealloc(&self, ps: PageSize, count: NonZeroUsize, phys: usize) {
+        let order = Self::order_for(self.base_frame.bytes(), ps, count);
+        debug_assert!(
+            order.is_ok(),
+            "deallocate_physical: invalid page size or count"
+        );
+        if let Ok(order) = order
+            && order < ORDERS
+        {
+            unsafe { self.dealloc_order(order, phys) };
+        }
+    }
+
+    #[inline]
+    fn alloc_order(&self, order: usize) -> Result<usize, AllocError> {
+        let mut k = order;
+        let bitmap_base = self.bitmap.load(Relaxed) as *const AtomicUsize;
+        // alloc *writes* through `bitmap_base`, so an uninitialised allocator
+        // would be a null deref (UB).
+        assert!(
+            !bitmap_base.is_null(),
+            "allocator not initialised; call init before deallocate"
+        );
+
+        let (found_block, found_order) = 'find: loop {
+            if k >= ORDERS {
+                return Err(AllocError::OutOfMemory);
+            }
+
+            let n_words = self.bitmap_lens[k].load(Relaxed);
+            let word_off = self.order_word_offsets[k].load(Relaxed);
+            for wi in 0..n_words {
+                let word_idx = word_off + wi;
+                // SAFETY: word_idx is within the bitmap; bitmap_base is the
+                // init-set, non-null base of that allocation.
+                let cell = unsafe { &*bitmap_base.add(word_idx) };
+                loop {
+                    let old = cell.load(Relaxed);
+                    if old == 0 {
+                        break;
+                    }
+                    let bit = old.trailing_zeros() as usize;
+                    let new = old & !(1usize << bit);
+                    if cell
+                        .compare_exchange_weak(old, new, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                    {
+                        break 'find (wi * usize::BITS as usize + bit, k);
+                    }
+                }
+            }
+
+            k += 1;
+        };
+
+        let phys = self.block_to_phys(found_block, found_order);
+
+        // Split down to the requested order, freeing the upper buddy at each level.
+        let mut block_at_m = found_block;
+        let mut m = found_order;
+        while m > order {
+            m -= 1;
+            self.free_block_no_merge(m, block_at_m * 2 + 1);
+            block_at_m *= 2;
+        }
+
+        Ok(phys)
+    }
+
+    #[inline]
+    unsafe fn dealloc_order(&self, order: usize, phys: usize) {
+        let mut k = order;
+        let mut block_i = self.phys_to_block(phys, k);
+        let bitmap_base = self.bitmap.load(Relaxed) as *const AtomicUsize;
+        // dealloc *writes* through `bitmap_base`, so an uninitialised allocator
+        // would be a null deref (UB).
+        assert!(
+            !bitmap_base.is_null(),
+            "allocator not initialised; call init before deallocate"
+        );
+
+        loop {
+            let (word_idx, i_bit) = self.bit_addr(k, block_i);
+            let j_bit = i_bit ^ 1;
+            // SAFETY: word_idx is within the bitmap; bitmap_base is the
+            // init-set, non-null base of that allocation.
+            let cell = unsafe { &*bitmap_base.add(word_idx) };
+
+            if k + 1 == ORDERS {
+                // Top order — no further merge possible.
+                let prev = cell.fetch_or(1usize << i_bit, Ordering::Release);
+                debug_assert!(
+                    prev & (1usize << i_bit) == 0,
+                    "double-free: order-{k} block already marked free"
+                );
+                return;
+            }
+
+            // CAS retry loop: consume the buddy (merge) or mark this block free.
+            loop {
+                let old = cell.load(Ordering::Acquire);
+
+                if (old >> j_bit) & 1 == 1 {
+                    // Buddy appears free — consume it.
+                    let new = old & !(1usize << j_bit);
+                    if cell
+                        .compare_exchange_weak(old, new, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                    {
+                        break; // ascend
+                    }
+                } else {
+                    // Buddy allocated — mark this block free.
+                    let new = old | (1usize << i_bit);
+                    if let Ok(_) =
+                        cell.compare_exchange_weak(old, new, Ordering::AcqRel, Ordering::Acquire)
+                    {
+                        return;
+                    }
+                }
+            }
+
+            // Buddy consumed; ascend to the parent.
+            k += 1;
+            block_i = block_i.min(block_i ^ 1) >> 1;
+        }
+    }
+
+    /// Compute the buddy order for `count` frames of size `ps`.
+    ///
+    /// `ps` must be a power-of-two multiple of `base_bytes`, which is guaranteed
+    /// by construction because [`PageSize`] only represents powers of two and the
+    /// caller rejects `ps < base_bytes` below.
+    #[inline]
+    fn order_for(
+        base_bytes: usize,
+        ps: PageSize,
+        count: NonZeroUsize,
+    ) -> Result<usize, AllocError> {
+        if ps.bytes() < base_bytes {
+            return Err(AllocError::InvalidPageSize);
+        }
+        let total = ps
+            .bytes()
+            .checked_mul(count.get())
+            .ok_or(AllocError::RequestTooLarge)?;
+        let frames = total.div_ceil(base_bytes);
+        Ok(frames.next_power_of_two().trailing_zeros() as usize)
+    }
+
+    #[inline(always)]
+    fn phys_to_block(&self, phys: usize, order: usize) -> usize {
+        (phys - self.base_phys.load(Relaxed)) >> (self.base_frame.log2() as usize + order)
+    }
+
+    #[inline(always)]
+    fn block_to_phys(&self, block_i: usize, order: usize) -> usize {
+        self.base_phys.load(Relaxed) + (block_i << (self.base_frame.log2() as usize + order))
+    }
+
+    /// `(absolute_word_index, bit_position)` for `block_i` at `order`.
+    #[inline(always)]
+    fn bit_addr(&self, order: usize, block_i: usize) -> (usize, usize) {
+        (
+            self.order_word_offsets[order].load(Relaxed) + block_i / usize::BITS as usize,
+            block_i % usize::BITS as usize,
+        )
+    }
+
+    /// Access bitmap word at absolute word index `word_idx`.
+    ///
+    /// # Safety
+    ///
+    /// `word_idx` must be within the allocated bitmap and `init` must have
+    /// been called.
+    #[inline(always)]
+    unsafe fn bitmap_word(&self, word_idx: usize) -> &AtomicUsize {
+        debug_assert!(
+            !self.bitmap.load(Relaxed).is_null(),
+            "allocator not initialised; call init first"
+        );
+        let base = self.bitmap.load(Relaxed) as *mut AtomicUsize;
+        // SAFETY: caller guarantees word_idx is in-bounds; bitmap is a valid
+        // aligned allocation set by init.
+        unsafe { &*base.add(word_idx) }
+    }
+
+    /// Set the free bit for `block_i` at `order` without checking for a merge.
+    ///
+    /// Used during split, where the buddy is known to be allocated.
+    #[inline(always)]
+    fn free_block_no_merge(&self, order: usize, block_i: usize) {
+        let (word_idx, bit) = self.bit_addr(order, block_i);
+        let prev = unsafe { self.bitmap_word(word_idx) }.fetch_or(1usize << bit, Ordering::Release);
+        debug_assert!(
+            prev & (1usize << bit) == 0,
+            "double-free: order-{order} block already marked free"
+        );
+    }
+
+    /// Total free bytes. Non-linearizable under concurrent use.
+    #[cfg(any(feature = "stats", test))]
+    pub(crate) fn free_bytes(&self) -> usize {
+        let mut total = 0usize;
+        for k in 0..ORDERS {
+            let block_size = self.base_frame.bytes() << k;
+            let n_words = self.bitmap_lens[k].load(Relaxed);
+            let off = self.order_word_offsets[k].load(Relaxed);
+            for wi in 0..n_words {
+                let w = unsafe { self.bitmap_word(off + wi) }.load(Relaxed);
+                total = total.saturating_add(w.count_ones() as usize * block_size);
+            }
+        }
+        total
+    }
+
+    /// Free block count per order. Non-linearizable under concurrent use.
+    #[cfg(any(feature = "stats", test))]
+    pub fn free_stats(&self) -> [usize; ORDERS] {
+        let mut counts = [0usize; ORDERS];
+        for (k, count) in counts.iter_mut().enumerate() {
+            let n_words = self.bitmap_lens[k].load(Relaxed);
+            let off = self.order_word_offsets[k].load(Relaxed);
+            for wi in 0..n_words {
+                let w = unsafe { self.bitmap_word(off + wi) }.load(Relaxed);
+                *count += w.count_ones() as usize;
+            }
+        }
+        counts
+    }
+
+    /// Number of base frames the bitmap occupies inside its hosting usable range
+    /// (carved from the first usable range large enough to hold it; for a
+    /// whole-span init that is the span start). Returns 0 before `init`.
+    #[cfg(any(feature = "stats", test))]
+    pub fn reserved_frames(&self) -> usize {
+        let total = self.total_frames.load(Relaxed);
+        if total == 0 {
+            return 0;
+        }
+        let bitmap_words = alloc_bitmap_words_for(total, ORDERS);
+        let bitmap_bytes = bitmap_words * size_of::<usize>();
+        bitmap_bytes.div_ceil(self.base_frame.bytes())
+    }
+}
+
+unsafe impl<const ORDERS: usize> RegionInit for BitmapBuddyAllocator<ORDERS> {
+    unsafe fn init(
+        &self,
+        phys_base: usize,
+        virt_base: *mut u8,
+        span_len: usize,
+        usable: &[PhysRange],
+    ) {
+        let total_frames = span_len / self.base_frame.bytes();
+        unsafe { self.init_impl(phys_base, virt_base, total_frames, usable) };
+    }
+
+    unsafe fn add_usable(&self, base: usize, len: usize) {
+        unsafe { self.add_region(base, len) };
+    }
+}
+
+unsafe impl<const ORDERS: usize> PhysicalAllocator for BitmapBuddyAllocator<ORDERS> {
+    #[inline]
+    fn allocate_physical(&self, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError> {
+        self.alloc(ps, count)
+    }
+
+    #[inline]
+    unsafe fn deallocate_physical(&self, ps: PageSize, count: NonZeroUsize, phys: usize) {
+        unsafe { self.dealloc(ps, count, phys) }
+    }
+}
+
+#[cfg(any(feature = "stats", test))]
+impl<const ORDERS: usize> crate::AllocatorStats for BitmapBuddyAllocator<ORDERS> {
+    fn total_bytes(&self) -> usize {
+        // Span frames minus the in-pool bitmap frames. Exact for a whole-span
+        // init; for a holed pool it counts the reserved holes too (upper bound).
+        let total = self.total_frames.load(Relaxed);
+        total.saturating_sub(self.reserved_frames()) * self.base_frame.bytes()
+    }
+
+    fn free_bytes(&self) -> usize {
+        // Inherent method (same name) wins method-call resolution - no recursion.
+        self.free_bytes()
+    }
+
+    fn largest_free_bytes(&self) -> usize {
+        let counts = self.free_stats();
+        // Highest order with a free block is the largest run that can be served.
+        for k in (0..ORDERS).rev() {
+            if counts[k] > 0 {
+                return self.base_frame.bytes() << k;
+            }
+        }
+        0
+    }
+}
