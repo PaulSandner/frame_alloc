@@ -29,6 +29,10 @@ pub struct FreeListAllocator<P: Provenance> {
     base: PageSize,
     head: UnsafeCell<*mut FreeNode>,
     lock: Lock,
+    /// Total base-frames ever registered, for [`AllocatorStats::total_bytes`].
+    /// Written single-threaded at init; read for diagnostics. Stats-only.
+    #[cfg(any(feature = "stats", test))]
+    capacity_frames: core::sync::atomic::AtomicUsize,
     _provenance: PhantomData<P>,
 }
 
@@ -43,6 +47,8 @@ impl<P: Provenance> FreeListAllocator<P> {
             base,
             head: UnsafeCell::new(ptr::null_mut()),
             lock: Lock::new(),
+            #[cfg(any(feature = "stats", test))]
+            capacity_frames: core::sync::atomic::AtomicUsize::new(0),
             _provenance: PhantomData,
         }
     }
@@ -64,6 +70,9 @@ impl<P: Provenance> FreeListAllocator<P> {
         debug_assert_eq!(base % fs, 0, "base not aligned to base frame size");
         debug_assert_eq!(len % fs, 0, "len not a multiple of base frame size");
         debug_assert!(len > 0, "empty region");
+        #[cfg(any(feature = "stats", test))]
+        self.capacity_frames
+            .fetch_add(len / fs, core::sync::atomic::Ordering::Relaxed);
         self.lock.acquire();
         // SAFETY: caller guarantees the region is valid and exclusively owned;
         // lock held.
@@ -284,6 +293,41 @@ impl<P: Provenance> FreeListAllocator<P> {
             .checked_mul(count.get())
             .ok_or(AllocError::RequestTooLarge)
     }
+
+    /// Total number of free bytes currently managed. O(free runs).
+    ///
+    /// Internal: the public path is [`AllocatorStats::free_bytes`].
+    #[cfg(any(feature = "stats", test))]
+    pub(crate) fn free_bytes(&self) -> usize {
+        let fs = self.base.bytes();
+        self.lock.acquire();
+        let mut total = 0usize;
+        let mut curr = unsafe { *self.head.get() };
+        while !curr.is_null() {
+            total = total.saturating_add(fs.saturating_mul(unsafe { (*curr).count }));
+            curr = unsafe { (*curr).next };
+        }
+        self.lock.release();
+        total
+    }
+
+    /// Largest single contiguous free run, in base frames — the largest
+    /// allocation that can currently succeed. Non-destructive. O(free runs).
+    #[cfg(any(feature = "stats", test))]
+    pub(crate) fn largest_free_run(&self) -> usize {
+        self.lock.acquire();
+        let mut max = 0usize;
+        let mut curr = unsafe { *self.head.get() };
+        while !curr.is_null() {
+            let count = unsafe { (*curr).count };
+            if count > max {
+                max = count;
+            }
+            curr = unsafe { (*curr).next };
+        }
+        self.lock.release();
+        max
+    }
 }
 
 unsafe impl<P: Provenance> RegionInit for FreeListAllocator<P> {
@@ -315,5 +359,23 @@ unsafe impl<P: Provenance> PhysicalAllocator for FreeListAllocator<P> {
     #[inline]
     unsafe fn deallocate_physical(&self, ps: PageSize, count: NonZeroUsize, phys: usize) {
         unsafe { self.dealloc(ps, count, phys) }
+    }
+}
+
+#[cfg(any(feature = "stats", test))]
+impl<P: Provenance> crate::AllocatorStats for FreeListAllocator<P> {
+    fn total_bytes(&self) -> usize {
+        self.capacity_frames
+            .load(core::sync::atomic::Ordering::Relaxed)
+            * self.base.bytes()
+    }
+
+    fn free_bytes(&self) -> usize {
+        // Inherent method (same name) wins method-call resolution — no recursion.
+        self.free_bytes()
+    }
+
+    fn largest_free_bytes(&self) -> usize {
+        self.largest_free_run() * self.base.bytes()
     }
 }

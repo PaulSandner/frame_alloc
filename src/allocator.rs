@@ -105,3 +105,22 @@ pub unsafe trait RegionInit {
         unsafe { self.init(phys_base, virt_base, len, &all) };
     }
 }
+
+/// All three figures are in **bytes**. They are diagnostics — utilisation
+/// reporting, fragmentation tracking, tests — not a basis for allocation
+/// decisions: each is **non-linearizable** under concurrent use, so a value may be
+/// stale the instant it is returned. Gated behind the `stats` feature.
+#[cfg(any(feature = "stats", test))]
+pub trait AllocatorStats {
+    /// Total managed capacity in bytes — what the allocator can hand out when
+    /// fully free. Counts usable frames only; excludes any metadata the allocator
+    /// reserves inside its own pool.
+    fn total_bytes(&self) -> usize;
+
+    /// Currently-free bytes.
+    fn free_bytes(&self) -> usize;
+
+    /// Largest single allocation, in bytes, that can currently succeed.
+    fn largest_free_bytes(&self) -> usize;
+}
+
