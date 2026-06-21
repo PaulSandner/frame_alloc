@@ -11,13 +11,13 @@ const SPURIOUS_OOM_RETRIES: usize = 4;
 
 /// `ceil(total_frames / 2^k)` — number of blocks at order `k`. Overflow-safe.
 #[inline(always)]
-pub(crate) const fn blocks_at_order(total_frames: usize, k: usize) -> usize {
+const fn blocks_at_order(total_frames: usize, k: usize) -> usize {
     total_frames.div_ceil(1 << k)
 }
 
 /// `ceil(bits / usize::BITS)`.
 #[inline(always)]
-pub(crate) const fn words_for_bits(bits: usize) -> usize {
+const fn words_for_bits(bits: usize) -> usize {
     const BPW: usize = usize::BITS as usize;
     bits.div_ceil(BPW)
 }

@@ -479,6 +479,14 @@ fn unaligned_range_len_panics() {
     unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
 }
 
+#[test]
+#[should_panic(expected = "total_frames must be > 0")]
+fn init_zero_total_frames_panics() {
+    let region = OwnedRegion::new(PS_256.bytes(), PS_256.bytes());
+    let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
+    unsafe { alloc.init_region(region.addr(), region.addr() as *mut u8, 0) };
+}
+
 #[cfg(audit)]
 #[test]
 #[should_panic(expected = "not strictly ascending or not coalesced")]

@@ -381,12 +381,7 @@ impl<const ORDERS: usize> SummaryBuddyAllocator<ORDERS> {
             let sum_off = self.summary_word_offsets[k].load(Relaxed);
 
             // Summary scan.
-            let start = 0;
-            for off in 0..n_sum {
-                let sw = {
-                    let t = start + off;
-                    if t >= n_sum { t - n_sum } else { t }
-                };
+            for sw in 0..n_sum {
                 let s_cell = unsafe { &*bitmap_base.add(sum_off + sw) };
                 let mut s = s_cell.load(Relaxed);
                 while s != 0 {

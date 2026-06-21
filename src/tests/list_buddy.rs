@@ -182,6 +182,14 @@ fn unaligned_range_len_panics() {
 }
 
 #[test]
+#[should_panic(expected = "total_frames must be > 0")]
+fn init_zero_total_frames_panics() {
+    let region = OwnedRegion::new(PS_256.bytes(), PS_256.bytes());
+    let alloc = ListBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
+    unsafe { alloc.init_region(region.addr(), region.addr() as *mut u8, 0) };
+}
+
+#[test]
 fn coalesce_none() {
     // Free a base frame whose buddy is still allocated: it stays a lone order-0
     // block and does not merge.

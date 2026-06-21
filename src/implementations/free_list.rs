@@ -57,15 +57,17 @@ impl<P: Provenance> FreeListAllocator<P> {
     }
 
     /// Internal function behind [`RegionInit::init`](RegionInit::init).
-    unsafe fn init_impl(&self, phys_base: usize, usable: &[PhysRange]) {
+    unsafe fn init_impl(&self, phys_base: usize, total_frames: usize, usable: &[PhysRange]) {
         let frame_bytes = self.base.bytes();
 
+        assert!(total_frames > 0, "total_frames must be > 0");
         assert_eq!(
             phys_base % frame_bytes,
             0,
             "phys_base must be aligned to base_frame.bytes()"
         );
 
+        let span_end = phys_base + total_frames * frame_bytes;
         let mut prev_end = phys_base;
         for r in usable {
             assert!(r.len > 0, "usable range must be non-empty");
@@ -84,6 +86,7 @@ impl<P: Provenance> FreeListAllocator<P> {
                 "usable ranges must be sorted ascending and non-overlapping"
             );
             let r_end = r.base.checked_add(r.len).expect("usable range overflows");
+            assert!(r_end <= span_end, "usable range falls outside the span");
             prev_end = r_end;
         }
         for r in usable {
@@ -470,11 +473,12 @@ unsafe impl<P: Provenance> RegionInit for FreeListAllocator<P> {
         &self,
         phys_base: usize,
         _virt_base: *mut u8,
-        _span_len: usize,
+        span_len: usize,
         usable: &[PhysRange],
     ) {
+        let total_frames = span_len / self.base.bytes();
         unsafe {
-            self.init_impl(phys_base, usable);
+            self.init_impl(phys_base, total_frames, usable);
         }
     }
 

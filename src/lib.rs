@@ -8,12 +8,17 @@ mod allocator;
 mod lock;
 mod page_size;
 mod provenance;
+mod cpu_id;
 
 pub(crate) mod implementations {
     pub(crate) mod bitmap_buddy;
     pub(crate) mod free_list;
     pub(crate) mod list_buddy;
     pub(crate) mod summary_buddy;
+}
+
+pub(crate) mod wrappers {
+    pub(crate) mod regioned;
 }
 
 // Public API:
@@ -30,6 +35,8 @@ pub use implementations::list_buddy::ListBuddyAllocator;
 pub use implementations::summary_buddy::SummaryBuddyAllocator;
 pub use page_size::PageSize;
 pub use provenance::Provenance;
+pub use cpu_id::CpuId;
+pub use wrappers::regioned::RegionedAllocator;
 
 // Tests:
 
