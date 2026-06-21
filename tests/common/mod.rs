@@ -54,7 +54,7 @@ impl Drop for OwnedRegion {
     fn drop(&mut self) {
         unsafe { dealloc(self.ptr.as_ptr(), self.layout) }
     }
-} 
+}
 
 pub struct TestProvenance;
 

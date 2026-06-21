@@ -305,7 +305,7 @@ impl<P: Provenance> FreeListAllocator<P> {
     ///
     /// Internal: the public path is [`AllocatorStats::free_bytes`].
     #[cfg(any(feature = "stats", test))]
-    pub(crate) fn free_bytes(&self) -> usize {
+    fn free_bytes(&self) -> usize {
         let fs = self.base.bytes();
         self.lock.acquire();
         let mut total = 0usize;

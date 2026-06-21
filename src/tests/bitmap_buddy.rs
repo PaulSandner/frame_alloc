@@ -2,7 +2,7 @@
 //!
 //! Allocator-agnostic API conformance (alloc/dealloc round-trips, holes, stats
 //! invariants, concurrency) and the randomised occupancy oracle live in the
-//! external black-box suite under `tests/`. 
+//! external black-box suite under `tests/`.
 
 use crate::tests::common::{N1, OwnedRegion, n};
 use crate::{
@@ -24,7 +24,13 @@ static _STATIC_BITMAP: BitmapBuddyAllocator<ORDERS> = BitmapBuddyAllocator::new(
 fn pool(frames: usize) -> (BitmapBuddyAllocator<ORDERS>, OwnedRegion) {
     let region = OwnedRegion::new(frames * PS_64.bytes(), PS_256.bytes());
     let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
-    unsafe { alloc.init_region(region.addr(), region.addr() as *mut u8, frames * PS_64.bytes()) };
+    unsafe {
+        alloc.init_region(
+            region.addr(),
+            region.addr() as *mut u8,
+            frames * PS_64.bytes(),
+        )
+    };
     (alloc, region)
 }
 
@@ -212,26 +218,25 @@ fn managed_frames_not_written() {
 
 #[test]
 fn adjacent_add_regions_merge() {
-    // Donate an order-2 block back in two adjacent order-1 halves: the second
-    // add_region must detect the freed buddy and merge them into one order-2
-    // block via the lock-free dealloc path.
     let half = PS_256.bytes() / 2;
     let (alloc, _region) = pool(16);
 
-    // Grab every order-2 block so the one we donate back is the only free one.
     let mut blocks = Vec::new();
     while let Ok(b) = alloc.allocate_physical(PS_256, N1) {
         blocks.push(b);
     }
     let block = *blocks.first().expect("at least one order-2 block");
 
-    unsafe { alloc.add_region(block, half) };
-    unsafe { alloc.add_region(block + half, half) };
+    unsafe { alloc.add_usable(block, half) };
+    unsafe { alloc.add_usable(block + half, half) };
 
     let merged = alloc
         .allocate_physical(PS_256, N1)
         .expect("merged block not available after adjacent add_region");
-    assert_eq!(merged, block, "halves must merge back into one order-2 block");
+    assert_eq!(
+        merged, block,
+        "halves must merge back into one order-2 block"
+    );
 
     unsafe { alloc.deallocate_physical(PS_256, N1, merged) };
     for b in blocks.into_iter().skip(1) {

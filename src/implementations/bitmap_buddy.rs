@@ -224,7 +224,7 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
     /// * `len` must be a non-zero multiple of `self.base_frame.bytes()`.
     /// * The memory must be exclusively owned and not accessed through any
     ///   other alias while registered with this allocator.
-    pub unsafe fn add_region(&self, base: usize, len: usize) {
+    unsafe fn add_region(&self, base: usize, len: usize) {
         let base_bytes = self.base_frame.bytes();
         let base_phys = self.base_phys.load(Relaxed);
         let total_frames = self.total_frames.load(Relaxed);
@@ -314,7 +314,7 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
         // would be a null deref (UB).
         assert!(
             !bitmap_base.is_null(),
-            "allocator not initialised; call init before deallocate"
+            "allocator not initialised; call init before allocate"
         );
 
         let (found_block, found_order) = 'find: loop {
@@ -391,10 +391,8 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
                 return;
             }
 
-            // CAS retry loop: consume the buddy (merge) or mark this block free.
             loop {
                 let old = cell.load(Ordering::Acquire);
-
                 if (old >> j_bit) & 1 == 1 {
                     // Buddy appears free — consume it.
                     let new = old & !(1usize << j_bit);
@@ -495,8 +493,10 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
     }
 
     /// Total free bytes. Non-linearizable under concurrent use.
+    ///
+    /// Internal: the public path is [`AllocatorStats::free_bytes`].
     #[cfg(any(feature = "stats", test))]
-    pub(crate) fn free_bytes(&self) -> usize {
+    fn free_bytes(&self) -> usize {
         let mut total = 0usize;
         for k in 0..ORDERS {
             let block_size = self.base_frame.bytes() << k;
@@ -548,10 +548,7 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
     /// * **valid bits** — every set bit is a real block index, never a stray bit
     ///   in the padding tail of an order's last word;
     /// * **merge completeness** — no block and its buddy are both free at the same
-    ///   order; they must have coalesced into the parent. This is *stronger* than
-    ///   the list-buddy audit can assert: the bitmap always merges, whereas the
-    ///   list registers adjacent buddies without merging, so the list can only
-    ///   forbid overlap, not adjacency;
+    ///   order; they must have coalesced into the parent.
     /// * **no overlap** — expanded to byte intervals, free blocks across all
     ///   orders are pairwise disjoint (catches a sub-block aliased inside a larger
     ///   free block);
@@ -619,8 +616,6 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
         }
 
         // The free total can never exceed the allocatable (non-bitmap) capacity.
-        // Compute the reserved bitmap frames inline so `audit` needs no stats/test
-        // introspection.
         let bitmap_words = alloc_bitmap_words_for(total_frames, ORDERS);
         let reserved = (bitmap_words * size_of::<usize>()).div_ceil(base_bytes);
         let free: usize = blocks.iter().map(|&(s, e)| e - s).sum();
@@ -631,8 +626,7 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
         );
     }
 
-    /// Test-only corruption hooks used by the audit non-vacuity tests to prove
-    /// `audit` actually rejects a broken bitmap (rather than passing vacuously).
+    /// Test-only corruption hooks used by the audit non-vacuity tests.
     #[cfg(all(test, audit))]
     pub(crate) fn corrupt_set_free_bit(&self, order: usize, block_i: usize) {
         let (w, b) = self.bit_addr(order, block_i);

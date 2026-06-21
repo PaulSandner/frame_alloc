@@ -43,8 +43,6 @@ impl Drop for OwnedRegion {
     }
 }
 
-// ── Identity-mapped Provenance ────────────────────────────────────────────────
-
 pub struct TestProvenance;
 
 // with_exposed_provenance_mut is used here because the "physical" memory is

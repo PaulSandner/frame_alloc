@@ -42,7 +42,7 @@ macro_rules! conformance_suite {
             /// Build an `$frames`-frame, fully-usable pool aligned to the max
             /// block (so buddy registration is deterministic), binding `$a` to
             /// the allocator and `$region` to the backing memory (kept alive for
-            /// the rest of the scope). 
+            /// the rest of the scope).
             macro_rules! pool {
                 ($a:ident, $region:ident, $frames:expr) => {
                     let fs = PS_64.bytes();
@@ -126,8 +126,6 @@ macro_rules! conformance_suite {
             #[test]
             fn oversized_request_errors() {
                 pool!(a, _region, 8);
-                // Far more frames than any pool could hold: a buddy rejects it as
-                // RequestTooLarge, a list as OutOfMemory — both are errors.
                 assert!(a.allocate_physical(PS_64, n(1 << 40)).is_err());
             }
 

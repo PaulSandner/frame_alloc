@@ -322,13 +322,12 @@ impl<const ORDERS: usize, P: Provenance> ListBuddyAllocator<ORDERS, P> {
         Ok(frames.next_power_of_two().trailing_zeros() as usize)
     }
 
-    /// Returns the total number of free bytes currently managed by this allocator.
+    /// Total number of free bytes currently managed. O(free blocks).
+    /// Non-linearizable under concurrent use.
     ///
-    /// Acquires each order's lock in turn to walk its list. O(free blocks).
-    /// Non-linearizable under concurrent use: may transiently over- or under-count
-    /// blocks that are in flight across a merge.
+    /// Internal: the public path is [`AllocatorStats::free_bytes`].
     #[cfg(any(feature = "stats", test))]
-    pub(crate) fn free_bytes(&self) -> usize {
+    fn free_bytes(&self) -> usize {
         let mut total = 0usize;
         for (order, list) in self.lists.iter().enumerate() {
             let block_size = self.base.bytes() << order;
