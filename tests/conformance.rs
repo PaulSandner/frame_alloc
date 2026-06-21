@@ -145,13 +145,31 @@ macro_rules! conformance_suite {
                 ];
                 unsafe { a.init(base, region.as_mut_ptr(), fb * 16, &usable) };
 
+                // total_bytes counts usable frames only - With the pool fully free
+                // it equals free_bytes, is frame-aligned, and never exceeds the 8
+                // usable frames.
+                let total = a.total_bytes();
+                assert_eq!(total % fb, 0, "total_bytes is frame-aligned");
+                assert_eq!(total, a.free_bytes(), "fully-free pool: total == free");
+                assert!(total <= 8 * fb, "the 8 hole frames are excluded from total");
+
+                // Drain every frame the pool will hand out. None may fall in the
+                // hole, and the count must equal the capacity total_bytes
+                // advertised.
                 let (hole_lo, hole_hi) = (base + 4 * fb, base + 12 * fb);
+                let mut handed = 0;
                 while let Ok(p) = a.allocate_physical(PS_64, N1) {
                     assert!(
                         !(hole_lo..hole_hi).contains(&p),
                         "handed out a reserved hole frame {p:#x}"
                     );
+                    handed += 1;
                 }
+                assert_eq!(
+                    handed * fb,
+                    total,
+                    "drained capacity matches advertised total_bytes"
+                );
             }
 
             #[test]
@@ -168,14 +186,38 @@ macro_rules! conformance_suite {
                     },
                 ];
                 unsafe { a.init(base, region.as_mut_ptr(), fb * 16, &usable) };
-                let before = a.free_bytes();
+                let free_before = a.free_bytes();
+                let total_before = a.total_bytes();
+                assert_eq!(total_before, free_before, "fully-free pool: total == free");
 
-                // Activate the previously-reserved hole [4,12).
+                // Activate the previously-reserved 8-frame hole [4,12).
                 unsafe { a.add_usable(base + 4 * fb, 8 * fb) };
                 assert_eq!(
                     a.free_bytes(),
-                    before + 8 * fb,
-                    "activating the hole adds exactly its frames"
+                    free_before + 8 * fb,
+                    "activating the hole adds exactly its frames to the free pool"
+                );
+                assert_eq!(
+                    a.total_bytes(),
+                    total_before + 8 * fb,
+                    "activating the hole raises total capacity by the same frames"
+                );
+                assert_eq!(
+                    a.total_bytes(),
+                    a.free_bytes(),
+                    "still fully free: total == free"
+                );
+
+                // The newly activated frames are genuinely allocatable: draining
+                // hands out exactly the grown capacity.
+                let mut handed = 0;
+                while a.allocate_physical(PS_64, N1).is_ok() {
+                    handed += 1;
+                }
+                assert_eq!(
+                    handed * fb,
+                    free_before + 8 * fb,
+                    "drained capacity matches the grown pool"
                 );
             }
 

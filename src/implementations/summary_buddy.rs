@@ -56,6 +56,10 @@ pub struct SummaryBuddyAllocator<const ORDERS: usize> {
     /// Free block count per order.
     /// Invariant: `free_counts[k] >= actual free blocks at order k`.
     free_counts: [AtomicUsize; ORDERS],
+    /// Total base-frames ever registered, for [`AllocatorStats::total_bytes`].
+    /// Written single-threaded at init; read for diagnostics. Stats-only.
+    #[cfg(any(feature = "stats", test))]
+    capacity_frames: AtomicUsize,
 }
 
 impl<const ORDERS: usize> SummaryBuddyAllocator<ORDERS> {
@@ -101,6 +105,8 @@ impl<const ORDERS: usize> SummaryBuddyAllocator<ORDERS> {
             summary_word_offsets: [const { AtomicUsize::new(0) }; ORDERS],
             summary_lens: [const { AtomicUsize::new(0) }; ORDERS],
             free_counts: [const { AtomicUsize::new(0) }; ORDERS],
+            #[cfg(any(feature = "stats", test))]
+            capacity_frames: AtomicUsize::new(0),
         }
     }
 
@@ -278,6 +284,9 @@ impl<const ORDERS: usize> SummaryBuddyAllocator<ORDERS> {
             base.checked_add(len).is_some(),
             "add_region: base + len overflows"
         );
+
+        #[cfg(any(feature = "stats", test))]
+        self.capacity_frames.fetch_add(len / base_bytes, Relaxed);
 
         let end = base + len;
         let mut addr = base;
@@ -843,10 +852,7 @@ unsafe impl<const ORDERS: usize> PhysicalAllocator for SummaryBuddyAllocator<ORD
 #[cfg(any(feature = "stats", test))]
 impl<const ORDERS: usize> crate::AllocatorStats for SummaryBuddyAllocator<ORDERS> {
     fn total_bytes(&self) -> usize {
-        // Span frames minus the in-pool bitmap frames. Exact for a whole-span
-        // init; for a holed pool it counts the reserved holes too (upper bound).
-        let total = self.total_frames.load(Relaxed);
-        total.saturating_sub(self.reserved_frames()) * self.base_frame.bytes()
+        self.capacity_frames.load(Relaxed) * self.base_frame.bytes()
     }
 
     fn free_bytes(&self) -> usize {

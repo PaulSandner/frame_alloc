@@ -48,6 +48,10 @@ pub struct BitmapBuddyAllocator<const ORDERS: usize> {
     order_word_offsets: [AtomicUsize; ORDERS],
     /// Number of `usize` words in order k's bitmap segment (precomputed).
     bitmap_lens: [AtomicUsize; ORDERS],
+    /// Total base-frames ever registered, for [`AllocatorStats::total_bytes`].
+    /// Written single-threaded at init; read for diagnostics. Stats-only.
+    #[cfg(any(feature = "stats", test))]
+    capacity_frames: AtomicUsize,
 }
 
 impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
@@ -90,6 +94,8 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
             bitmap: AtomicPtr::new(ptr::null_mut()),
             order_word_offsets: [const { AtomicUsize::new(0) }; ORDERS],
             bitmap_lens: [const { AtomicUsize::new(0) }; ORDERS],
+            #[cfg(any(feature = "stats", test))]
+            capacity_frames: AtomicUsize::new(0),
         }
     }
 
@@ -260,6 +266,9 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
             base.checked_add(len).is_some(),
             "add_region: base + len overflows"
         );
+
+        #[cfg(any(feature = "stats", test))]
+        self.capacity_frames.fetch_add(len / base_bytes, Relaxed);
 
         let end = base + len;
         let mut addr = base;
@@ -675,10 +684,7 @@ unsafe impl<const ORDERS: usize> PhysicalAllocator for BitmapBuddyAllocator<ORDE
 #[cfg(any(feature = "stats", test))]
 impl<const ORDERS: usize> crate::AllocatorStats for BitmapBuddyAllocator<ORDERS> {
     fn total_bytes(&self) -> usize {
-        // Span frames minus the in-pool bitmap frames. Exact for a whole-span
-        // init; for a holed pool it counts the reserved holes too (upper bound).
-        let total = self.total_frames.load(Relaxed);
-        total.saturating_sub(self.reserved_frames()) * self.base_frame.bytes()
+        self.capacity_frames.load(Relaxed) * self.base_frame.bytes()
     }
 
     fn free_bytes(&self) -> usize {
