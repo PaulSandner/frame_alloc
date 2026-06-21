@@ -2,17 +2,28 @@ use crate::allocator::PhysRange;
 use crate::{AllocError, PageSize, PhysicalAllocator, RegionInit};
 use core::num::NonZeroUsize;
 use core::ptr;
-use core::sync::atomic::Ordering::Relaxed;
-use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+use core::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
+use core::sync::atomic::{AtomicPtr, AtomicUsize};
+
+/// `ceil(total_frames / 2^k)` — number of blocks at order `k`. Overflow-safe.
+#[inline(always)]
+pub(crate) const fn blocks_at_order(total_frames: usize, k: usize) -> usize {
+    total_frames.div_ceil(1 << k)
+}
+
+/// `ceil(bits / usize::BITS)`.
+#[inline(always)]
+pub(crate) const fn words_for_bits(bits: usize) -> usize {
+    const BPW: usize = usize::BITS as usize;
+    bits.div_ceil(BPW)
+}
 
 /// Compute the number of `usize` words needed for the bitmap.
 const fn alloc_bitmap_words_for(total_frames: usize, orders: usize) -> usize {
-    const BPW: usize = usize::BITS as usize;
     let mut total = 0usize;
     let mut k = 0;
     while k < orders {
-        let bits = total_frames.div_ceil(1 << k);
-        let words = bits.div_ceil(BPW);
+        let words = words_for_bits(blocks_at_order(total_frames, k));
         total += words;
         k += 1;
     }
@@ -183,11 +194,11 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
         let mut off = 0usize;
         for k in 0..ORDERS {
             self.order_word_offsets[k].store(off, Relaxed);
-            let bits = total_frames.div_ceil(1 << k);
-            let words = bits.div_ceil(usize::BITS as usize);
+            let words = words_for_bits(blocks_at_order(total_frames, k));
             self.bitmap_lens[k].store(words, Relaxed);
             off += words;
         }
+        debug_assert_eq!(off, bitmap_words, "bitmap layout size mismatch");
 
         self.base_phys.store(phys_base, Relaxed);
         self.total_frames.store(total_frames, Relaxed);
@@ -337,7 +348,7 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
                     let bit = old.trailing_zeros() as usize;
                     let new = old & !(1usize << bit);
                     if cell
-                        .compare_exchange_weak(old, new, Ordering::AcqRel, Ordering::Acquire)
+                        .compare_exchange_weak(old, new, AcqRel, Acquire)
                         .is_ok()
                     {
                         break 'find (wi * usize::BITS as usize + bit, k);
@@ -355,7 +366,9 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
         let mut m = found_order;
         while m > order {
             m -= 1;
-            self.free_block_no_merge(m, block_at_m * 2 + 1);
+            unsafe {
+                self.free_block_no_merge(bitmap_base, m, block_at_m * 2 + 1);
+            }
             block_at_m *= 2;
         }
 
@@ -383,7 +396,7 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
 
             if k + 1 == ORDERS {
                 // Top order — no further merge possible.
-                let prev = cell.fetch_or(1usize << i_bit, Ordering::Release);
+                let prev = cell.fetch_or(1usize << i_bit, Release);
                 debug_assert!(
                     prev & (1usize << i_bit) == 0,
                     "double-free: order-{k} block already marked free"
@@ -392,12 +405,12 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
             }
 
             loop {
-                let old = cell.load(Ordering::Acquire);
+                let old = cell.load(Acquire);
                 if (old >> j_bit) & 1 == 1 {
                     // Buddy appears free — consume it.
                     let new = old & !(1usize << j_bit);
                     if cell
-                        .compare_exchange_weak(old, new, Ordering::AcqRel, Ordering::Acquire)
+                        .compare_exchange_weak(old, new, AcqRel, Acquire)
                         .is_ok()
                     {
                         break; // ascend
@@ -406,7 +419,7 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
                     // Buddy allocated — mark this block free.
                     let new = old | (1usize << i_bit);
                     if cell
-                        .compare_exchange_weak(old, new, Ordering::AcqRel, Ordering::Acquire)
+                        .compare_exchange_weak(old, new, AcqRel, Acquire)
                         .is_ok()
                     {
                         return;
@@ -461,31 +474,16 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
         )
     }
 
-    /// Access bitmap word at absolute word index `word_idx`.
+    /// Set the free bit for `block_i` at `order` without checking for a merge.
+    /// Used during split, where the buddy is known to be allocated.
     ///
     /// # Safety
     ///
-    /// `word_idx` must be within the allocated bitmap and `init` must have
-    /// been called.
+    /// `base` must be the live bitmap base.
     #[inline(always)]
-    unsafe fn bitmap_word(&self, word_idx: usize) -> &AtomicUsize {
-        debug_assert!(
-            !self.bitmap.load(Relaxed).is_null(),
-            "allocator not initialised; call init first"
-        );
-        let base = self.bitmap.load(Relaxed) as *mut AtomicUsize;
-        // SAFETY: caller guarantees word_idx is in-bounds; bitmap is a valid
-        // aligned allocation set by init.
-        unsafe { &*base.add(word_idx) }
-    }
-
-    /// Set the free bit for `block_i` at `order` without checking for a merge.
-    ///
-    /// Used during split, where the buddy is known to be allocated.
-    #[inline(always)]
-    fn free_block_no_merge(&self, order: usize, block_i: usize) {
+    unsafe fn free_block_no_merge(&self, base: *const AtomicUsize, order: usize, block_i: usize) {
         let (word_idx, bit) = self.bit_addr(order, block_i);
-        let prev = unsafe { self.bitmap_word(word_idx) }.fetch_or(1usize << bit, Ordering::Release);
+        let prev = unsafe { &*base.add(word_idx) }.fetch_or(1usize << bit, Release);
         debug_assert!(
             prev & (1usize << bit) == 0,
             "double-free: order-{order} block already marked free"
@@ -497,13 +495,14 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
     /// Internal: the public path is [`AllocatorStats::free_bytes`].
     #[cfg(any(feature = "stats", test))]
     fn free_bytes(&self) -> usize {
+        let base = self.bitmap.load(Relaxed) as *const AtomicUsize;
         let mut total = 0usize;
         for k in 0..ORDERS {
             let block_size = self.base_frame.bytes() << k;
             let n_words = self.bitmap_lens[k].load(Relaxed);
             let off = self.order_word_offsets[k].load(Relaxed);
             for wi in 0..n_words {
-                let w = unsafe { self.bitmap_word(off + wi) }.load(Relaxed);
+                let w = unsafe { &*base.add(off + wi) }.load(Relaxed);
                 total = total.saturating_add(w.count_ones() as usize * block_size);
             }
         }
@@ -513,12 +512,13 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
     /// Free block count per order. Non-linearizable under concurrent use.
     #[cfg(any(feature = "stats", test))]
     pub fn free_stats(&self) -> [usize; ORDERS] {
+        let base = self.bitmap.load(Relaxed) as *const AtomicUsize;
         let mut counts = [0usize; ORDERS];
         for (k, count) in counts.iter_mut().enumerate() {
             let n_words = self.bitmap_lens[k].load(Relaxed);
             let off = self.order_word_offsets[k].load(Relaxed);
             for wi in 0..n_words {
-                let w = unsafe { self.bitmap_word(off + wi) }.load(Relaxed);
+                let w = unsafe { &*base.add(off + wi) }.load(Relaxed);
                 *count += w.count_ones() as usize;
             }
         }
@@ -555,6 +555,7 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
     /// * the free total never exceeds the allocatable capacity.
     #[cfg(audit)]
     fn audit(&self) {
+        let base = self.bitmap.load(Relaxed) as *const AtomicUsize;
         let base_bytes = self.base_frame.bytes();
         let total_frames = self.total_frames.load(Relaxed);
         if total_frames == 0 {
@@ -569,7 +570,7 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
             let n_words = self.bitmap_lens[k].load(Relaxed);
             let block_size = base_bytes << k;
             for wi in 0..n_words {
-                let mut bits = unsafe { self.bitmap_word(off + wi) }.load(Relaxed);
+                let mut bits = unsafe { &*base.add(off + wi) }.load(Relaxed);
                 while bits != 0 {
                     let block_i = wi * usize::BITS as usize + bits.trailing_zeros() as usize;
                     bits &= bits - 1; // clear lowest set bit
@@ -587,7 +588,7 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
                         if buddy < n_blocks {
                             let (bw, bb) = self.bit_addr(k, buddy);
                             let buddy_free =
-                                (unsafe { self.bitmap_word(bw) }.load(Relaxed) >> bb) & 1 == 1;
+                                (unsafe { &*base.add(bw) }.load(Relaxed) >> bb) & 1 == 1;
                             assert!(
                                 !buddy_free,
                                 "audit: order-{k} buddies {block_i} and {buddy} both free \
@@ -629,8 +630,9 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
     /// Test-only corruption hooks used by the audit non-vacuity tests.
     #[cfg(all(test, audit))]
     pub(crate) fn corrupt_set_free_bit(&self, order: usize, block_i: usize) {
+        let base = self.bitmap.load(Relaxed) as *const AtomicUsize;
         let (w, b) = self.bit_addr(order, block_i);
-        unsafe { self.bitmap_word(w) }.fetch_or(1usize << b, Relaxed);
+        unsafe { &*base.add(w) }.fetch_or(1usize << b, Relaxed);
     }
 
     /// Test-only: run the structural audit on demand (see [`Self::audit`]).

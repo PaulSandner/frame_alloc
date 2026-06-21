@@ -29,7 +29,7 @@ mod common;
 use common::{HhdmProvenance, OwnedRegion, TestProvenance, n};
 use frame_alloc::{
     BitmapBuddyAllocator, FreeListAllocator, ListBuddyAllocator, PageSize, PhysRange,
-    PhysicalAllocator, RegionInit,
+    PhysicalAllocator, RegionInit, SummaryBuddyAllocator,
 };
 use std::collections::HashSet;
 
@@ -317,6 +317,55 @@ fn bitmap_buddy_matches_occupancy_oracle_holed() {
     let usable = holed_usable(base, FRAMES, HOLE.0, HOLE.1);
     let ranges = holed_ranges(base, FRAMES, HOLE.0, HOLE.1);
     let a = BitmapBuddyAllocator::<ORDERS>::new(BASE);
+    unsafe { a.init(base, region.as_mut_ptr(), span, &ranges) };
+    for &seed in &SEEDS {
+        oracle_churn(&a, &usable, seed);
+    }
+}
+
+#[test]
+fn summary_buddy_matches_occupancy_oracle() {
+    let span = FRAMES * BASE.bytes();
+    let region = OwnedRegion::new(span, max_block());
+    let a = SummaryBuddyAllocator::<ORDERS>::new(BASE);
+    unsafe { a.init_region(region.addr(), region.as_mut_ptr(), span) };
+    let usable = [(region.addr(), region.addr() + span)];
+    for &seed in &SEEDS {
+        oracle_churn(&a, &usable, seed);
+    }
+}
+
+#[test]
+fn summary_buddy_matches_occupancy_oracle_hhdm() {
+    let span = FRAMES * BASE.bytes();
+    let region = OwnedRegion::new(span, max_block());
+    let phys_base = region.phys_addr();
+    let a = SummaryBuddyAllocator::<ORDERS>::new(BASE);
+    unsafe {
+        a.init(
+            phys_base,
+            region.as_mut_ptr(),
+            span,
+            &[PhysRange {
+                base: phys_base,
+                len: span,
+            }],
+        )
+    };
+    let usable = [(phys_base, phys_base + span)];
+    for &seed in &SEEDS {
+        oracle_churn(&a, &usable, seed);
+    }
+}
+
+#[test]
+fn summary_buddy_matches_occupancy_oracle_holed() {
+    let span = FRAMES * BASE.bytes();
+    let region = OwnedRegion::new(span, max_block());
+    let base = region.addr();
+    let usable = holed_usable(base, FRAMES, HOLE.0, HOLE.1);
+    let ranges = holed_ranges(base, FRAMES, HOLE.0, HOLE.1);
+    let a = SummaryBuddyAllocator::<ORDERS>::new(BASE);
     unsafe { a.init(base, region.as_mut_ptr(), span, &ranges) };
     for &seed in &SEEDS {
         oracle_churn(&a, &usable, seed);
