@@ -5,6 +5,10 @@ use core::ptr;
 use core::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use core::sync::atomic::{AtomicPtr, AtomicUsize};
 
+/// Number of times the allocator [`SummaryBuddyAllocator`] retries an
+/// allocation that failed with a *spurious* `OutOfMemory` before giving up.
+const SPURIOUS_OOM_RETRIES: usize = 4;
+
 /// `ceil(total_frames / 2^k)` — number of blocks at order `k`. Overflow-safe.
 #[inline(always)]
 const fn blocks_at_order(total_frames: usize, k: usize) -> usize {
@@ -316,7 +320,16 @@ impl<const ORDERS: usize> SummaryBuddyAllocator<ORDERS> {
         if order >= ORDERS {
             return Err(AllocError::RequestTooLarge);
         }
-        let result = self.alloc_order(order);
+        let mut result = self.alloc_order(order);
+        let mut attempts = 0;
+        while result == Err(AllocError::OutOfMemory)
+            && attempts < SPURIOUS_OOM_RETRIES
+            && self.maybe_has_free(order)
+        {
+            core::hint::spin_loop();
+            result = self.alloc_order(order);
+            attempts += 1;
+        }
         #[cfg(audit)]
         self.audit();
         result
@@ -486,6 +499,13 @@ impl<const ORDERS: usize> SummaryBuddyAllocator<ORDERS> {
             k += 1;
             block_i = block_i.min(block_i ^ 1) >> 1;
         }
+    }
+
+    /// Whether `free_counts` reports a possibly-allocatable block at or above
+    /// `order`.
+    #[inline]
+    fn maybe_has_free(&self, order: usize) -> bool {
+        (order..ORDERS).any(|k| self.free_counts[k].load(Relaxed) != 0)
     }
 
     /// Compute the buddy order for `count` frames of size `ps`.
@@ -817,6 +837,21 @@ impl<const ORDERS: usize> SummaryBuddyAllocator<ORDERS> {
             }
         }
         true
+    }
+
+    /// Single-shot allocation: one scan, no spurious-OOM retry, so the `spurious_oom`
+    /// test module can measure the rate the retry loop absorbs.
+    #[cfg(test)]
+    pub(crate) fn alloc_single_shot(
+        &self,
+        ps: PageSize,
+        count: NonZeroUsize,
+    ) -> Result<usize, AllocError> {
+        let order = Self::order_for(self.base_frame.bytes(), self.max_page, ps, count)?;
+        if order >= ORDERS {
+            return Err(AllocError::RequestTooLarge);
+        }
+        self.alloc_order(order)
     }
 }
 

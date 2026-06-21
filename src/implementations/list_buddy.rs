@@ -101,6 +101,11 @@ impl OrderList {
 /// frame size (`base.bytes()`), order `ORDERS - 1` to the largest block
 /// (`base.bytes() << (ORDERS - 1)`).  `P` is the user-supplied [`Provenance`]
 /// strategy.
+///
+/// # Concurrency note
+///
+/// Under concurrent alloc and dealloc calls an alloc may fail with a
+/// spurious OutOfMemory.
 pub struct ListBuddyAllocator<const ORDERS: usize, P: Provenance> {
     base: PageSize,
     lists: [OrderList; ORDERS],

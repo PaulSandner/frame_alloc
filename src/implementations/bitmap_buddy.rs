@@ -5,6 +5,10 @@ use core::ptr;
 use core::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use core::sync::atomic::{AtomicPtr, AtomicUsize};
 
+/// Number of times the allocator [`BitmapBuddyAllocator`] retries an
+/// allocation that failed with a *spurious* `OutOfMemory` before giving up.
+const SPURIOUS_OOM_RETRIES: usize = 4;
+
 /// `ceil(total_frames / 2^k)` — number of blocks at order `k`. Overflow-safe.
 #[inline(always)]
 pub(crate) const fn blocks_at_order(total_frames: usize, k: usize) -> usize {
@@ -298,7 +302,13 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
         if order >= ORDERS {
             return Err(AllocError::RequestTooLarge);
         }
-        let result = self.alloc_order(order);
+        let mut result = self.alloc_order(order);
+        let mut attempts = 0;
+        while result == Err(AllocError::OutOfMemory) && attempts < SPURIOUS_OOM_RETRIES {
+            core::hint::spin_loop();
+            result = self.alloc_order(order);
+            attempts += 1;
+        }
         #[cfg(audit)]
         self.audit();
         result
@@ -649,6 +659,21 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
     #[cfg(all(test, audit))]
     pub(crate) fn run_audit(&self) {
         self.audit();
+    }
+
+    /// Single-shot allocation: one scan, no spurious-OOM retry, so the `spurious_oom`
+    /// test module can measure the rate the retry loop absorbs.
+    #[cfg(test)]
+    pub(crate) fn alloc_single_shot(
+        &self,
+        ps: PageSize,
+        count: NonZeroUsize,
+    ) -> Result<usize, AllocError> {
+        let order = Self::order_for(self.base_frame.bytes(), self.max_page, ps, count)?;
+        if order >= ORDERS {
+            return Err(AllocError::RequestTooLarge);
+        }
+        self.alloc_order(order)
     }
 }
 
