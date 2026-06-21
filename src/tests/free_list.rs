@@ -7,7 +7,7 @@
 extern crate std;
 
 use crate::tests::common::{HhdmProvenance, N1, OwnedRegion, TestProvenance, n};
-use crate::{AllocatorStats, FreeListAllocator, PageSize, PhysicalAllocator, RegionInit};
+use crate::{AllocatorStats, FreeListAllocator, PageSize, PhysRange, PhysicalAllocator, RegionInit};
 use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
@@ -404,6 +404,79 @@ fn invariant_holds_after_random_ops() {
     }
     assert_eq!(alloc.free_run_count(), 1, "pool must reassemble to one run");
     assert_eq!(alloc.free_bytes(), FRAMES * fs);
+}
+
+#[test]
+#[should_panic(expected = "sorted ascending and non-overlapping")]
+fn unsorted_usable_panics() {
+    let fb = PS_64.bytes();
+    let region = OwnedRegion::new(16 * fb, PS_256.bytes());
+    let base = region.addr();
+    let usable = [
+        PhysRange {
+            base: base + 8 * fb,
+            len: 4 * fb,
+        },
+        PhysRange { base, len: 4 * fb },
+    ];
+    let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
+    unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
+}
+
+#[test]
+#[should_panic(expected = "sorted ascending and non-overlapping")]
+fn overlapping_usable_panics() {
+    let fb = PS_64.bytes();
+    let region = OwnedRegion::new(16 * fb, PS_256.bytes());
+    let base = region.addr();
+    let usable = [
+        PhysRange { base, len: 8 * fb },
+        PhysRange {
+            base: base + 4 * fb,
+            len: 8 * fb,
+        }, // overlaps the first
+    ];
+    let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
+    unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
+}
+
+#[test]
+#[should_panic(expected = "usable range must be non-empty")]
+fn empty_range_panics() {
+    let fb = PS_64.bytes();
+    let region = OwnedRegion::new(16 * fb, PS_256.bytes());
+    let base = region.addr();
+    let usable = [PhysRange { base, len: 0 }];
+    let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
+    unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
+}
+
+#[test]
+#[should_panic(expected = "usable range base must be aligned to base_frame.bytes()")]
+fn unaligned_range_base_panics() {
+    let fb = PS_64.bytes();
+    let region = OwnedRegion::new(16 * fb, PS_256.bytes());
+    let base = region.addr();
+    let usable = [PhysRange {
+        base: base + 1,
+        len: 4 * fb,
+    }];
+    let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
+    unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
+}
+
+#[test]
+#[should_panic(expected = "usable range len must be a multiple of base_frame.bytes()")]
+fn unaligned_range_len_panics() {
+    let fb = PS_64.bytes();
+    let region = OwnedRegion::new(16 * fb, PS_256.bytes());
+    let base = region.addr();
+    let usable = [PhysRange {
+        base,
+        len: 4 * fb + 1,
+    }];
+    let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
+    unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
 }
 
 #[cfg(audit)]

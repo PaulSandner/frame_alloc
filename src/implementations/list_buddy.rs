@@ -1,5 +1,5 @@
 use crate::lock::Lock;
-use crate::{AllocError, PageSize, PhysicalAllocator, Provenance, RegionInit};
+use crate::{AllocError, PageSize, PhysRange, PhysicalAllocator, Provenance, RegionInit};
 use core::marker::PhantomData;
 use core::num::NonZeroUsize;
 use core::ptr;
@@ -133,6 +133,45 @@ impl<const ORDERS: usize, P: Provenance> ListBuddyAllocator<ORDERS, P> {
             #[cfg(any(feature = "stats", test, audit))]
             capacity_frames: core::sync::atomic::AtomicUsize::new(0),
             _provenance: PhantomData,
+        }
+    }
+
+    /// Internal function behind [`RegionInit::init`](RegionInit::init).
+    unsafe fn init_impl(
+        &self,
+        phys_base: usize,
+        usable: &[PhysRange],
+    ) {
+        let frame_bytes = self.base.bytes();
+
+        assert_eq!(
+            phys_base % frame_bytes,
+            0,
+            "phys_base must be aligned to base_frame.bytes()"
+        );
+
+        let mut prev_end = phys_base;
+        for r in usable {
+            assert!(r.len > 0, "usable range must be non-empty");
+            assert_eq!(
+                r.base % frame_bytes,
+                0,
+                "usable range base must be aligned to base_frame.bytes()"
+            );
+            assert_eq!(
+                r.len % frame_bytes,
+                0,
+                "usable range len must be a multiple of base_frame.bytes()"
+            );
+            assert!(
+                r.base >= prev_end,
+                "usable ranges must be sorted ascending and non-overlapping"
+            );
+            let r_end = r.base.checked_add(r.len).expect("usable range overflows");
+            prev_end = r_end;
+        }
+        for r in usable {
+            unsafe { self.add_region(r.base, r.len) };
         }
     }
 
@@ -442,16 +481,12 @@ impl<const ORDERS: usize, P: Provenance> ListBuddyAllocator<ORDERS, P> {
 unsafe impl<const ORDERS: usize, P: Provenance> RegionInit for ListBuddyAllocator<ORDERS, P> {
     unsafe fn init(
         &self,
-        _phys_base: usize,
+        phys_base: usize,
         _virt_base: *mut u8,
         _span_len: usize,
-        usable: &[crate::allocator::PhysRange],
+        usable: &[PhysRange],
     ) {
-        // All metadata lives inside the free frames, not the managed pool, so
-        // virt_base and the span window are unused.
-        for r in usable {
-            unsafe { self.add_region(r.base, r.len) };
-        }
+        unsafe { self.init_impl(phys_base, usable); }
     }
 
     unsafe fn add_usable(&self, base: usize, len: usize) {

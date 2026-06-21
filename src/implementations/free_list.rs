@@ -1,5 +1,5 @@
 use crate::lock::Lock;
-use crate::{AllocError, PageSize, PhysicalAllocator, Provenance, RegionInit};
+use crate::{AllocError, PageSize, PhysRange, PhysicalAllocator, Provenance, RegionInit};
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
 use core::num::NonZeroUsize;
@@ -56,6 +56,45 @@ impl<P: Provenance> FreeListAllocator<P> {
         }
     }
 
+    /// Internal function behind [`RegionInit::init`](RegionInit::init).
+    unsafe fn init_impl(
+        &self,
+        phys_base: usize,
+        usable: &[PhysRange],
+    ) {
+        let frame_bytes = self.base.bytes();
+
+        assert_eq!(
+            phys_base % frame_bytes,
+            0,
+            "phys_base must be aligned to base_frame.bytes()"
+        );
+
+        let mut prev_end = phys_base;
+        for r in usable {
+            assert!(r.len > 0, "usable range must be non-empty");
+            assert_eq!(
+                r.base % frame_bytes,
+                0,
+                "usable range base must be aligned to base_frame.bytes()"
+            );
+            assert_eq!(
+                r.len % frame_bytes,
+                0,
+                "usable range len must be a multiple of base_frame.bytes()"
+            );
+            assert!(
+                r.base >= prev_end,
+                "usable ranges must be sorted ascending and non-overlapping"
+            );
+            let r_end = r.base.checked_add(r.len).expect("usable range overflows");
+            prev_end = r_end;
+        }
+        for r in usable {
+            unsafe { self.add_region(r.base, r.len) };
+        }
+    }
+
     /// Register the region `[base, base + len)` as free base-frames.
     ///
     /// Internal function behind [`RegionInit::init`]/[`RegionInit::add_usable`].
@@ -73,6 +112,10 @@ impl<P: Provenance> FreeListAllocator<P> {
         debug_assert_eq!(base % fs, 0, "base not aligned to base frame size");
         debug_assert_eq!(len % fs, 0, "len not a multiple of base frame size");
         debug_assert!(len > 0, "empty region");
+        debug_assert!(
+            base.checked_add(len).is_some(),
+            "add_region: base + len overflows"
+        );
         #[cfg(any(feature = "stats", test))]
         self.capacity_frames
             .fetch_add(len / fs, core::sync::atomic::Ordering::Relaxed);
@@ -429,16 +472,12 @@ impl<P: Provenance> FreeListAllocator<P> {
 unsafe impl<P: Provenance> RegionInit for FreeListAllocator<P> {
     unsafe fn init(
         &self,
-        _phys_base: usize,
+        phys_base: usize,
         _virt_base: *mut u8,
         _span_len: usize,
-        usable: &[crate::allocator::PhysRange],
+        usable: &[PhysRange],
     ) {
-        // All metadata lives inside the free frames, not the managed pool, so
-        // virt_base and the span window are unused.
-        for r in usable {
-            unsafe { self.add_region(r.base, r.len) };
-        }
+        unsafe { self.init_impl(phys_base, usable); }
     }
 
     unsafe fn add_usable(&self, base: usize, len: usize) {

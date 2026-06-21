@@ -40,4 +40,5 @@ mod tests {
     mod free_list;
     mod list_buddy;
     mod page_size;
+    mod summary_buddy;
 }

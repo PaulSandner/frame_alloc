@@ -4,12 +4,15 @@
 //! invariants, concurrency) and the randomised occupancy oracle live in the
 //! external black-box suite under `tests/`.
 
+extern crate std;
+
 use crate::tests::common::{N1, OwnedRegion, n};
 use crate::{
     AllocError, AllocatorStats, BitmapBuddyAllocator, PageSize, PhysRange, PhysicalAllocator,
     RegionInit,
 };
 use alloc::vec::Vec;
+use std::collections::HashSet;
 
 const PS_64: PageSize = PageSize::from_log2(6);
 const PS_256: PageSize = PageSize::from_log2(8);
@@ -321,6 +324,252 @@ fn add_usable_out_of_span_panics() {
 fn dealloc_on_uninit_panics() {
     let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
     unsafe { alloc.deallocate_physical(PS_64, N1, PS_64.bytes()) };
+}
+
+#[test]
+fn stats_total_largest_and_free_bytes() {
+    let fs = PS_64.bytes();
+    // A whole-span pool: the one bitmap frame is carved off, leaving seven
+    // allocatable frames laid out greedily as one block each at orders 0, 1, 2.
+    let (alloc, _region) = pool(8);
+
+    assert_eq!(
+        alloc.free_stats(),
+        [1, 1, 1],
+        "greedy split of the remainder"
+    );
+    assert_eq!(alloc.total_bytes(), 7 * fs, "registered capacity");
+    assert_eq!(alloc.free_bytes(), 7 * fs);
+    assert_eq!(
+        alloc.largest_free_bytes(),
+        4 * fs,
+        "the order-2 block is the largest run"
+    );
+
+    // Take the max-order block. The largest free run shrinks to the order-1
+    // remainder, but total_bytes must not.
+    let big = alloc.allocate_physical(PS_256, N1).expect("order-2 alloc");
+    assert_eq!(
+        alloc.largest_free_bytes(),
+        2 * fs,
+        "order-1 remainder after taking the max block"
+    );
+    assert_eq!(alloc.free_bytes(), 3 * fs);
+    assert_eq!(
+        alloc.total_bytes(),
+        7 * fs,
+        "total_bytes must not shrink on alloc"
+    );
+
+    unsafe { alloc.deallocate_physical(PS_256, N1, big) };
+    assert_eq!(
+        alloc.largest_free_bytes(),
+        4 * fs,
+        "coalesces back to the full block"
+    );
+    assert_eq!(alloc.free_bytes(), 7 * fs);
+    assert_eq!(
+        alloc.total_bytes(),
+        7 * fs,
+        "total_bytes unaffected by dealloc"
+    );
+}
+
+#[test]
+#[should_panic(expected = "call init before allocate")]
+fn alloc_on_uninit_panics() {
+    let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
+    let _ = alloc.allocate_physical(PS_64, N1);
+}
+
+#[test]
+#[should_panic(expected = "called before init")]
+fn add_usable_on_uninit_panics() {
+    let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
+    unsafe { alloc.add_usable(PS_64.bytes(), PS_64.bytes()) };
+}
+
+#[test]
+#[should_panic(expected = "no usable range large enough to host the bitmap")]
+fn empty_usable_panics() {
+    let region = OwnedRegion::new(16 * PS_64.bytes(), PS_256.bytes());
+    let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
+    // No usable range at all — there is nowhere to carve the bitmap from.
+    unsafe {
+        alloc.init(
+            region.addr(),
+            region.addr() as *mut u8,
+            16 * PS_64.bytes(),
+            &[],
+        )
+    };
+}
+
+#[test]
+#[should_panic(expected = "sorted ascending and non-overlapping")]
+fn unsorted_usable_panics() {
+    let fb = PS_64.bytes();
+    let region = OwnedRegion::new(16 * fb, PS_256.bytes());
+    let base = region.addr();
+    let usable = [
+        PhysRange {
+            base: base + 8 * fb,
+            len: 4 * fb,
+        },
+        PhysRange { base, len: 4 * fb },
+    ];
+    let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
+    unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
+}
+
+#[test]
+#[should_panic(expected = "sorted ascending and non-overlapping")]
+fn overlapping_usable_panics() {
+    let fb = PS_64.bytes();
+    let region = OwnedRegion::new(16 * fb, PS_256.bytes());
+    let base = region.addr();
+    let usable = [
+        PhysRange { base, len: 8 * fb },
+        PhysRange {
+            base: base + 4 * fb,
+            len: 8 * fb,
+        }, // overlaps the first
+    ];
+    let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
+    unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
+}
+
+#[test]
+#[should_panic(expected = "outside the span")]
+fn out_of_span_usable_panics() {
+    let fb = PS_64.bytes();
+    let region = OwnedRegion::new(16 * fb, PS_256.bytes());
+    let base = region.addr();
+    // 20 frames of usable range in a 16-frame span.
+    let usable = [PhysRange { base, len: 20 * fb }];
+    let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
+    unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
+}
+
+#[test]
+#[should_panic(expected = "usable range must be non-empty")]
+fn empty_range_panics() {
+    let fb = PS_64.bytes();
+    let region = OwnedRegion::new(16 * fb, PS_256.bytes());
+    let base = region.addr();
+    let usable = [PhysRange { base, len: 0 }];
+    let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
+    unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
+}
+
+#[test]
+#[should_panic(expected = "usable range base must be aligned to base_frame.bytes()")]
+fn unaligned_range_base_panics() {
+    let fb = PS_64.bytes();
+    let region = OwnedRegion::new(16 * fb, PS_256.bytes());
+    let base = region.addr();
+    let usable = [PhysRange {
+        base: base + 1,
+        len: 4 * fb,
+    }];
+    let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
+    unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
+}
+
+#[test]
+#[should_panic(expected = "usable range len must be a multiple of base_frame.bytes()")]
+fn unaligned_range_len_panics() {
+    let fb = PS_64.bytes();
+    let region = OwnedRegion::new(16 * fb, PS_256.bytes());
+    let base = region.addr();
+    let usable = [PhysRange {
+        base,
+        len: 4 * fb + 1,
+    }];
+    let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
+    unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
+}
+
+#[test]
+fn bitmap_hosted_past_span_start_hole() {
+    // The span opens with a reserved hole [0, 8); the first usable range begins at
+    // frame 8. The bitmap must be hosted there (not at the phantom span start), and
+    // nothing in the leading hole or the bitmap-host prefix is ever handed out.
+    // `phys_base` here is a pure max-block-aligned coordinate origin — frame 0 is
+    // never freed.
+    const TOTAL: usize = 16;
+    let fb = PS_64.bytes();
+    let region = OwnedRegion::new(TOTAL * fb, PS_256.bytes());
+    let base = region.addr();
+    let usable = [PhysRange {
+        base: base + 8 * fb,
+        len: 8 * fb,
+    }]; // frames [8, 16)
+    let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
+    unsafe { alloc.init(base, base as *mut u8, TOTAL * fb, &usable) };
+
+    let reserved = alloc.reserved_frames();
+    assert!(reserved > 0, "bitmap should occupy at least one frame");
+    let first_alloc_lo = base + 8 * fb + reserved * fb;
+
+    let mut addrs = HashSet::new();
+    while let Ok(a) = alloc.allocate_physical(PS_64, N1) {
+        assert!(
+            a >= first_alloc_lo,
+            "frame {a:#x} fell in the span-start hole or the bitmap host prefix"
+        );
+        assert!(addrs.insert(a), "frame {a:#x} handed out twice");
+    }
+    assert_eq!(addrs.len(), 8 - reserved, "wrong allocatable count");
+}
+
+#[test]
+fn with_max_page_relaxes_phys_base_alignment() {
+    // max_page = 128 B (< 256 B max block), so a phys_base aligned to 128 but not
+    // 256 is accepted — `new`'s default (max_page = 256) would panic here.
+    const MID: PageSize = PageSize::from_log2(7); // 128 B
+    let fb = PS_64.bytes();
+    let region = OwnedRegion::new(8 * fb, PS_256.bytes()); // 256-aligned
+    let phys = region.addr() + 2 * fb; // +128 ⇒ 128-aligned, not 256
+    assert_eq!(phys % MID.bytes(), 0);
+    assert_ne!(phys % PS_256.bytes(), 0);
+    let alloc = BitmapBuddyAllocator::<ORDERS>::with_max_page(PS_64, MID);
+    unsafe { alloc.init_region(phys, phys as *mut u8, 6 * fb) };
+    assert!(
+        alloc.allocate_physical(PS_64, N1).is_ok(),
+        "alloc after relaxed init"
+    );
+}
+
+#[test]
+fn allocate_physical_rejects_page_above_max_page() {
+    // max_page caps the largest page a caller may request: a page larger than it is
+    // rejected as InvalidPageSize even when ORDERS could otherwise hold the block.
+    const MID: PageSize = PageSize::from_log2(7); // 128 B = order 1
+    let fb = PS_64.bytes();
+    let region = OwnedRegion::new(16 * fb, PS_256.bytes());
+    let alloc = BitmapBuddyAllocator::<ORDERS>::with_max_page(PS_64, MID);
+    unsafe { alloc.init_region(region.addr(), region.addr() as *mut u8, 16 * fb) };
+    // 256 B (order 2) exceeds max_page even though the pool holds order-2 blocks.
+    assert_eq!(
+        alloc.allocate_physical(PS_256, N1),
+        Err(AllocError::InvalidPageSize)
+    );
+    // max_page itself is still allocatable.
+    assert!(
+        alloc.allocate_physical(MID, N1).is_ok(),
+        "a request at exactly max_page must succeed"
+    );
+}
+
+#[test]
+fn phantom_origin_rounds_down_to_max_page() {
+    const MID: PageSize = PageSize::from_log2(7); // 128 B
+    let alloc = BitmapBuddyAllocator::<ORDERS>::with_max_page(PS_64, MID);
+    // Already 128-aligned: empty prefix, span unchanged.
+    assert_eq!(alloc.phantom_origin(1024, 256), (1024, 256));
+    // Unaligned: origin rounds down to 1024, span grows by the 64-byte prefix.
+    assert_eq!(alloc.phantom_origin(1088, 256), (1024, 320));
 }
 
 #[cfg(audit)]
