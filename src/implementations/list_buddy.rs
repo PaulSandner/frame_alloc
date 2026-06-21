@@ -137,11 +137,7 @@ impl<const ORDERS: usize, P: Provenance> ListBuddyAllocator<ORDERS, P> {
     }
 
     /// Internal function behind [`RegionInit::init`](RegionInit::init).
-    unsafe fn init_impl(
-        &self,
-        phys_base: usize,
-        usable: &[PhysRange],
-    ) {
+    unsafe fn init_impl(&self, phys_base: usize, usable: &[PhysRange]) {
         let frame_bytes = self.base.bytes();
 
         assert_eq!(
@@ -486,7 +482,9 @@ unsafe impl<const ORDERS: usize, P: Provenance> RegionInit for ListBuddyAllocato
         _span_len: usize,
         usable: &[PhysRange],
     ) {
-        unsafe { self.init_impl(phys_base, usable); }
+        unsafe {
+            self.init_impl(phys_base, usable);
+        }
     }
 
     unsafe fn add_usable(&self, base: usize, len: usize) {

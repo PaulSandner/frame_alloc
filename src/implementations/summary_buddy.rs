@@ -63,7 +63,7 @@ impl<const ORDERS: usize> SummaryBuddyAllocator<ORDERS> {
     ///
     /// All runtime state is zeroed. Call `init` / `init_region` to finish
     /// initialisation before allocating. `max_page` defaults to the max block
-    /// (`base_frame << (ORDERS-1)`), he most conservative choice; use
+    /// (`base_frame << (ORDERS-1)`), the most conservative choice; use
     /// [`with_max_page`](Self::with_max_page) to relax the `phys_base` alignment
     /// `init` requires.
     pub const fn new(base_frame: PageSize) -> Self {

@@ -57,11 +57,7 @@ impl<P: Provenance> FreeListAllocator<P> {
     }
 
     /// Internal function behind [`RegionInit::init`](RegionInit::init).
-    unsafe fn init_impl(
-        &self,
-        phys_base: usize,
-        usable: &[PhysRange],
-    ) {
+    unsafe fn init_impl(&self, phys_base: usize, usable: &[PhysRange]) {
         let frame_bytes = self.base.bytes();
 
         assert_eq!(
@@ -477,7 +473,9 @@ unsafe impl<P: Provenance> RegionInit for FreeListAllocator<P> {
         _span_len: usize,
         usable: &[PhysRange],
     ) {
-        unsafe { self.init_impl(phys_base, usable); }
+        unsafe {
+            self.init_impl(phys_base, usable);
+        }
     }
 
     unsafe fn add_usable(&self, base: usize, len: usize) {

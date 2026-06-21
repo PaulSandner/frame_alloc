@@ -7,7 +7,9 @@
 extern crate std;
 
 use crate::tests::common::{HhdmProvenance, N1, OwnedRegion, TestProvenance, n};
-use crate::{AllocatorStats, FreeListAllocator, PageSize, PhysRange, PhysicalAllocator, RegionInit};
+use crate::{
+    AllocatorStats, FreeListAllocator, PageSize, PhysRange, PhysicalAllocator, RegionInit,
+};
 use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
@@ -363,16 +365,14 @@ fn invariant_holds_after_random_ops() {
     };
 
     // Track live allocations as the exact (phys, page_size, count) triple
-    // passed to allocate_physical, so dealloc replays the same contract —
-    // mixing page sizes also randomizes coverage of the alignment-driven
-    // head-split path in alloc_frames.
+    // passed to allocate_physical, so dealloc replays the same contract
     let mut live: Vec<(usize, PageSize, NonZeroUsize)> = Vec::new();
 
     for _ in 0..4000 {
         let do_alloc = live.is_empty() || (next() & 1 == 0);
         if do_alloc {
             let ps = if next() & 1 == 0 { PS_64 } else { PS_256 };
-            let count = n(1 + (next() as usize % 8)); // 1..=8 blocks of `ps`
+            let count = n(1 + (next() as usize % 8));
             if let Ok(a) = alloc.allocate_physical(ps, count) {
                 let span = ps.bytes() * count.get();
                 // Returned block must not overlap any live allocation.

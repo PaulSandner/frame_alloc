@@ -551,11 +551,6 @@ fn unaligned_range_len_panics() {
 
 #[test]
 fn bitmap_hosted_past_span_start_hole() {
-    // The span opens with a reserved hole [0, 8); the first usable range begins at
-    // frame 8. The bitmap must be hosted there (not at the phantom span start), and
-    // nothing in the leading hole or the bitmap-host prefix is ever handed out.
-    // `phys_base` here is a pure max-block-aligned coordinate origin — frame 0 is
-    // never freed.
     const TOTAL: usize = 16;
     let fb = PS_64.bytes();
     let region = OwnedRegion::new(TOTAL * fb, PS_256.bytes());
@@ -563,7 +558,7 @@ fn bitmap_hosted_past_span_start_hole() {
     let usable = [PhysRange {
         base: base + 8 * fb,
         len: 8 * fb,
-    }]; // frames [8, 16)
+    }];
     let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64);
     unsafe { alloc.init(base, base as *mut u8, TOTAL * fb, &usable) };
 
@@ -585,11 +580,11 @@ fn bitmap_hosted_past_span_start_hole() {
 #[test]
 fn with_max_page_relaxes_phys_base_alignment() {
     // max_page = 128 B (< 256 B max block), so a phys_base aligned to 128 but not
-    // 256 is accepted — `new`'s default (max_page = 256) would panic here.
+    // 256 is accepted - `new`'s default (max_page = 256) would panic here.
     const MID: PageSize = PageSize::from_log2(7); // 128 B
     let fb = PS_64.bytes();
     let region = OwnedRegion::new(8 * fb, PS_256.bytes()); // 256-aligned
-    let phys = region.addr() + 2 * fb; // +128 ⇒ 128-aligned, not 256
+    let phys = region.addr() + 2 * fb; // +128 -> 128-aligned, not 256
     assert_eq!(phys % MID.bytes(), 0);
     assert_ne!(phys % PS_256.bytes(), 0);
     let alloc = SummaryBuddyAllocator::<ORDERS>::with_max_page(PS_64, MID);
@@ -609,12 +604,10 @@ fn allocate_physical_rejects_page_above_max_page() {
     let region = OwnedRegion::new(16 * fb, PS_256.bytes());
     let alloc = SummaryBuddyAllocator::<ORDERS>::with_max_page(PS_64, MID);
     unsafe { alloc.init_region(region.addr(), region.addr() as *mut u8, 16 * fb) };
-    // 256 B (order 2) exceeds max_page even though the pool holds order-2 blocks.
     assert_eq!(
         alloc.allocate_physical(PS_256, N1),
         Err(AllocError::InvalidPageSize)
     );
-    // max_page itself is still allocatable.
     assert!(
         alloc.allocate_physical(MID, N1).is_ok(),
         "a request at exactly max_page must succeed"
@@ -625,17 +618,12 @@ fn allocate_physical_rejects_page_above_max_page() {
 fn phantom_origin_rounds_down_to_max_page() {
     const MID: PageSize = PageSize::from_log2(7); // 128 B
     let alloc = SummaryBuddyAllocator::<ORDERS>::with_max_page(PS_64, MID);
-    // Already 128-aligned: empty prefix, span unchanged.
     assert_eq!(alloc.phantom_origin(1024, 256), (1024, 256));
-    // Unaligned: origin rounds down to 1024, span grows by the 64-byte prefix.
     assert_eq!(alloc.phantom_origin(1088, 256), (1024, 320));
 }
 
 #[test]
 fn summary_multiword_scan() {
-    // 5000 frames → order 0 has ceil(5000/64) = 79 L1 words → ceil(79/64) = 2
-    // summary words. Draining the whole pool forces the summary scan to cross a
-    // summary-word boundary, which a single-word pool would never reach.
     let (alloc, _region) = pool(5000);
     let n_alloc = 5000 - alloc.reserved_frames();
 
