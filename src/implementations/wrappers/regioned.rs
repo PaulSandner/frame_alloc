@@ -1,5 +1,5 @@
-use crate::cpu_id::NoCpuId;
-use crate::{AllocError, PageSize, PhysRange, PhysicalAllocator, RegionInit, CpuId};
+use crate::strategies::cpu_id::NoCpuId;
+use crate::{AllocError, CpuId, PageSize, PhysRange, PhysicalAllocator, RegionInit};
 use core::marker::PhantomData;
 use core::mem::{ManuallyDrop, MaybeUninit};
 use core::num::NonZeroUsize;
@@ -81,8 +81,7 @@ impl<const REGIONS: usize, A, S> RegionedAllocator<REGIONS, A, S> {
     ///
     /// `idx < REGIONS`. The `(phys_base, virt_base, span_len, usable)` arguments
     /// must satisfy the backend's [`RegionInit::init`] contract, and the spans of
-    /// distinct regions must be disjoint (otherwise address routing is
-    /// ambiguous).
+    /// distinct regions must be disjoint.
     pub unsafe fn init_at(
         &self,
         idx: usize,

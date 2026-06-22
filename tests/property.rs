@@ -27,9 +27,10 @@
 mod common;
 
 use common::{HhdmProvenance, OwnedRegion, TestProvenance, n};
+use core::sync::atomic::{AtomicUsize, Ordering};
 use frame_alloc::{
-    BitmapBuddyAllocator, FreeListAllocator, ListBuddyAllocator, PageSize, PhysRange,
-    PhysicalAllocator, RegionInit, SummaryBuddyAllocator,
+    BitmapBuddyAllocator, CpuId, FreeListAllocator, ListBuddyAllocator, PageSize, PhysRange,
+    PhysicalAllocator, RegionInit, RegionedAllocator, SummaryBuddyAllocator,
 };
 use std::collections::HashSet;
 
@@ -367,6 +368,100 @@ fn summary_buddy_matches_occupancy_oracle_holed() {
     let ranges = holed_ranges(base, FRAMES, HOLE.0, HOLE.1);
     let a = SummaryBuddyAllocator::<ORDERS>::new(BASE);
     unsafe { a.init(base, region.as_mut_ptr(), span, &ranges) };
+    for &seed in &SEEDS {
+        oracle_churn(&a, &usable, seed);
+    }
+}
+
+/// A CPU selector that rotates on every query, so the wrapper's start region
+/// cycles during churn (rather than always beginning at region 0).
+static ROTATING_CPU: AtomicUsize = AtomicUsize::new(0);
+struct RotatingCpu;
+impl CpuId for RotatingCpu {
+    fn current_cpu() -> usize {
+        ROTATING_CPU.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
+/// (wrapper, backing regions kept alive by the caller, usable byte ranges for the oracle)
+type RegionedPool<const REGIONS: usize> = (
+    RegionedAllocator<REGIONS, BitmapBuddyAllocator<ORDERS>, RotatingCpu>,
+    [OwnedRegion; REGIONS],
+    Vec<(usize, usize)>,
+);
+
+/// Build a `REGIONS`-region wrapper over `REGIONS` disjoint, fully-usable spans of
+/// `frames` frames each.
+fn regioned_pool<const REGIONS: usize>(frames: usize) -> RegionedPool<REGIONS> {
+    let bytes = frames * BASE.bytes();
+    let regions: [OwnedRegion; REGIONS] =
+        core::array::from_fn(|_| OwnedRegion::new(bytes, max_block()));
+    let a: RegionedAllocator<REGIONS, BitmapBuddyAllocator<ORDERS>, RotatingCpu> =
+        RegionedAllocator::new(
+            BASE,
+            [const { BitmapBuddyAllocator::<ORDERS>::new(BASE) }; REGIONS],
+        );
+    let mut usable = Vec::new();
+    for (i, r) in regions.iter().enumerate() {
+        unsafe {
+            a.init_at(
+                i,
+                r.addr(),
+                r.as_mut_ptr(),
+                bytes,
+                &[PhysRange {
+                    base: r.addr(),
+                    len: bytes,
+                }],
+            );
+        }
+        usable.push((r.addr(), r.addr() + bytes));
+    }
+    (a, regions, usable)
+}
+
+/// As [`regioned_pool`], but punches a reserved hole `[hole.0, hole.1)` (in
+/// frames) into every region's span.
+fn regioned_pool_holed<const REGIONS: usize>(
+    frames: usize,
+    hole: (usize, usize),
+) -> RegionedPool<REGIONS> {
+    let bytes = frames * BASE.bytes();
+    let regions: [OwnedRegion; REGIONS] =
+        core::array::from_fn(|_| OwnedRegion::new(bytes, max_block()));
+    let a: RegionedAllocator<REGIONS, BitmapBuddyAllocator<ORDERS>, RotatingCpu> =
+        RegionedAllocator::new(
+            BASE,
+            [const { BitmapBuddyAllocator::<ORDERS>::new(BASE) }; REGIONS],
+        );
+    let mut usable = Vec::new();
+    for (i, r) in regions.iter().enumerate() {
+        let ranges = holed_ranges(r.addr(), frames, hole.0, hole.1);
+        unsafe { a.init_at(i, r.addr(), r.as_mut_ptr(), bytes, &ranges) };
+        usable.extend(holed_usable(r.addr(), frames, hole.0, hole.1));
+    }
+    (a, regions, usable)
+}
+
+#[test]
+fn regioned_matches_occupancy_oracle_two_regions() {
+    let (a, _regions, usable) = regioned_pool::<2>(FRAMES / 2);
+    for &seed in &SEEDS {
+        oracle_churn(&a, &usable, seed);
+    }
+}
+
+#[test]
+fn regioned_matches_occupancy_oracle_three_regions() {
+    let (a, _regions, usable) = regioned_pool::<3>(FRAMES / 2);
+    for &seed in &SEEDS {
+        oracle_churn(&a, &usable, seed);
+    }
+}
+
+#[test]
+fn regioned_matches_occupancy_oracle_holed() {
+    let (a, _regions, usable) = regioned_pool_holed::<2>(FRAMES / 2, (32, 48));
     for &seed in &SEEDS {
         oracle_churn(&a, &usable, seed);
     }

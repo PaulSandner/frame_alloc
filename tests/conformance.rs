@@ -17,7 +17,7 @@
 
 mod common;
 
-use common::{N1, OwnedRegion, PS_64, PS_256, TestProvenance, n};
+use common::{N1, OwnedRegion, PS_64, PS_256, Regioned1, TestProvenance, n};
 use frame_alloc::{
     AllocError, AllocatorStats, BitmapBuddyAllocator, FreeListAllocator, ListBuddyAllocator,
     PageSize, PhysRange, PhysicalAllocator, RegionInit, SummaryBuddyAllocator,
@@ -328,4 +328,7 @@ conformance_suite!(bitmap_buddy, |ps: PageSize| {
 });
 conformance_suite!(summary_buddy, |ps: PageSize| {
     SummaryBuddyAllocator::<3>::new(ps)
+});
+conformance_suite!(regioned, |ps: PageSize| {
+    Regioned1::new(ps, BitmapBuddyAllocator::<3>::new(ps))
 });

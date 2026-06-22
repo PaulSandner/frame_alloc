@@ -91,3 +91,76 @@ unsafe impl Provenance for HhdmProvenance {
         ptr.addr().get() - HHDM_OFFSET
     }
 }
+
+#[cfg(feature = "stats")]
+#[allow(unused_imports)]
+pub use regioned::Regioned1;
+
+/// Single-region `RegionedAllocator` adapter used to drive the wrapper through
+/// the black-box conformance suite.
+#[cfg(feature = "stats")]
+mod regioned {
+    use core::num::NonZeroUsize;
+    use frame_alloc::{
+        AllocError, AllocatorStats, PageSize, PhysRange, PhysicalAllocator, RegionInit,
+        RegionedAllocator,
+    };
+
+    pub struct Regioned1<A>(RegionedAllocator<1, A>);
+
+    impl<A> Regioned1<A> {
+        pub fn new(base: PageSize, inner: A) -> Self {
+            Regioned1(RegionedAllocator::new(base, [inner]))
+        }
+    }
+
+    unsafe impl<A: RegionInit> RegionInit for Regioned1<A> {
+        unsafe fn init(
+            &self,
+            phys_base: usize,
+            virt_base: *mut u8,
+            span_len: usize,
+            usable: &[PhysRange],
+        ) {
+            // SAFETY: forwarded verbatim under the caller's `RegionInit` guarantees;
+            // the lone region owns the whole span.
+            unsafe { self.0.init_at(0, phys_base, virt_base, span_len, usable) };
+        }
+
+        unsafe fn add_usable(&self, base: usize, len: usize) {
+            // SAFETY: `[base, base + len)` lies in the single region's span; the
+            // wrapper re-checks ownership and forwards the backend contract.
+            unsafe { self.0.add_usable(base, len) };
+        }
+    }
+
+    unsafe impl<A: PhysicalAllocator> PhysicalAllocator for Regioned1<A> {
+        fn allocate_physical(
+            &self,
+            ps: PageSize,
+            count: NonZeroUsize,
+        ) -> Result<usize, AllocError> {
+            self.0.allocate_physical(ps, count)
+        }
+
+        unsafe fn deallocate_physical(&self, ps: PageSize, count: NonZeroUsize, phys: usize) {
+            // SAFETY: `phys` came from this wrapper; the caller upholds the per-frame
+            // contract.
+            unsafe { self.0.deallocate_physical(ps, count, phys) };
+        }
+    }
+
+    impl<A: AllocatorStats> AllocatorStats for Regioned1<A> {
+        fn total_bytes(&self) -> usize {
+            self.0.total_bytes()
+        }
+
+        fn free_bytes(&self) -> usize {
+            self.0.free_bytes()
+        }
+
+        fn largest_free_bytes(&self) -> usize {
+            self.0.largest_free_bytes()
+        }
+    }
+}
