@@ -1,0 +1,204 @@
+//! White-box, magazine allocator specific tests.
+
+extern crate std;
+
+use crate::tests::common::{N1, OwnedRegion};
+use crate::{
+    AllocatorStats, BitmapBuddyAllocator, CpuId, MagazineAllocator, PageSize, PhysicalAllocator,
+    RegionInit,
+};
+use core::cell::Cell;
+use core::num::NonZeroUsize;
+use core::sync::atomic::AtomicUsize;
+use core::sync::atomic::Ordering::Relaxed;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+
+const BASE: PageSize = PageSize::from_log2(6);
+const ORDERS: usize = 3;
+const SLOTS: usize = 2;
+const CAP: usize = 8;
+
+// A CPU selector whose "current CPU" is settable.
+std::thread_local! {
+    static CPU: Cell<usize> = const { Cell::new(0) };
+}
+
+struct TestCpuId;
+impl CpuId for TestCpuId {
+    fn current_cpu() -> usize {
+        CPU.with(Cell::get)
+    }
+}
+
+type Mag = MagazineAllocator<BitmapBuddyAllocator<ORDERS>, TestCpuId, SLOTS, CAP>;
+
+fn pool(total_frames: usize) -> (Mag, OwnedRegion) {
+    let total_bytes = total_frames * BASE.bytes();
+    let max_block = BASE.bytes() << (ORDERS - 1);
+    let region = OwnedRegion::new(total_bytes, max_block);
+    let alloc: Mag = MagazineAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS>::new(BASE));
+    unsafe {
+        alloc.init_region(region.addr(), region.addr() as *mut u8, total_bytes);
+    }
+    (alloc, region)
+}
+
+// `new` must be `const fn`.
+static _STATIC_MAGAZINE: Mag =
+    MagazineAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS>::new(BASE));
+
+#[test]
+fn alloc_dealloc_single_is_lifo_and_cached() {
+    CPU.set(0);
+    let (a, _region) = pool(64);
+
+    let p = a.allocate_physical(BASE, N1).expect("alloc failed");
+    assert_eq!(p % BASE.bytes(), 0, "address not frame-aligned");
+    assert!(a.cached_frames() > 0, "refill should leave frames cached");
+
+    unsafe { a.deallocate_physical(BASE, N1, p) };
+    let p2 = a.allocate_physical(BASE, N1).expect("re-alloc failed");
+    assert_eq!(p2, p, "expected the just-freed frame back (LIFO)");
+    unsafe { a.deallocate_physical(BASE, N1, p2) };
+}
+
+#[test]
+fn multiframe_requests_pass_through() {
+    CPU.set(0);
+    let (a, _region) = pool(64);
+
+    let n4 = NonZeroUsize::new(4).unwrap();
+    let p = a
+        .allocate_physical(BASE, n4)
+        .expect("contiguous alloc failed");
+    assert_eq!(p % (4 * BASE.bytes()), 0, "order-2 block not aligned");
+    assert_eq!(
+        a.cached_frames(),
+        0,
+        "multi-frame traffic must not touch magazines"
+    );
+    unsafe { a.deallocate_physical(BASE, n4, p) };
+    assert_eq!(
+        a.cached_frames(),
+        0,
+        "multi-frame free must not touch magazines"
+    );
+}
+
+#[test]
+fn dealloc_caches_in_current_cpu_magazine() {
+    let (a, _region) = pool(64);
+
+    CPU.set(0);
+    let p = a.allocate_physical(BASE, N1).expect("alloc failed");
+    let cached_after_alloc = a.cached_frames();
+
+    CPU.set(1);
+    unsafe { a.deallocate_physical(BASE, N1, p) };
+    assert_eq!(
+        a.cached_frames(),
+        cached_after_alloc + 1,
+        "free must cache in the current CPU's magazine"
+    );
+
+    let p1 = a.allocate_physical(BASE, N1).expect("re-alloc failed");
+    assert_eq!(p1, p, "slot 1 should return the frame it just cached");
+    unsafe { a.deallocate_physical(BASE, N1, p1) };
+}
+
+#[test]
+fn full_magazine_spills_excess_to_backend() {
+    CPU.set(0);
+    let (a, _region) = pool(64);
+
+    let mut held = std::vec::Vec::new();
+    for _ in 0..(3 * CAP) {
+        held.push(a.allocate_physical(BASE, N1).expect("alloc failed"));
+    }
+
+    let backend_before = a.backend().free_bytes();
+    let cached_before = a.cached_frames();
+    for &p in &held {
+        unsafe { a.deallocate_physical(BASE, N1, p) };
+        assert!(
+            a.cached_frames() <= CAP,
+            "magazine grew past its capacity: {} > {CAP}",
+            a.cached_frames()
+        );
+    }
+    let cached_after = a.cached_frames();
+    let spilled = (a.backend().free_bytes() - backend_before) / BASE.bytes();
+
+    assert!(
+        spilled > 0,
+        "freeing far more than CAP frames must drain the overflow to the backend"
+    );
+    assert_eq!(
+        cached_before + held.len(),
+        cached_after + spilled,
+        "every freed frame is either cached or returned to the backend (no leak/double-count)"
+    );
+}
+
+#[test]
+fn concurrent_no_double_alloc_or_leak() {
+    let (alloc, _region) = pool(512);
+    let alloc = Arc::new(alloc);
+    let checked_out: Arc<Mutex<HashSet<usize>>> = Arc::new(Mutex::new(HashSet::new()));
+    let next_cpu = Arc::new(AtomicUsize::new(0));
+
+    let handles: std::vec::Vec<_> = (0..4)
+        .map(|_| {
+            let alloc = Arc::clone(&alloc);
+            let checked_out = Arc::clone(&checked_out);
+            let next_cpu = Arc::clone(&next_cpu);
+            std::thread::spawn(move || {
+                CPU.set(next_cpu.fetch_add(1, Relaxed));
+                for _ in 0..5_000 {
+                    if let Ok(p) = alloc.allocate_physical(BASE, N1) {
+                        assert!(
+                            checked_out.lock().unwrap().insert(p),
+                            "frame {p:#x} handed out twice"
+                        );
+                        assert!(checked_out.lock().unwrap().remove(&p), "frame vanished");
+                        unsafe { alloc.deallocate_physical(BASE, N1, p) };
+                    }
+                }
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    assert!(
+        checked_out.lock().unwrap().is_empty(),
+        "frames still checked out after all workers finished"
+    );
+
+    CPU.set(0);
+    let mut remaining = 0;
+    while alloc.allocate_physical(BASE, N1).is_ok() {
+        remaining += 1;
+    }
+    assert!(remaining > 0, "pool empty after churn — frames leaked");
+}
+
+#[test]
+#[should_panic(expected = "SLOTS must be > 0")]
+fn zero_slots_panics() {
+    let _ = MagazineAllocator::<BitmapBuddyAllocator<ORDERS>, TestCpuId, 0, CAP>::new(
+        BASE,
+        BitmapBuddyAllocator::<ORDERS>::new(BASE),
+    );
+}
+
+#[test]
+#[should_panic(expected = "CAP must be >= 2")]
+fn cap_below_two_panics() {
+    let _ = MagazineAllocator::<BitmapBuddyAllocator<ORDERS>, TestCpuId, SLOTS, 1>::new(
+        BASE,
+        BitmapBuddyAllocator::<ORDERS>::new(BASE),
+    );
+}

@@ -20,7 +20,8 @@ mod common;
 use common::{N1, OwnedRegion, PS_64, PS_256, Regioned1, TestProvenance, n};
 use frame_alloc::{
     AllocError, AllocatorStats, BitmapBuddyAllocator, FreeListAllocator, ListBuddyAllocator,
-    PageSize, PhysRange, PhysicalAllocator, RegionInit, SummaryBuddyAllocator,
+    MagazineAllocator, NoCpuId, PageSize, PhysRange, PhysicalAllocator, RegionInit,
+    SummaryBuddyAllocator,
 };
 
 /// Page size below the base frame — must be rejected before any pool access.
@@ -331,4 +332,7 @@ conformance_suite!(summary_buddy, |ps: PageSize| {
 });
 conformance_suite!(regioned, |ps: PageSize| {
     Regioned1::new(ps, BitmapBuddyAllocator::<3>::new(ps))
+});
+conformance_suite!(magazine, |ps: PageSize| {
+    MagazineAllocator::<_, NoCpuId, 4, 8>::new(ps, BitmapBuddyAllocator::<3>::new(ps))
 });

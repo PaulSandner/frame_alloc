@@ -29,8 +29,8 @@ mod common;
 use common::{HhdmProvenance, OwnedRegion, TestProvenance, n};
 use core::sync::atomic::{AtomicUsize, Ordering};
 use frame_alloc::{
-    BitmapBuddyAllocator, CpuId, FreeListAllocator, ListBuddyAllocator, PageSize, PhysRange,
-    PhysicalAllocator, RegionInit, RegionedAllocator, SummaryBuddyAllocator,
+    BitmapBuddyAllocator, CpuId, FreeListAllocator, ListBuddyAllocator, MagazineAllocator, NoCpuId,
+    PageSize, PhysRange, PhysicalAllocator, RegionInit, RegionedAllocator, SummaryBuddyAllocator,
 };
 use std::collections::HashSet;
 
@@ -462,6 +462,43 @@ fn regioned_matches_occupancy_oracle_three_regions() {
 #[test]
 fn regioned_matches_occupancy_oracle_holed() {
     let (a, _regions, usable) = regioned_pool_holed::<2>(FRAMES / 2, (32, 48));
+    for &seed in &SEEDS {
+        oracle_churn(&a, &usable, seed);
+    }
+}
+
+/// A magazine over a single contiguous span.
+///
+/// `NoCpuId` pins every request to slot 0. The oracle's conservation check drains
+/// the pool by allocating until OOM, and `alloc_one` only ever refills from the
+/// current slot (it never steals from a sibling magazine), so a multi-slot
+/// selector could strand cached frames in an idle slot and trip a false leak.
+/// Multi-slot routing is covered separately by the white-box unit tests.
+fn magazine_pool() -> MagazineAllocator<BitmapBuddyAllocator<ORDERS>, NoCpuId, 4, 8> {
+    MagazineAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS>::new(BASE))
+}
+
+#[test]
+fn magazine_matches_occupancy_oracle() {
+    let span = FRAMES * BASE.bytes();
+    let region = OwnedRegion::new(span, max_block());
+    let a = magazine_pool();
+    unsafe { a.init_region(region.addr(), region.as_mut_ptr(), span) };
+    let usable = [(region.addr(), region.addr() + span)];
+    for &seed in &SEEDS {
+        oracle_churn(&a, &usable, seed);
+    }
+}
+
+#[test]
+fn magazine_matches_occupancy_oracle_holed() {
+    let span = FRAMES * BASE.bytes();
+    let region = OwnedRegion::new(span, max_block());
+    let base = region.addr();
+    let usable = holed_usable(base, FRAMES, HOLE.0, HOLE.1);
+    let ranges = holed_ranges(base, FRAMES, HOLE.0, HOLE.1);
+    let a = magazine_pool();
+    unsafe { a.init(base, region.as_mut_ptr(), span, &ranges) };
     for &seed in &SEEDS {
         oracle_churn(&a, &usable, seed);
     }
