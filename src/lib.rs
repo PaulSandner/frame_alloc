@@ -9,6 +9,7 @@ mod lock;
 mod page_size;
 mod strategies {
     pub(crate) mod cpu_id;
+    pub(crate) mod interrupt;
     pub(crate) mod provenance;
 }
 
@@ -36,7 +37,8 @@ pub use implementations::list_buddy::ListBuddyAllocator;
 pub use implementations::summary_buddy::SummaryBuddyAllocator;
 pub use implementations::wrappers::regioned::RegionedAllocator;
 pub use page_size::PageSize;
-pub use strategies::cpu_id::CpuId;
+pub use strategies::cpu_id::{CpuId, NoCpuId};
+pub use strategies::interrupt::{InterruptControl, NoInterruptControl};
 pub use strategies::provenance::Provenance;
 
 // Tests:
@@ -47,6 +49,7 @@ mod tests {
     mod common;
     mod free_list;
     mod list_buddy;
+    mod lock;
     mod page_size;
     mod regioned;
     mod spurious_oom;

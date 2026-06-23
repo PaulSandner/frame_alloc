@@ -1,5 +1,8 @@
 use crate::lock::Lock;
-use crate::{AllocError, PageSize, PhysRange, PhysicalAllocator, Provenance, RegionInit};
+use crate::{
+    AllocError, InterruptControl, NoInterruptControl, PageSize, PhysRange, PhysicalAllocator,
+    Provenance, RegionInit,
+};
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
 use core::num::NonZeroUsize;
@@ -25,10 +28,10 @@ struct FreeNode {
 /// The type parameter `P` is the user-supplied [`Provenance`] strategy. The
 /// allocator stores no runtime-sized data, so `new` is `const fn` and it can be
 /// declared as a `static`.
-pub struct FreeListAllocator<P: Provenance> {
+pub struct FreeListAllocator<P: Provenance, I: InterruptControl = NoInterruptControl> {
     base: PageSize,
     head: UnsafeCell<*mut FreeNode>,
-    lock: Lock,
+    lock: Lock<I>,
     /// Total base-frames ever registered, for [`AllocatorStats::total_bytes`].
     /// Written single-threaded at init; read for diagnostics. Stats-only.
     #[cfg(any(feature = "stats", test))]
@@ -36,10 +39,10 @@ pub struct FreeListAllocator<P: Provenance> {
     _provenance: PhantomData<P>,
 }
 
-unsafe impl<P: Provenance> Sync for FreeListAllocator<P> {}
-unsafe impl<P: Provenance> Send for FreeListAllocator<P> {}
+unsafe impl<P: Provenance, I: InterruptControl> Sync for FreeListAllocator<P, I> {}
+unsafe impl<P: Provenance, I: InterruptControl> Send for FreeListAllocator<P, I> {}
 
-impl<P: Provenance> FreeListAllocator<P> {
+impl<P: Provenance, I: InterruptControl> FreeListAllocator<P, I> {
     /// Create a new, empty allocator over base frame size `base`.
     pub const fn new(base: PageSize) -> Self {
         assert!(
@@ -468,7 +471,7 @@ impl<P: Provenance> FreeListAllocator<P> {
     }
 }
 
-unsafe impl<P: Provenance> RegionInit for FreeListAllocator<P> {
+unsafe impl<P: Provenance, I: InterruptControl> RegionInit for FreeListAllocator<P, I> {
     unsafe fn init(
         &self,
         phys_base: usize,
@@ -487,7 +490,7 @@ unsafe impl<P: Provenance> RegionInit for FreeListAllocator<P> {
     }
 }
 
-unsafe impl<P: Provenance> PhysicalAllocator for FreeListAllocator<P> {
+unsafe impl<P: Provenance, I: InterruptControl> PhysicalAllocator for FreeListAllocator<P, I> {
     #[inline]
     fn allocate_physical(&self, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError> {
         self.alloc(ps, count)
@@ -500,7 +503,7 @@ unsafe impl<P: Provenance> PhysicalAllocator for FreeListAllocator<P> {
 }
 
 #[cfg(any(feature = "stats", test))]
-impl<P: Provenance> crate::AllocatorStats for FreeListAllocator<P> {
+impl<P: Provenance, I: InterruptControl> crate::AllocatorStats for FreeListAllocator<P, I> {
     fn total_bytes(&self) -> usize {
         self.capacity_frames
             .load(core::sync::atomic::Ordering::Relaxed)

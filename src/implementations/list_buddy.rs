@@ -1,5 +1,8 @@
 use crate::lock::Lock;
-use crate::{AllocError, PageSize, PhysRange, PhysicalAllocator, Provenance, RegionInit};
+use crate::{
+    AllocError, InterruptControl, NoInterruptControl, PageSize, PhysRange, PhysicalAllocator,
+    Provenance, RegionInit,
+};
 use core::marker::PhantomData;
 use core::num::NonZeroUsize;
 use core::ptr;
@@ -24,12 +27,12 @@ struct BuddyNode {
 /// `head` is an `AtomicPtr` rather than `UnsafeCell<*mut BuddyNode>` to allow a
 /// cheap relaxed load in the allocation fast path before acquiring the lock.
 #[repr(align(64))]
-struct OrderList {
+struct OrderList<I: InterruptControl> {
     head: AtomicPtr<BuddyNode>,
-    lock: Lock,
+    lock: Lock<I>,
 }
 
-impl OrderList {
+impl<I: InterruptControl> OrderList<I> {
     const fn new() -> Self {
         Self {
             head: AtomicPtr::new(ptr::null_mut()),
@@ -106,9 +109,13 @@ impl OrderList {
 ///
 /// Under concurrent alloc and dealloc calls an alloc may fail with a
 /// spurious OutOfMemory.
-pub struct ListBuddyAllocator<const ORDERS: usize, P: Provenance> {
+pub struct ListBuddyAllocator<
+    const ORDERS: usize,
+    P: Provenance,
+    I: InterruptControl = NoInterruptControl,
+> {
     base: PageSize,
-    lists: [OrderList; ORDERS],
+    lists: [OrderList<I>; ORDERS],
     /// Total base-frames ever registered, for [`AllocatorStats::total_bytes`].
     /// Written single-threaded at init; read for diagnostics. Stats-only.
     #[cfg(any(feature = "stats", test, audit))]
@@ -116,7 +123,16 @@ pub struct ListBuddyAllocator<const ORDERS: usize, P: Provenance> {
     _provenance: PhantomData<P>,
 }
 
-impl<const ORDERS: usize, P: Provenance> ListBuddyAllocator<ORDERS, P> {
+unsafe impl<const ORDERS: usize, P: Provenance, I: InterruptControl> Sync
+    for ListBuddyAllocator<ORDERS, P, I>
+{
+}
+unsafe impl<const ORDERS: usize, P: Provenance, I: InterruptControl> Send
+    for ListBuddyAllocator<ORDERS, P, I>
+{
+}
+
+impl<const ORDERS: usize, P: Provenance, I: InterruptControl> ListBuddyAllocator<ORDERS, P, I> {
     /// Create a new, empty allocator with the given base frame size.
     pub const fn new(base: PageSize) -> Self {
         assert!(ORDERS > 0, "ORDERS must be > 0");
@@ -482,7 +498,9 @@ impl<const ORDERS: usize, P: Provenance> ListBuddyAllocator<ORDERS, P> {
     }
 }
 
-unsafe impl<const ORDERS: usize, P: Provenance> RegionInit for ListBuddyAllocator<ORDERS, P> {
+unsafe impl<const ORDERS: usize, P: Provenance, I: InterruptControl> RegionInit
+    for ListBuddyAllocator<ORDERS, P, I>
+{
     unsafe fn init(
         &self,
         phys_base: usize,
@@ -501,8 +519,8 @@ unsafe impl<const ORDERS: usize, P: Provenance> RegionInit for ListBuddyAllocato
     }
 }
 
-unsafe impl<const ORDERS: usize, P: Provenance> PhysicalAllocator
-    for ListBuddyAllocator<ORDERS, P>
+unsafe impl<const ORDERS: usize, P: Provenance, I: InterruptControl> PhysicalAllocator
+    for ListBuddyAllocator<ORDERS, P, I>
 {
     #[inline]
     fn allocate_physical(&self, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError> {
@@ -516,7 +534,9 @@ unsafe impl<const ORDERS: usize, P: Provenance> PhysicalAllocator
 }
 
 #[cfg(any(feature = "stats", test))]
-impl<const ORDERS: usize, P: Provenance> crate::AllocatorStats for ListBuddyAllocator<ORDERS, P> {
+impl<const ORDERS: usize, P: Provenance, I: InterruptControl> crate::AllocatorStats
+    for ListBuddyAllocator<ORDERS, P, I>
+{
     fn total_bytes(&self) -> usize {
         self.capacity_frames.load(Ordering::Relaxed) * self.base.bytes()
     }
