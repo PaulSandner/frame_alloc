@@ -177,7 +177,9 @@ impl<const ORDERS: usize, P: Provenance, I: InterruptControl> ListBuddyAllocator
             "phys_base must be aligned to base_frame.bytes()"
         );
 
-        let span_end = phys_base + total_frames * frame_bytes;
+        let span_end = phys_base
+            .checked_add(total_frames * frame_bytes)
+            .expect("phys_base + span_len overflows usize");
         let mut prev_end = phys_base;
         for r in usable {
             assert!(r.len > 0, "usable range must be non-empty");
@@ -337,6 +339,8 @@ impl<const ORDERS: usize, P: Provenance, I: InterruptControl> ListBuddyAllocator
         let mut addr = phys;
 
         loop {
+            // Pre-create provenance before acquiring the lock so it falls outside
+            // the critical section.
             let nn: NonNull<BuddyNode> = unsafe { P::create(addr) }.cast();
 
             if k + 1 == ORDERS {

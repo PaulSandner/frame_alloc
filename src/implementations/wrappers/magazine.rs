@@ -1,37 +1,13 @@
 use crate::cache::CachePadded;
-use crate::lock::Lock;
+use crate::lifo::Lifo;
 use crate::{
     AllocError, CpuId, InterruptControl, NoInterruptControl, PageSize, PhysicalAllocator,
     RegionInit,
 };
-use core::cell::UnsafeCell;
 use core::marker::PhantomData;
 use core::num::NonZeroUsize;
 
 const N1: NonZeroUsize = NonZeroUsize::MIN;
-
-/// A bounded LIFO cache of base-frame addresses for one CPU.
-///
-/// Every magazine gets its own cache line (the `mags` array wraps these in
-/// [`CachePadded`]).
-/// The buffer is guarded by `lock`. Under true per-CPU access that lock is
-/// *always uncontended*. The lock is kept so that a migrated or slot-sharing thread
-/// is still correct.
-struct Magazine<const CAP: usize, I: InterruptControl = NoInterruptControl> {
-    lock: Lock<I>,
-    len: UnsafeCell<usize>,
-    buf: UnsafeCell<[usize; CAP]>,
-}
-
-impl<const CAP: usize, I: InterruptControl> Magazine<CAP, I> {
-    const fn new() -> Self {
-        Self {
-            lock: Lock::new(),
-            len: UnsafeCell::new(0),
-            buf: UnsafeCell::new([0; CAP]),
-        }
-    }
-}
 
 /// A per-CPU magazine cache layered over a backing physical allocator.
 ///
@@ -49,14 +25,17 @@ pub struct MagazineAllocator<
     I: InterruptControl = NoInterruptControl,
 > {
     backend: A,
-    mags: [CachePadded<Magazine<CAP, I>>; SLOTS],
+    /// One per-CPU magazine per slot, each on its own cache line. Under true
+    /// per-CPU access a magazine's lock is *always uncontended*; it is kept so
+    /// that a migrated or slot-sharing thread is still correct.
+    mags: [CachePadded<Lifo<CAP, I>>; SLOTS],
     base_frame: PageSize,
     _selector: PhantomData<fn() -> S>,
 }
 
-// SAFETY: The magazines' `UnsafeCell`s are always accessed under `Magazine::lock`, and the
-// backend is shared only if it is itself `Sync`. So the wrapper is `Sync`/`Send`
-// exactly when the backend is.
+// SAFETY: each magazine's cells are only touched through a `LifoGuard` (i.e. under
+// its lock), and the backend is shared only if it is itself `Sync`. So the wrapper
+// is `Sync`/`Send` exactly when the backend is.
 unsafe impl<A: Sync, S, const SLOTS: usize, const CAP: usize, I: InterruptControl> Sync
     for MagazineAllocator<A, S, SLOTS, CAP, I>
 {
@@ -78,7 +57,7 @@ impl<A, S, const SLOTS: usize, const CAP: usize, I: InterruptControl>
         assert!(CAP >= 2, "CAP must be >= 2");
         Self {
             backend,
-            mags: [const { CachePadded::new(Magazine::new()) }; SLOTS],
+            mags: [const { CachePadded::new(Lifo::new()) }; SLOTS],
             base_frame,
             _selector: PhantomData,
         }
@@ -97,10 +76,7 @@ impl<A, S, const SLOTS: usize, const CAP: usize, I: InterruptControl>
     pub fn cached_frames(&self) -> usize {
         let mut total = 0;
         for mag in &self.mags {
-            mag.lock.acquire();
-            // SAFETY: len is read under the magazine lock.
-            total += unsafe { *mag.len.get() };
-            mag.lock.release();
+            total += mag.lock().len();
         }
         total
     }
@@ -117,16 +93,8 @@ impl<A: PhysicalAllocator, S: CpuId, const SLOTS: usize, const CAP: usize, I: In
     }
 
     fn alloc_one(&self) -> Result<usize, AllocError> {
-        let mag = &self.mags[S::current_cpu() % SLOTS];
-        mag.lock.acquire();
-        // SAFETY: exclusive access to this magazine's cells is held via `lock`.
-        let len = unsafe { &mut *mag.len.get() };
-        let buf = unsafe { &mut *mag.buf.get() };
-
-        if *len > 0 {
-            *len -= 1;
-            let addr = buf[*len];
-            mag.lock.release();
+        let mut mag = self.mags[S::current_cpu() % SLOTS].lock();
+        if let Some(addr) = mag.pop() {
             return Ok(addr);
         }
 
@@ -135,52 +103,33 @@ impl<A: PhysicalAllocator, S: CpuId, const SLOTS: usize, const CAP: usize, I: In
         while filled < Self::batch() {
             match self.backend.allocate_physical(self.base_frame, N1) {
                 Ok(addr) => {
-                    buf[filled] = addr;
+                    mag.push(addr);
                     filled += 1;
                 }
                 Err(AllocError::OutOfMemory) => break,
-                Err(e) => {
-                    mag.lock.release();
-                    return Err(e);
-                }
+                Err(e) => return Err(e),
             }
         }
 
-        if filled == 0 {
-            mag.lock.release();
-            return Err(AllocError::OutOfMemory);
-        }
-
-        filled -= 1;
-        let addr = buf[filled];
-        *len = filled;
-        mag.lock.release();
-        Ok(addr)
+        mag.pop().ok_or(AllocError::OutOfMemory)
     }
 
     /// # Safety
     ///
     /// `addr` must be a `(base, 1)` frame previously obtained from this allocator.
     unsafe fn free_one(&self, addr: usize) {
-        let mag = &self.mags[S::current_cpu() % SLOTS];
-        mag.lock.acquire();
-        // SAFETY: exclusive access to this magazine's cells is held via `lock`.
-        let len = unsafe { &mut *mag.len.get() };
-        let buf = unsafe { &mut *mag.buf.get() };
-
-        if *len >= CAP {
+        let mut mag = self.mags[S::current_cpu() % SLOTS].lock();
+        if mag.is_full() {
+            // Drain a batch back to the backend to make room.
             for _ in 0..Self::batch() {
-                *len -= 1;
-                let a = buf[*len];
-                // SAFETY: `a` was handed out by the backend as a (base, 1) frame
-                // and is not referenced elsewhere once popped.
-                unsafe { self.backend.deallocate_physical(self.base_frame, N1, a) };
+                if let Some(a) = mag.pop() {
+                    // SAFETY: `a` was handed out by the backend as a (base, 1)
+                    // frame and is not referenced elsewhere once popped.
+                    unsafe { self.backend.deallocate_physical(self.base_frame, N1, a) };
+                }
             }
         }
-
-        buf[*len] = addr;
-        *len += 1;
-        mag.lock.release();
+        mag.push(addr);
     }
 }
 

@@ -76,7 +76,9 @@ impl<P: Provenance, I: InterruptControl> FreeListAllocator<P, I> {
             "phys_base must be aligned to base_frame.bytes()"
         );
 
-        let span_end = phys_base + total_frames * frame_bytes;
+        let span_end = phys_base
+            .checked_add(total_frames * frame_bytes)
+            .expect("phys_base + span_len overflows usize");
         let mut prev_end = phys_base;
         for r in usable {
             assert!(r.len > 0, "usable range must be non-empty");

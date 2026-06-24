@@ -1,10 +1,9 @@
 use crate::cache::CachePadded;
-use crate::lock::Lock;
+use crate::lifo::{Lifo, LifoGuard};
 use crate::{
     AllocError, CpuId, InterruptControl, NoInterruptControl, PageSize, PhysicalAllocator,
     RegionInit,
 };
-use core::cell::UnsafeCell;
 use core::marker::PhantomData;
 use core::num::NonZeroUsize;
 
@@ -32,26 +31,6 @@ impl FlushPolicy for FullFlush {
 }
 impl FlushPolicy for LazyFlush {
     const LAZY: bool = true;
-}
-
-/// A bounded LIFO cache of base-frame addresses for one CPU.
-///
-/// Every LIFO gets its own cache line (each is stored behind a [`CachePadded`]).
-/// The buffer is guarded by `lock`.
-struct Lifo<const N: usize, I: InterruptControl = NoInterruptControl> {
-    lock: Lock<I>,
-    len: UnsafeCell<usize>,
-    buf: UnsafeCell<[usize; N]>,
-}
-
-impl<const N: usize, I: InterruptControl> Lifo<N, I> {
-    const fn new() -> Self {
-        Self {
-            lock: Lock::new(),
-            len: UnsafeCell::new(0),
-            buf: UnsafeCell::new([0; N]),
-        }
-    }
 }
 
 /// A per-CPU magazine cache with a shared **depot** tier, over a backing physical
@@ -86,9 +65,9 @@ pub struct DepotAllocator<
     _policy: PhantomData<fn() -> P>,
 }
 
-// SAFETY: The Depots' `UnsafeCell`s are always accessed under `Depot::lock`, and the
-// backend is shared only if it is itself `Sync`. So the wrapper is `Sync`/`Send`
-// exactly when the backend is.
+// SAFETY: the magazine and depot cells are only touched through a `LifoGuard` (i.e.
+// under their lock), and the backend is shared only if it is itself `Sync`. So the
+// wrapper is `Sync`/`Send` exactly when the backend is.
 unsafe impl<
     A: Sync,
     S,
@@ -155,10 +134,7 @@ impl<
     pub fn cached_frames(&self) -> usize {
         let mut total = 0;
         for mag in &self.mags {
-            mag.lock.acquire();
-            // SAFETY: len is read under the Depot lock.
-            total += unsafe { *mag.len.get() };
-            mag.lock.release();
+            total += mag.lock().len();
         }
         total + self.depot_len()
     }
@@ -167,11 +143,7 @@ impl<
     /// concurrent use.
     #[cfg(any(feature = "stats", test))]
     pub fn depot_len(&self) -> usize {
-        self.depot.lock.acquire();
-        // SAFETY: len read under the depot lock.
-        let n = unsafe { *self.depot.len.get() };
-        self.depot.lock.release();
-        n
+        self.depot.lock().len()
     }
 
     /// Total base frames returned to the backend by the contiguous-path drain over
@@ -212,59 +184,42 @@ impl<
         per.saturating_mul(count.get())
     }
 
-    /// Move up to `want` frames from the depot into `dst[0..moved]`. Returns the
-    /// number moved. The caller holds the destination magazine's lock.
-    fn depot_to_mag(&self, dst: &mut [usize], want: usize) -> usize {
-        self.depot.lock.acquire();
-        // SAFETY: depot cells accessed under the depot lock.
-        let d_len = unsafe { &mut *self.depot.len.get() };
-        let d_buf = unsafe { &mut *self.depot.buf.get() };
-        let moved = want.min(*d_len);
-        for slot in dst.iter_mut().take(moved) {
-            *d_len -= 1;
-            *slot = d_buf[*d_len];
+    /// Move up to `want` frames from the shared depot into `mag`, returning the
+    /// number moved. The caller holds `mag`'s lock; this briefly takes the depot
+    /// lock (always magazine-before-depot, the same order everywhere).
+    fn depot_to_mag(&self, mag: &mut LifoGuard<'_, CAP, I>, want: usize) -> usize {
+        let mut depot = self.depot.lock();
+        let mut moved = 0;
+        while moved < want {
+            match depot.pop() {
+                Some(addr) => {
+                    mag.push(addr);
+                    moved += 1;
+                }
+                None => break,
+            }
         }
-        self.depot.lock.release();
         moved
     }
 
     /// Push as many of `src` as fit into the depot. Returns the number accepted.
     /// The caller holds the source magazine's lock.
     fn push_to_depot(&self, src: &[usize]) -> usize {
-        self.depot.lock.acquire();
-        // SAFETY: depot cells accessed under the depot lock.
-        let d_len = unsafe { &mut *self.depot.len.get() };
-        let d_buf = unsafe { &mut *self.depot.buf.get() };
-        let take = (DEPOT_CAP - *d_len).min(src.len());
-        for &addr in src.iter().take(take) {
-            d_buf[*d_len] = addr;
-            *d_len += 1;
-        }
-        self.depot.lock.release();
-        take
+        self.depot.lock().push_slice(src)
     }
 
     fn alloc_one(&self) -> Result<usize, AllocError> {
-        let mag = &self.mags[S::current_cpu() % SLOTS];
-        mag.lock.acquire();
-        // SAFETY: exclusive access to this Depot's cells is held via `lock`.
-        let len = unsafe { &mut *mag.len.get() };
-        let buf = unsafe { &mut *mag.buf.get() };
-
-        if *len > 0 {
-            *len -= 1;
-            let addr = buf[*len];
-            mag.lock.release();
+        let mut mag = self.mags[S::current_cpu() % SLOTS].lock();
+        if let Some(addr) = mag.pop() {
             return Ok(addr);
         }
 
         // Empty — pull a batch from the shared depot, then hand out one of them.
-        let pulled = self.depot_to_mag(&mut buf[..], Self::batch());
-        if pulled > 0 {
-            *len = pulled - 1;
-            let addr = buf[*len];
-            mag.lock.release();
-            return Ok(addr);
+        if self.depot_to_mag(&mut mag, Self::batch()) > 0 {
+            // We moved at least one frame in, so this pop always succeeds.
+            if let Some(addr) = mag.pop() {
+                return Ok(addr);
+            }
         }
 
         // Depot empty — refill a batch from the backend, then hand out one of them.
@@ -272,72 +227,52 @@ impl<
         while filled < Self::batch() {
             match self.backend.allocate_physical(self.base_frame, N1) {
                 Ok(addr) => {
-                    buf[filled] = addr;
+                    mag.push(addr);
                     filled += 1;
                 }
                 Err(AllocError::OutOfMemory) => break,
-                Err(e) => {
-                    mag.lock.release();
-                    return Err(e);
-                }
+                Err(e) => return Err(e),
             }
         }
 
-        if filled == 0 {
-            mag.lock.release();
-            return Err(AllocError::OutOfMemory);
-        }
-
-        filled -= 1;
-        let addr = buf[filled];
-        *len = filled;
-        mag.lock.release();
-        Ok(addr)
+        mag.pop().ok_or(AllocError::OutOfMemory)
     }
 
     /// # Safety
     ///
     /// `addr` must be a `(base, 1)` frame previously obtained from this allocator.
     unsafe fn free_one(&self, addr: usize) {
-        let mag = &self.mags[S::current_cpu() % SLOTS];
-        mag.lock.acquire();
-        // SAFETY: exclusive access to this Depot's cells is held via `lock`.
-        let len = unsafe { &mut *mag.len.get() };
-        let buf = unsafe { &mut *mag.buf.get() };
-
-        if *len >= CAP {
-            let start = *len - Self::batch();
-            let pushed = self.push_to_depot(&buf[start..*len]);
-            for &addr in &buf[start + pushed..*len] {
-                // SAFETY: addr was handed out by the backend as a (base, 1) frame
+        let mut mag = self.mags[S::current_cpu() % SLOTS].lock();
+        if mag.is_full() {
+            // Move a batch off the top: into the depot first, backend for the rest.
+            let overflow = mag.take_top(Self::batch());
+            let pushed = self.push_to_depot(overflow);
+            for &a in &overflow[pushed..] {
+                // SAFETY: `a` was handed out by the backend as a (base, 1) frame
                 // and is not referenced elsewhere once drained.
-                unsafe { self.backend.deallocate_physical(self.base_frame, N1, addr) };
+                unsafe { self.backend.deallocate_physical(self.base_frame, N1, a) };
             }
-            *len = start;
         }
-
-        buf[*len] = addr;
-        *len += 1;
-        mag.lock.release();
+        mag.push(addr);
     }
 
     /// Return up to `want` depot-cached frames to the backend. Returns the number drained.
     fn drain_chunk(&self, want: usize) -> usize {
-        self.depot.lock.acquire();
-        // SAFETY: depot cells accessed under the depot lock.
-        let d_len = unsafe { &mut *self.depot.len.get() };
-        let d_buf = unsafe { &*self.depot.buf.get() };
-        let moved = want.min(*d_len);
-        for _ in 0..moved {
-            *d_len -= 1;
-            // SAFETY: dbuf[*dlen] was handed out by the backend as a (base, 1)
-            // frame and is owned by the depot until drained here.
-            unsafe {
-                self.backend
-                    .deallocate_physical(self.base_frame, N1, d_buf[*d_len])
-            };
+        let mut moved = 0;
+        {
+            let mut depot = self.depot.lock();
+            while moved < want {
+                match depot.pop() {
+                    Some(addr) => {
+                        // SAFETY: addr was handed out by the backend as a (base, 1)
+                        // frame and is owned by the depot until drained here.
+                        unsafe { self.backend.deallocate_physical(self.base_frame, N1, addr) };
+                        moved += 1;
+                    }
+                    None => break,
+                }
+            }
         }
-        self.depot.lock.release();
         #[cfg(any(feature = "stats", test))]
         self.frames_flushed
             .fetch_add(moved, core::sync::atomic::Ordering::Relaxed);

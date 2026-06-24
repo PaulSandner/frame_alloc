@@ -187,12 +187,14 @@ impl<const ORDERS: usize> SummaryBuddyAllocator<ORDERS> {
             0,
             "virt_base must be aligned to align_of::<AtomicUsize>()"
         );
-        debug_assert!(
+        assert!(
             self.bitmap.load(Relaxed).is_null(),
             "allocator already initialised"
         );
 
-        let span_end = phys_base + total_frames * frame_bytes;
+        let span_end = phys_base
+            .checked_add(total_frames * frame_bytes)
+            .expect("phys_base + span_len overflows usize");
         let mut prev_end = phys_base;
         for r in usable {
             assert!(r.len > 0, "usable range must be non-empty");
@@ -298,26 +300,25 @@ impl<const ORDERS: usize> SummaryBuddyAllocator<ORDERS> {
             !self.bitmap.load(Relaxed).is_null(),
             "add_usable/add_region called before init"
         );
-        // An out-of-span range -> out-of-bounds atomic write (UB).
+        // An out-of-span/overflowing range -> out-of-bounds atomic write (UB).
+        let region_end = base
+            .checked_add(len)
+            .expect("add_region: base + len overflows usize");
+        let span_end = base_phys
+            .checked_add(total_frames * base_bytes)
+            .expect("add_region: span end overflows usize");
         assert!(
-            base >= base_phys && base + len <= base_phys + total_frames * base_bytes,
-            "add_region: [{base:#x}, {:#x}) falls outside the initialised span [{:#x}, {:#x})",
-            base + len,
-            base_phys,
-            base_phys + total_frames * base_bytes,
+            base >= base_phys && region_end <= span_end,
+            "add_region: [{base:#x}, {region_end:#x}) falls outside the initialised span [{base_phys:#x}, {span_end:#x})",
         );
         debug_assert_eq!(base % base_bytes, 0, "base not aligned to base frame size");
         debug_assert_eq!(len % base_bytes, 0, "len not a multiple of base frame size");
         debug_assert!(len > 0, "empty region");
-        debug_assert!(
-            base.checked_add(len).is_some(),
-            "add_region: base + len overflows"
-        );
 
         #[cfg(any(feature = "stats", test))]
         self.capacity_frames.fetch_add(len / base_bytes, Relaxed);
 
-        let end = base + len;
+        let end = region_end;
         let mut addr = base;
         while addr < end {
             let remaining = end - addr;
@@ -517,6 +518,10 @@ impl<const ORDERS: usize> SummaryBuddyAllocator<ORDERS> {
                     }
                 } else {
                     // Buddy allocated — mark this block free.
+                    debug_assert!(
+                        (old >> i_bit) & 1 == 0,
+                        "double-free: order-{k} block already marked free"
+                    );
                     self.free_counts[k].fetch_add(1, Relaxed);
                     let new = old | (1usize << i_bit);
                     match cell.compare_exchange_weak(old, new, AcqRel, Acquire) {
@@ -564,7 +569,10 @@ impl<const ORDERS: usize> SummaryBuddyAllocator<ORDERS> {
             .checked_mul(count.get())
             .ok_or(AllocError::RequestTooLarge)?;
         let frames = total.div_ceil(base_bytes);
-        Ok(frames.next_power_of_two().trailing_zeros() as usize)
+        let blocks = frames
+            .checked_next_power_of_two()
+            .ok_or(AllocError::RequestTooLarge)?;
+        Ok(blocks.trailing_zeros() as usize)
     }
 
     #[inline(always)]

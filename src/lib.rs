@@ -6,6 +6,7 @@ extern crate alloc;
 
 mod allocator;
 mod cache;
+mod lifo;
 mod lock;
 mod page_size;
 mod strategies {
@@ -77,6 +78,7 @@ mod tests {
     mod composition;
     mod depot;
     mod free_list;
+    mod lifo;
     mod list_buddy;
     mod lock;
     mod magazine;

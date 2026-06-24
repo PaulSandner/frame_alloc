@@ -9,7 +9,10 @@ use core::sync::atomic::AtomicUsize;
 use core::sync::atomic::Ordering::Relaxed;
 
 /// Move `[A; N]` into `[CachePadded<A>; N]` in a `const` context.
-const fn pad_cells<A, const N: usize>(items: [A; N]) -> [CachePadded<A>; N] {
+///
+/// `pub(crate)` only so the white-box drop test can reach it; not part of the
+/// public API.
+pub(crate) const fn pad_cells<A, const N: usize>(items: [A; N]) -> [CachePadded<A>; N] {
     let src = ManuallyDrop::new(items);
     let src_ptr = &src as *const ManuallyDrop<[A; N]> as *const A;
     let mut cells: [MaybeUninit<CachePadded<A>>; N] = [const { MaybeUninit::uninit() }; N];
@@ -110,6 +113,22 @@ impl<const REGIONS: usize, A, S> RegionedAllocator<REGIONS, A, S> {
         let span_end = phys_base
             .checked_add(span_len)
             .expect("region span overflows the address space");
+
+        assert!(
+            self.bounds[idx].0.load(Relaxed) == 0 && self.bounds[idx].1.load(Relaxed) == 0,
+            "region {idx} initialised twice"
+        );
+        assert!(
+            (0..REGIONS).all(|j| {
+                if j == idx {
+                    return true;
+                }
+                let lo = self.bounds[j].0.load(Relaxed);
+                let hi = self.bounds[j].1.load(Relaxed);
+                hi == 0 || phys_base >= hi || span_end <= lo
+            }),
+            "region {idx} span [{phys_base:#x}, {span_end:#x}) overlaps another region"
+        );
 
         // SAFETY: the caller upholds the backend's `init` contract for this span.
         unsafe { self.regions[idx].init(phys_base, virt_base, span_len, usable) };

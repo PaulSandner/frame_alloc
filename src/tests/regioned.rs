@@ -358,6 +358,94 @@ fn add_usable_routes_to_owning_region() {
 }
 
 #[test]
+fn pad_cells_moves_each_element_exactly_once() {
+    use crate::implementations::wrappers::regioned::pad_cells;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    struct Boom(usize);
+    impl Drop for Boom {
+        fn drop(&mut self) {
+            DROPS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    DROPS.store(0, Ordering::Relaxed);
+    let padded = pad_cells([Boom(0), Boom(1), Boom(2)]);
+    // Moving the elements into their CachePadded cells must not drop anything.
+    assert_eq!(
+        DROPS.load(Ordering::Relaxed),
+        0,
+        "pad_cells dropped an element during the move"
+    );
+    // Each value survived the move intact and stayed in order (field access
+    // autoderefs through CachePadded).
+    assert_eq!([padded[0].0, padded[1].0, padded[2].0], [0, 1, 2]);
+
+    drop(padded);
+    // Every element is dropped exactly once: no leak (source array forgotten),
+    // no double-drop (MaybeUninit scratch never dropped).
+    assert_eq!(
+        DROPS.load(Ordering::Relaxed),
+        3,
+        "expected exactly N drops after dropping the padded array"
+    );
+}
+
+#[test]
+#[should_panic(expected = "initialised twice")]
+fn init_at_double_init_panics() {
+    let bytes = 32 * BASE.bytes();
+    let r = OwnedRegion::new(bytes, max_block());
+    let alloc: Regioned = RegionedAllocator::new(
+        BASE,
+        [const { BitmapBuddyAllocator::<ORDERS>::new(BASE) }; REGIONS],
+    );
+    let usable = [PhysRange {
+        base: r.addr(),
+        len: bytes,
+    }];
+    unsafe {
+        alloc.init_at(0, r.addr(), r.addr() as *mut u8, bytes, &usable);
+        alloc.init_at(0, r.addr(), r.addr() as *mut u8, bytes, &usable);
+    }
+}
+
+#[test]
+#[should_panic(expected = "overlaps another region")]
+fn init_at_overlapping_spans_panic() {
+    let bytes = 32 * BASE.bytes();
+    let r = OwnedRegion::new(bytes, max_block());
+    let alloc: Regioned = RegionedAllocator::new(
+        BASE,
+        [const { BitmapBuddyAllocator::<ORDERS>::new(BASE) }; REGIONS],
+    );
+    unsafe {
+        alloc.init_at(
+            0,
+            r.addr(),
+            r.addr() as *mut u8,
+            bytes,
+            &[PhysRange {
+                base: r.addr(),
+                len: bytes,
+            }],
+        );
+        alloc.init_at(
+            1,
+            r.addr(),
+            r.addr() as *mut u8,
+            bytes,
+            &[PhysRange {
+                base: r.addr(),
+                len: bytes,
+            }],
+        );
+    }
+}
+
+#[test]
 #[should_panic(expected = "REGIONS must be > 0")]
 fn zero_regions_panics() {
     let _ = RegionedAllocator::<0, BitmapBuddyAllocator<ORDERS>, TestCpuId>::new(BASE, []);
