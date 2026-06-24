@@ -648,6 +648,33 @@ fn summary_multiword_scan() {
     );
 }
 
+#[test]
+fn cursor_active_drain_refill() {
+    let (alloc, _region) = pool(70000);
+    let n_alloc = 70000 - alloc.reserved_frames();
+
+    let addrs: Vec<usize> = (0..n_alloc)
+        .map(|_| alloc.allocate_physical(PS_64, N1).expect("drain failed"))
+        .collect();
+    assert!(alloc.allocate_physical(PS_64, N1).is_err(), "pool should be exhausted");
+
+    let unique: HashSet<usize> = addrs.iter().copied().collect();
+    assert_eq!(
+        unique.len(),
+        addrs.len(),
+        "duplicate addresses with cursor active"
+    );
+
+    for &a in addrs.iter().rev() {
+        unsafe { alloc.deallocate_physical(PS_64, N1, a) };
+    }
+    assert_eq!(alloc.free_bytes(), n_alloc * PS_64.bytes());
+    assert!(
+        alloc.debug_summary_consistent(),
+        "summary inconsistent after cursor-active drain/refill"
+    );
+}
+
 #[cfg(audit)]
 #[test]
 #[should_panic(expected = "both free (should have merged)")]

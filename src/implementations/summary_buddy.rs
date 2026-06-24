@@ -9,6 +9,14 @@ use core::sync::atomic::{AtomicPtr, AtomicUsize};
 /// allocation that failed with a *spurious* `OutOfMemory` before giving up.
 const SPURIOUS_OOM_RETRIES: usize = 4;
 
+/// Minimum L1 words an order must have before its summary segment is used.
+/// TODO: Find optimal value
+const SUMMARY_MIN_L1_WORDS: usize = 8;
+
+/// Minimum summary words an order must have before the frontier cursor is used.
+/// TODO: Find optimal value
+const CURSOR_MIN_SUMMARY_WORDS: usize = 16;
+
 /// `ceil(total_frames / 2^k)` — number of blocks at order `k`. Overflow-safe.
 #[inline(always)]
 const fn blocks_at_order(total_frames: usize, k: usize) -> usize {
@@ -28,7 +36,11 @@ const fn alloc_bitmap_words_for(total_frames: usize, orders: usize) -> usize {
     let mut k = 0;
     while k < orders {
         let l1 = words_for_bits(blocks_at_order(total_frames, k));
-        let summary = words_for_bits(l1);
+        let summary = if l1 > SUMMARY_MIN_L1_WORDS {
+            words_for_bits(l1)
+        } else {
+            0
+        };
         total += l1 + summary;
         k += 1;
     }
@@ -57,6 +69,8 @@ pub struct SummaryBuddyAllocator<const ORDERS: usize> {
     summary_word_offsets: [AtomicUsize; ORDERS],
     /// Number of `usize` words in order k's summary segment (precomputed).
     summary_lens: [AtomicUsize; ORDERS],
+    /// Per-order summary-scan start hint.
+    summary_cursor: [AtomicUsize; ORDERS],
     /// Free block count per order.
     /// Invariant: `free_counts[k] >= actual free blocks at order k`.
     free_counts: [AtomicUsize; ORDERS],
@@ -108,6 +122,7 @@ impl<const ORDERS: usize> SummaryBuddyAllocator<ORDERS> {
             bitmap_lens: [const { AtomicUsize::new(0) }; ORDERS],
             summary_word_offsets: [const { AtomicUsize::new(0) }; ORDERS],
             summary_lens: [const { AtomicUsize::new(0) }; ORDERS],
+            summary_cursor: [const { AtomicUsize::new(0) }; ORDERS],
             free_counts: [const { AtomicUsize::new(0) }; ORDERS],
             #[cfg(any(feature = "stats", test))]
             capacity_frames: AtomicUsize::new(0),
@@ -228,7 +243,11 @@ impl<const ORDERS: usize> SummaryBuddyAllocator<ORDERS> {
         for k in 0..ORDERS {
             self.summary_word_offsets[k].store(off, Relaxed);
             let l1_words = self.bitmap_lens[k].load(Relaxed);
-            let words = words_for_bits(l1_words);
+            let words = if l1_words > SUMMARY_MIN_L1_WORDS {
+                words_for_bits(l1_words)
+            } else {
+                0
+            };
             self.summary_lens[k].store(words, Relaxed);
             off += words;
         }
@@ -384,23 +403,39 @@ impl<const ORDERS: usize> SummaryBuddyAllocator<ORDERS> {
             let n_words = self.bitmap_lens[k].load(Relaxed);
             let word_off = self.order_word_offsets[k].load(Relaxed);
             let n_sum = self.summary_lens[k].load(Relaxed);
-            let sum_off = self.summary_word_offsets[k].load(Relaxed);
 
-            // Summary scan.
-            for sw in 0..n_sum {
-                let s_cell = unsafe { &*bitmap_base.add(sum_off + sw) };
-                let mut s = s_cell.load(Relaxed);
-                while s != 0 {
-                    let s_bit = s.trailing_zeros() as usize;
-                    let wi = sw * usize::BITS as usize + s_bit;
-                    if wi < n_words
-                        && let Some(bit) =
+            // Fast path: Summary scan.
+            if n_sum != 0 {
+                let sum_off = self.summary_word_offsets[k].load(Relaxed);
+                let use_cursor = n_sum > CURSOR_MIN_SUMMARY_WORDS;
+                let cur = if use_cursor {
+                    self.summary_cursor[k].load(Relaxed)
+                } else {
+                    0
+                };
+                let start = if cur < n_sum { cur } else { 0 };
+                for off in 0..n_sum {
+                    let sw = {
+                        let t = start + off;
+                        if t >= n_sum { t - n_sum } else { t }
+                    };
+                    let s_cell = unsafe { &*bitmap_base.add(sum_off + sw) };
+                    let mut s = s_cell.load(Relaxed);
+                    while s != 0 {
+                        let s_bit = s.trailing_zeros() as usize;
+                        let wi = sw * usize::BITS as usize + s_bit;
+                        if wi < n_words
+                            && let Some(bit) =
                             unsafe { self.try_grab_word(bitmap_base, word_off + wi, k, wi) }
-                    {
-                        break 'find (wi * usize::BITS as usize + bit, k);
+                        {
+                            if use_cursor && sw != cur {
+                                self.summary_cursor[k].store(sw, Relaxed);
+                            }
+                            break 'find (wi * usize::BITS as usize + bit, k);
+                        }
+                        // This summary bit didn't yield a block. Drop it locally and try the next.
+                        s &= !(1usize << s_bit);
                     }
-                    // This summary bit didn't yield a block. Drop it locally and try the next.
-                    s &= !(1usize << s_bit);
                 }
             }
 
@@ -600,6 +635,9 @@ impl<const ORDERS: usize> SummaryBuddyAllocator<ORDERS> {
         new: usize,
     ) {
         if (old == 0) == (new == 0) {
+            return;
+        }
+        if self.summary_lens[order].load(Relaxed) == 0 {
             return;
         }
         let (s_word, s_bit) = self.summary_addr(order, wi);
@@ -824,6 +862,9 @@ impl<const ORDERS: usize> SummaryBuddyAllocator<ORDERS> {
         }
         let bpw = usize::BITS as usize;
         for k in 0..ORDERS {
+            if self.summary_lens[k].load(Relaxed) == 0 {
+                continue;
+            }
             let n_words = self.bitmap_lens[k].load(Relaxed);
             let word_off = self.order_word_offsets[k].load(Relaxed);
             let sum_off = self.summary_word_offsets[k].load(Relaxed);
