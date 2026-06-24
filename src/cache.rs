@@ -5,8 +5,8 @@
 //! an array) ever land on the same line. Threads touching distinct values then
 //! avoid the coherence-traffic penalty of invalidating each other's caches.
 //!
-//! The alignment table mirrors `crossbeam_utils::CachePadded`; see the module docs.
-//! (https://docs.rs/crossbeam-utils/latest/src/crossbeam_utils/cache_padded.rs.html)
+//! The alignment table mirrors `crossbeam_utils::CachePadded`; see the module docs:
+//! <https://docs.rs/crossbeam-utils/latest/src/crossbeam_utils/cache_padded.rs.html>
 
 use core::ops::{Deref, DerefMut};
 

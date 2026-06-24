@@ -91,9 +91,6 @@ fn dealloc_misaligned_phys_panics() {
 #[test]
 #[should_panic(expected = "freed run overlaps following free run (double free?)")]
 fn double_free_succ_overlap_panics() {
-    // Single frame, alloc/dealloc once (legitimate), then dealloc the same
-    // address again: the duplicate is the new head, so it overlaps its own
-    // successor (itself).
     let (alloc, _region, _base) = pool(8);
     let a = alloc.allocate_physical(PS_64, N1).expect("alloc failed");
     unsafe { alloc.deallocate_physical(PS_64, N1, a) };
@@ -103,9 +100,6 @@ fn double_free_succ_overlap_panics() {
 #[test]
 #[should_panic(expected = "freed run overlaps preceding free run (double free?)")]
 fn double_free_pred_overlap_panics() {
-    // Free frame 0, then frame 1 (merges left into a single 2-frame run),
-    // then double-free frame 1 again: it's now interior to that run, so the
-    // duplicate overlaps its preceding node.
     let (alloc, _region, _base) = pool(3);
     let mut addrs = Vec::new();
     while let Ok(a) = alloc.allocate_physical(PS_64, N1) {
@@ -120,7 +114,6 @@ fn double_free_pred_overlap_panics() {
 
 #[test]
 fn coalesce_none() {
-    // Free a frame with no free neighbours: it becomes its own run.
     let (alloc, _region, _base) = pool(5);
     // Drain everything into separate single-frame allocations.
     let mut addrs = Vec::new();
@@ -130,12 +123,11 @@ fn coalesce_none() {
     assert_eq!(addrs.len(), 5);
     assert_eq!(alloc.free_run_count(), 0);
 
-    // Free a middle frame (neighbours still allocated) → exactly one run.
+    // Free a middle frame (neighbours still allocated) -> exactly one run.
     unsafe { alloc.deallocate_physical(PS_64, N1, addrs[2]) };
     assert_eq!(alloc.free_run_count(), 1);
     assert_eq!(alloc.free_bytes(), PS_64.bytes());
 
-    // cleanup
     for &a in &[addrs[0], addrs[1], addrs[3], addrs[4]] {
         unsafe { alloc.deallocate_physical(PS_64, N1, a) };
     }
@@ -162,7 +154,7 @@ fn coalesce_left_right_both() {
     assert_eq!(alloc.free_run_count(), 1, "merge-left should give one run");
     assert_eq!(alloc.free_bytes(), 2 * fs);
 
-    // Free frame 3, then frame 2 (adjacent on the RIGHT of the new node) → merge-right.
+    // Free frame 3, then frame 2 (adjacent on the RIGHT of the new node) -> merge-right.
     unsafe { alloc.deallocate_physical(PS_64, N1, addrs[3]) };
     assert_eq!(alloc.free_run_count(), 2);
     unsafe { alloc.deallocate_physical(PS_64, N1, addrs[2]) };
@@ -195,7 +187,7 @@ fn hole_refill_recovers_contiguous_region() {
     }
     assert_eq!(addrs.len(), N);
 
-    // Free in a deliberately scrambled order to exercise all merge directions.
+    // Exercise all merge directions.
     let order = [7, 0, 15, 8, 3, 1, 2, 14, 9, 13, 4, 6, 5, 10, 12, 11];
     for &i in &order {
         unsafe { alloc.deallocate_physical(PS_64, N1, addrs[i]) };
@@ -398,7 +390,6 @@ fn invariant_holds_after_random_ops() {
         check_invariants(&alloc, base, FRAMES, fs, &live_frames);
     }
 
-    // Drain remaining and confirm the pool fully reassembles.
     for (p, ps, count) in live.drain(..) {
         unsafe { alloc.deallocate_physical(ps, count, p) };
     }
@@ -434,7 +425,7 @@ fn overlapping_usable_panics() {
         PhysRange {
             base: base + 4 * fb,
             len: 8 * fb,
-        }, // overlaps the first
+        },
     ];
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
     unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };

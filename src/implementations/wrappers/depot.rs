@@ -63,7 +63,8 @@ impl<const N: usize, I: InterruptControl> Lifo<N, I> {
 /// modulo `SLOTS`.
 /// `I` is the [`InterruptControl`] strategy for the magazine and depot locks; it
 /// defaults to [`NoInterruptControl`].
-/// `P` is the [`FlushPolicy`] for the contiguous path; it defaults to [`LazyFlush`].
+/// `P` is the flush policy for the contiguous path — [`FullFlush`] or
+/// [`LazyFlush`] (the default).
 pub struct DepotAllocator<
     A,
     S,

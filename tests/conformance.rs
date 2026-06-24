@@ -339,3 +339,15 @@ conformance_suite!(magazine, |ps: PageSize| {
 conformance_suite!(depot, |ps: PageSize| {
     DepotAllocator::<_, NoCpuId, 4, 8, 16>::new(ps, BitmapBuddyAllocator::<3>::new(ps))
 });
+conformance_suite!(regioned_over_magazine, |ps: PageSize| {
+    Regioned1::new(
+        ps,
+        MagazineAllocator::<_, NoCpuId, 4, 8>::new(ps, BitmapBuddyAllocator::<3>::new(ps)),
+    )
+});
+conformance_suite!(regioned_over_depot, |ps: PageSize| {
+    Regioned1::new(
+        ps,
+        DepotAllocator::<_, NoCpuId, 4, 8, 16>::new(ps, BitmapBuddyAllocator::<3>::new(ps)),
+    )
+});

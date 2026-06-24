@@ -46,12 +46,35 @@ pub use strategies::cpu_id::{CpuId, NoCpuId};
 pub use strategies::interrupt::{InterruptControl, NoInterruptControl};
 pub use strategies::provenance::Provenance;
 
+// Convenience compositions:
+
+pub type RegionedMagazine<
+    const REGIONS: usize,
+    A,
+    S,
+    const SLOTS: usize,
+    const CAP: usize,
+    I = NoInterruptControl,
+> = RegionedAllocator<REGIONS, MagazineAllocator<A, S, SLOTS, CAP, I>, S>;
+
+pub type RegionedDepot<
+    const REGIONS: usize,
+    A,
+    S,
+    const SLOTS: usize,
+    const CAP: usize,
+    const DEPOT_CAP: usize,
+    I = NoInterruptControl,
+    P = LazyFlush,
+> = RegionedAllocator<REGIONS, DepotAllocator<A, S, SLOTS, CAP, DEPOT_CAP, I, P>, S>;
+
 // Tests:
 
 #[cfg(test)]
 mod tests {
     mod bitmap_buddy;
     mod common;
+    mod composition;
     mod depot;
     mod free_list;
     mod list_buddy;

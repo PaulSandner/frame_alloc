@@ -136,7 +136,7 @@ fn overlapping_usable_panics() {
         PhysRange {
             base: base + 4 * fb,
             len: 8 * fb,
-        }, // overlaps the first
+        },
     ];
     let alloc = ListBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
     unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
@@ -216,7 +216,6 @@ fn coalesce_none() {
     assert_eq!(alloc.free_stats(), [1, 0, 0]);
     assert_eq!(alloc.free_bytes(), PS_64.bytes());
 
-    // cleanup
     for &a in &[addrs[0], addrs[2], addrs[3]] {
         unsafe { alloc.deallocate_physical(PS_64, N1, a) };
     }

@@ -31,7 +31,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use frame_alloc::{
     BitmapBuddyAllocator, CpuId, DepotAllocator, FreeListAllocator, ListBuddyAllocator,
     MagazineAllocator, NoCpuId, PageSize, PhysRange, PhysicalAllocator, RegionInit,
-    RegionedAllocator, SummaryBuddyAllocator,
+    RegionedAllocator, RegionedMagazine, SummaryBuddyAllocator,
 };
 use std::collections::HashSet;
 
@@ -468,13 +468,62 @@ fn regioned_matches_occupancy_oracle_holed() {
     }
 }
 
+/// Regioned-over-magazine: a per-CPU cache *inside* each region.
+///
+/// `SLOTS = 1` keeps a single magazine per region, so the oracle's drain-to-OOM
+/// conservation check can never strand frames in an idle sibling slot (the same
+/// reasoning as [`magazine_pool`]'s `NoCpuId`).
+type RegionedMag<const REGIONS: usize> =
+    RegionedMagazine<REGIONS, BitmapBuddyAllocator<ORDERS>, RotatingCpu, 1, 8>;
+
+fn regioned_mag_pool<const REGIONS: usize>(
+    frames: usize,
+) -> (
+    RegionedMag<REGIONS>,
+    [OwnedRegion; REGIONS],
+    Vec<(usize, usize)>,
+) {
+    let bytes = frames * BASE.bytes();
+    let regions: [OwnedRegion; REGIONS] =
+        core::array::from_fn(|_| OwnedRegion::new(bytes, max_block()));
+    let a: RegionedMag<REGIONS> = RegionedAllocator::new(
+        BASE,
+        [const { MagazineAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS>::new(BASE)) };
+            REGIONS],
+    );
+    let mut usable = Vec::new();
+    for (i, r) in regions.iter().enumerate() {
+        unsafe {
+            a.init_at(
+                i,
+                r.addr(),
+                r.as_mut_ptr(),
+                bytes,
+                &[PhysRange {
+                    base: r.addr(),
+                    len: bytes,
+                }],
+            );
+        }
+        usable.push((r.addr(), r.addr() + bytes));
+    }
+    (a, regions, usable)
+}
+
+#[test]
+fn regioned_over_magazine_matches_occupancy_oracle() {
+    let (a, _regions, usable) = regioned_mag_pool::<2>(FRAMES / 2);
+    for &seed in &SEEDS {
+        oracle_churn(&a, &usable, seed);
+    }
+}
+
 /// A magazine over a single contiguous span.
 ///
 /// `NoCpuId` pins every request to slot 0. The oracle's conservation check drains
 /// the pool by allocating until OOM, and `alloc_one` only ever refills from the
 /// current slot (it never steals from a sibling magazine), so a multi-slot
 /// selector could strand cached frames in an idle slot and trip a false leak.
-/// Multi-slot routing is covered separately by the white-box unit tests.
 fn magazine_pool() -> MagazineAllocator<BitmapBuddyAllocator<ORDERS>, NoCpuId, 4, 8> {
     MagazineAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS>::new(BASE))
 }
@@ -507,8 +556,7 @@ fn magazine_matches_occupancy_oracle_holed() {
 
 /// A depot over a single contiguous span. The flush policy only affects the
 /// internal contiguous-drain path; both policies satisfy the identical occupancy
-/// contract, so the oracle exercises just the default (`LazyFlush`). Policy-specific
-/// behaviour is pinned by the white-box tests in `src/tests/depot.rs`.
+/// contract, so the oracle exercises just the default (`LazyFlush`).
 fn depot_pool() -> DepotAllocator<BitmapBuddyAllocator<ORDERS>, NoCpuId, 4, 8, 16> {
     DepotAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS>::new(BASE))
 }
