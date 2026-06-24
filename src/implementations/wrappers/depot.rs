@@ -1,3 +1,4 @@
+use crate::cache::CachePadded;
 use crate::lock::Lock;
 use crate::{
     AllocError, CpuId, InterruptControl, NoInterruptControl, PageSize, PhysicalAllocator,
@@ -35,9 +36,8 @@ impl FlushPolicy for LazyFlush {
 
 /// A bounded LIFO cache of base-frame addresses for one CPU.
 ///
-/// `#[repr(align(64))]` gives every magazine its own cache line.
+/// Every LIFO gets its own cache line (each is stored behind a [`CachePadded`]).
 /// The buffer is guarded by `lock`.
-#[repr(align(64))]
 struct Lifo<const N: usize, I: InterruptControl = NoInterruptControl> {
     lock: Lock<I>,
     len: UnsafeCell<usize>,
@@ -74,8 +74,8 @@ pub struct DepotAllocator<
     P: FlushPolicy = LazyFlush,
 > {
     backend: A,
-    mags: [Lifo<CAP, I>; SLOTS],
-    depot: Lifo<DEPOT_CAP, I>,
+    mags: [CachePadded<Lifo<CAP, I>>; SLOTS],
+    depot: CachePadded<Lifo<DEPOT_CAP, I>>,
     base_frame: PageSize,
     /// Total base frames returned to the backend by the contiguous-path drain,
     /// across the allocator's life. Diagnostic only.
@@ -131,8 +131,8 @@ impl<
         assert!(DEPOT_CAP >= 1, "DEPOT_CAP must be >= 1");
         Self {
             backend,
-            mags: [const { Lifo::new() }; SLOTS],
-            depot: Lifo::new(),
+            mags: [const { CachePadded::new(Lifo::new()) }; SLOTS],
+            depot: CachePadded::new(Lifo::new()),
             base_frame,
             #[cfg(any(feature = "stats", test))]
             frames_flushed: core::sync::atomic::AtomicUsize::new(0),

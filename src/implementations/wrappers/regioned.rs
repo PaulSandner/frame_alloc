@@ -1,3 +1,4 @@
+use crate::cache::CachePadded;
 use crate::strategies::cpu_id::NoCpuId;
 use crate::{AllocError, CpuId, PageSize, PhysRange, PhysicalAllocator, RegionInit};
 use core::marker::PhantomData;
@@ -7,30 +8,24 @@ use core::ptr;
 use core::sync::atomic::AtomicUsize;
 use core::sync::atomic::Ordering::Relaxed;
 
-/// Cache-line-aligned cell holding one backend instance.
-#[repr(align(64))]
-struct CacheLineCell<A>(A);
-
-/// Move `[A; N]` into `[CacheLineCell<A>; N]` in a `const` context.
-const fn pad_cells<A, const N: usize>(items: [A; N]) -> [CacheLineCell<A>; N] {
+/// Move `[A; N]` into `[CachePadded<A>; N]` in a `const` context.
+const fn pad_cells<A, const N: usize>(items: [A; N]) -> [CachePadded<A>; N] {
     let src = ManuallyDrop::new(items);
     let src_ptr = &src as *const ManuallyDrop<[A; N]> as *const A;
-    let mut cells: [MaybeUninit<CacheLineCell<A>>; N] = [const { MaybeUninit::uninit() }; N];
+    let mut cells: [MaybeUninit<CachePadded<A>>; N] = [const { MaybeUninit::uninit() }; N];
     let mut i = 0;
     while i < N {
         // SAFETY: `src_ptr.add(i)` is in bounds for `i < N` and is read exactly
         // once across the loop.
         let a = unsafe { ptr::read(src_ptr.add(i)) };
-        cells[i] = MaybeUninit::new(CacheLineCell(a));
+        cells[i] = MaybeUninit::new(CachePadded::new(a));
         i += 1;
     }
     // SAFETY: every cell was initialised above, and `[MaybeUninit<T>; N]` shares
     // layout with `[T; N]`. `cells` is `MaybeUninit`, so its elements are never
     // dropped — no element is dropped twice.
     unsafe {
-        ptr::read(
-            &cells as *const [MaybeUninit<CacheLineCell<A>>; N] as *const [CacheLineCell<A>; N],
-        )
+        ptr::read(&cells as *const [MaybeUninit<CachePadded<A>>; N] as *const [CachePadded<A>; N])
     }
 }
 
@@ -50,7 +45,7 @@ const fn pad_cells<A, const N: usize>(items: [A; N]) -> [CacheLineCell<A>; N] {
 /// (debug builds panic).
 pub struct RegionedAllocator<const REGIONS: usize, A, S = NoCpuId> {
     /// One independent inner allocator per disjoint span, each on its own cache line.
-    regions: [CacheLineCell<A>; REGIONS],
+    regions: [CachePadded<A>; REGIONS],
     /// `[base, end)` physical span per region, used to route a physical address
     /// back to its owning region. Written once by `init_at`, read-only after;
     /// `(0, 0)` marks an uninitialised region.
@@ -117,11 +112,7 @@ impl<const REGIONS: usize, A, S> RegionedAllocator<REGIONS, A, S> {
             .expect("region span overflows the address space");
 
         // SAFETY: the caller upholds the backend's `init` contract for this span.
-        unsafe {
-            self.regions[idx]
-                .0
-                .init(phys_base, virt_base, span_len, usable)
-        };
+        unsafe { self.regions[idx].init(phys_base, virt_base, span_len, usable) };
 
         self.bounds[idx].0.store(phys_base, Relaxed);
         self.bounds[idx].1.store(span_end, Relaxed);
@@ -150,7 +141,7 @@ impl<const REGIONS: usize, A, S> RegionedAllocator<REGIONS, A, S> {
         );
         // SAFETY: `[base, base + len)` lies in `owner`'s span; the backend's
         // `add_usable` contract is upheld.
-        unsafe { self.regions[owner].0.add_usable(base, len) };
+        unsafe { self.regions[owner].add_usable(base, len) };
     }
 
     /// Allocate strictly within region `idx`
@@ -171,7 +162,7 @@ impl<const REGIONS: usize, A, S> RegionedAllocator<REGIONS, A, S> {
             idx < REGIONS,
             "region index {idx} out of range (REGIONS={REGIONS})"
         );
-        self.regions[idx].0.allocate_physical(ps, count)
+        self.regions[idx].allocate_physical(ps, count)
     }
 
     /// Allocate from the first region in `chain` that can satisfy the request,
@@ -194,7 +185,7 @@ impl<const REGIONS: usize, A, S> RegionedAllocator<REGIONS, A, S> {
                 idx < REGIONS,
                 "region index {idx} in chain out of range (REGIONS={REGIONS})"
             );
-            match self.regions[idx].0.allocate_physical(ps, count) {
+            match self.regions[idx].allocate_physical(ps, count) {
                 Ok(phys) => return Ok(phys),
                 Err(AllocError::OutOfMemory) => continue,
                 Err(e) => return Err(e),
@@ -220,7 +211,7 @@ impl<const REGIONS: usize, A, S> RegionedAllocator<REGIONS, A, S> {
     /// The inner per-region allocators, for diagnostics.
     #[cfg(any(feature = "stats", test))]
     pub(crate) fn regions(&self) -> impl ExactSizeIterator<Item = &A> {
-        self.regions.iter().map(|r| &r.0)
+        self.regions.iter().map(|r| &**r)
     }
 }
 
@@ -233,7 +224,7 @@ where
         let start = S::current_cpu() % REGIONS;
         for offset in 0..REGIONS {
             let i = (start + offset) % REGIONS;
-            match self.regions[i].0.allocate_physical(ps, count) {
+            match self.regions[i].allocate_physical(ps, count) {
                 Ok(phys) => return Ok(phys),
                 Err(AllocError::OutOfMemory) => continue,
                 Err(e) => return Err(e),
@@ -246,7 +237,7 @@ where
         match self.region_of(phys) {
             // SAFETY: `phys` lies in `owner`'s span; the caller upholds the
             // per-frame contract of the inner allocator.
-            Some(owner) => unsafe { self.regions[owner].0.deallocate_physical(ps, count, phys) },
+            Some(owner) => unsafe { self.regions[owner].deallocate_physical(ps, count, phys) },
             None => debug_assert!(
                 false,
                 "deallocate_physical: phys {phys:#x} not owned by any region"

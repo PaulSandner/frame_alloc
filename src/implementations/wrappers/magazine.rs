@@ -1,3 +1,4 @@
+use crate::cache::CachePadded;
 use crate::lock::Lock;
 use crate::{
     AllocError, CpuId, InterruptControl, NoInterruptControl, PageSize, PhysicalAllocator,
@@ -11,11 +12,11 @@ const N1: NonZeroUsize = NonZeroUsize::MIN;
 
 /// A bounded LIFO cache of base-frame addresses for one CPU.
 ///
-/// `#[repr(align(64))]` gives every magazine its own cache line.
+/// Every magazine gets its own cache line (the `mags` array wraps these in
+/// [`CachePadded`]).
 /// The buffer is guarded by `lock`. Under true per-CPU access that lock is
 /// *always uncontended*. The lock is kept so that a migrated or slot-sharing thread
 /// is still correct.
-#[repr(align(64))]
 struct Magazine<const CAP: usize, I: InterruptControl = NoInterruptControl> {
     lock: Lock<I>,
     len: UnsafeCell<usize>,
@@ -48,7 +49,7 @@ pub struct MagazineAllocator<
     I: InterruptControl = NoInterruptControl,
 > {
     backend: A,
-    mags: [Magazine<CAP, I>; SLOTS],
+    mags: [CachePadded<Magazine<CAP, I>>; SLOTS],
     base_frame: PageSize,
     _selector: PhantomData<fn() -> S>,
 }
@@ -77,7 +78,7 @@ impl<A, S, const SLOTS: usize, const CAP: usize, I: InterruptControl>
         assert!(CAP >= 2, "CAP must be >= 2");
         Self {
             backend,
-            mags: [const { Magazine::new() }; SLOTS],
+            mags: [const { CachePadded::new(Magazine::new()) }; SLOTS],
             base_frame,
             _selector: PhantomData,
         }

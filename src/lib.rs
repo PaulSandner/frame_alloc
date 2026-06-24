@@ -5,6 +5,7 @@
 extern crate alloc;
 
 mod allocator;
+mod cache;
 mod lock;
 mod page_size;
 mod strategies {

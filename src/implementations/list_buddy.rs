@@ -1,3 +1,4 @@
+use crate::cache::CachePadded;
 use crate::lock::Lock;
 use crate::{
     AllocError, InterruptControl, NoInterruptControl, PageSize, PhysRange, PhysicalAllocator,
@@ -21,12 +22,12 @@ struct BuddyNode {
 
 /// Spin-locked free list for a single order.
 ///
-/// `repr(align(64))` places each order on its own cache line, preventing
-/// false-sharing invalidations between threads operating on different orders.
+/// Each order lives on its own cache line (the `lists` array wraps these in
+/// [`CachePadded`]), preventing false-sharing invalidations between threads
+/// operating on different orders.
 ///
 /// `head` is an `AtomicPtr` rather than `UnsafeCell<*mut BuddyNode>` to allow a
 /// cheap relaxed load in the allocation fast path before acquiring the lock.
-#[repr(align(64))]
 struct OrderList<I: InterruptControl> {
     head: AtomicPtr<BuddyNode>,
     lock: Lock<I>,
@@ -105,7 +106,7 @@ impl<I: InterruptControl> OrderList<I> {
 /// (`base.bytes() << (ORDERS - 1)`). `P` is the user-supplied [`Provenance`]
 /// strategy.
 /// `I` is the [`InterruptControl`] strategy for the global lock, defaulting to
-/// [`NoInterruptControl`]. 
+/// [`NoInterruptControl`].
 ///
 /// # Concurrency note
 ///
@@ -117,7 +118,7 @@ pub struct ListBuddyAllocator<
     I: InterruptControl = NoInterruptControl,
 > {
     base: PageSize,
-    lists: [OrderList<I>; ORDERS],
+    lists: [CachePadded<OrderList<I>>; ORDERS],
     /// Total base-frames ever registered, for [`AllocatorStats::total_bytes`].
     /// Written single-threaded at init; read for diagnostics. Stats-only.
     #[cfg(any(feature = "stats", test, audit))]
@@ -152,7 +153,7 @@ impl<const ORDERS: usize, P: Provenance, I: InterruptControl> ListBuddyAllocator
         );
         Self {
             base,
-            lists: [const { OrderList::new() }; ORDERS],
+            lists: [const { CachePadded::new(OrderList::new()) }; ORDERS],
             #[cfg(any(feature = "stats", test, audit))]
             capacity_frames: core::sync::atomic::AtomicUsize::new(0),
             _provenance: PhantomData,
@@ -430,8 +431,9 @@ impl<const ORDERS: usize, P: Provenance, I: InterruptControl> ListBuddyAllocator
     }
 
     /// Full structural-invariant check, run after every op under `--cfg audit`
-    /// (test builds only). Walks every order's free list and asserts the
-    /// invariants the split/merge machinery is responsible for maintaining:
+    /// (test builds only), only meaningful for the sequential audit tests.
+    /// Walks every order's free list and asserts the invariants the split/merge
+    /// machinery is responsible for maintaining:
     ///
     /// * every free block at order `k` is aligned to its block size
     ///   `base.bytes() << k` — the precondition the XOR-buddy computation

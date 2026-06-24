@@ -736,7 +736,7 @@ impl<const ORDERS: usize> SummaryBuddyAllocator<ORDERS> {
 
     /// Full structural-invariant check, run after every op under `--cfg audit`
     /// (test builds only). The bitmap is lock-free, so this reads `Relaxed` and is
-    /// only meaningful for the sequential audit tests (`--skip concurrent`).
+    /// only meaningful for the sequential audit tests.
     ///
     /// Asserts the invariants the split/merge machinery is responsible for:
     ///
