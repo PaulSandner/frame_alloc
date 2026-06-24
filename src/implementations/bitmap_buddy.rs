@@ -133,11 +133,17 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
         &self,
         phys_base: usize,
         virt_base: *mut u8,
-        total_frames: usize,
+        span_len: usize,
         usable: &[PhysRange],
     ) {
         let frame_bytes = self.base_frame.bytes();
 
+        assert_eq!(
+            span_len % frame_bytes,
+            0,
+            "span_len must be a multiple of the base frame size"
+        );
+        let total_frames = span_len / frame_bytes;
         assert!(total_frames > 0, "total_frames must be > 0");
         assert_eq!(
             phys_base % frame_bytes,
@@ -685,8 +691,7 @@ unsafe impl<const ORDERS: usize> RegionInit for BitmapBuddyAllocator<ORDERS> {
         span_len: usize,
         usable: &[PhysRange],
     ) {
-        let total_frames = span_len / self.base_frame.bytes();
-        unsafe { self.init_impl(phys_base, virt_base, total_frames, usable) };
+        unsafe { self.init_impl(phys_base, virt_base, span_len, usable) };
     }
 
     unsafe fn add_usable(&self, base: usize, len: usize) {

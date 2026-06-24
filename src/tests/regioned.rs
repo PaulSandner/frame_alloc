@@ -1,4 +1,8 @@
 //! White-box, regioned allocator specific tests.
+//!
+//! Allocator-agnostic API conformance (alloc/dealloc round-trips, holes, stats
+//! invariants, concurrency) and the randomised occupancy oracle live in the
+//! external black-box suite under `tests/`.
 
 extern crate std;
 
@@ -403,6 +407,36 @@ fn init_at_unaligned_span_panics() {
     );
     // One byte past a whole number of base frames.
     unsafe { alloc.init_at(0, r.addr(), r.addr() as *mut u8, BASE.bytes() + 1, &[]) };
+}
+
+#[test]
+#[should_panic(expected = "phys_base must be aligned to base_frame.bytes()")]
+fn init_at_unaligned_base_panics() {
+    let r = OwnedRegion::new(32 * BASE.bytes(), max_block());
+    let alloc: Regioned = RegionedAllocator::new(
+        BASE,
+        [const { BitmapBuddyAllocator::<ORDERS>::new(BASE) }; REGIONS],
+    );
+    unsafe {
+        alloc.init_at(
+            0,
+            r.addr() + 1,
+            r.addr() as *mut u8,
+            BASE.bytes(),
+            &[PhysRange {
+                base: r.addr() + 1,
+                len: BASE.bytes(),
+            }],
+        )
+    };
+}
+
+#[test]
+#[should_panic(expected = "not owned by any region")]
+fn dealloc_unowned_address_panics_in_debug() {
+    let (alloc, r0, r1) = pool(32);
+    let foreign = r0.addr().max(r1.addr()) + 1_000 * 32 * BASE.bytes();
+    unsafe { alloc.deallocate_physical(BASE, N1, foreign) };
 }
 
 #[test]

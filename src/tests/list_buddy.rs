@@ -182,6 +182,16 @@ fn unaligned_range_len_panics() {
 }
 
 #[test]
+#[should_panic(expected = "phys_base must be aligned to base_frame.bytes()")]
+fn init_unaligned_phys_base_panics() {
+    let fb = PS_64.bytes();
+    let region = OwnedRegion::new(16 * fb, PS_256.bytes());
+    let base = region.addr();
+    let alloc = ListBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
+    unsafe { alloc.init(base + 1, base as *mut u8, 16 * fb, &[]) };
+}
+
+#[test]
 #[should_panic(expected = "total_frames must be > 0")]
 fn init_zero_total_frames_panics() {
     let region = OwnedRegion::new(PS_256.bytes(), PS_256.bytes());

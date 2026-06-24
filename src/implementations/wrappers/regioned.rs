@@ -37,12 +37,17 @@ const fn pad_cells<A, const N: usize>(items: [A; N]) -> [CacheLineCell<A>; N] {
 /// A wrapper that routes over **`REGIONS` disjoint physical spans**, one
 /// unmodified inner allocator `A` per span.
 ///
-/// If a shard selector is supplied, **Allocation** starts on the calling CPU's
-/// home region ([`CpuId::current_cpu`] modulo `REGIONS`;  and work-steals
-/// round-robin through the other regions on local `OutOfMemory`. If not, the
-/// first region will be the starting point.
+/// All regions are expected to share the same backend configuration — base
+/// frame, order count, and `max_page`.
+///
+/// **Allocation** starts on the calling CPU's home region
+/// ([`CpuId::current_cpu`] modulo `REGIONS`, or region 0 under the default
+/// [`NoCpuId`]) and work-steals round-robin through the other regions on local
+/// [`OutOfMemory`](AllocError::OutOfMemory).
+///
 /// **Deallocation** and [`add_usable`](Self::add_usable) route by physical
-/// address to the region whose span contains it.
+/// address to the owning region. An address owned by no region is *dropped*
+/// (debug builds panic).
 pub struct RegionedAllocator<const REGIONS: usize, A, S = NoCpuId> {
     /// One independent inner allocator per disjoint span, each on its own cache line.
     regions: [CacheLineCell<A>; REGIONS],
@@ -98,10 +103,18 @@ impl<const REGIONS: usize, A, S> RegionedAllocator<REGIONS, A, S> {
         );
         assert!(span_len > 0, "span_len must be > 0");
         assert_eq!(
+            phys_base % self.base_frame.bytes(),
+            0,
+            "phys_base must be aligned to base_frame.bytes()"
+        );
+        assert_eq!(
             span_len % self.base_frame.bytes(),
             0,
             "span_len must be a multiple of the base frame size"
         );
+        let span_end = phys_base
+            .checked_add(span_len)
+            .expect("region span overflows the address space");
 
         // SAFETY: the caller upholds the backend's `init` contract for this span.
         unsafe {
@@ -111,7 +124,7 @@ impl<const REGIONS: usize, A, S> RegionedAllocator<REGIONS, A, S> {
         };
 
         self.bounds[idx].0.store(phys_base, Relaxed);
-        self.bounds[idx].1.store(phys_base + span_len, Relaxed);
+        self.bounds[idx].1.store(span_end, Relaxed);
     }
 
     /// Transition a reserved in-span range to free, routed to the owning region.
@@ -126,9 +139,13 @@ impl<const REGIONS: usize, A, S> RegionedAllocator<REGIONS, A, S> {
     where
         A: RegionInit,
     {
-        let owner = self.region_of(base);
+        let Some(owner) = self.region_of(base) else {
+            debug_assert!(false, "add_usable: base {base:#x} not owned by any region");
+            return;
+        };
         debug_assert!(
-            base + len <= self.bounds[owner].1.load(Relaxed),
+            base.checked_add(len)
+                .is_some_and(|end| end <= self.bounds[owner].1.load(Relaxed)),
             "add_usable range escapes its owning region"
         );
         // SAFETY: `[base, base + len)` lies in `owner`'s span; the backend's
@@ -186,18 +203,18 @@ impl<const REGIONS: usize, A, S> RegionedAllocator<REGIONS, A, S> {
         Err(AllocError::OutOfMemory)
     }
 
-    /// Index of the region whose span contains `phys`.
+    /// Index of the region whose span contains `phys`, or `None` if no
+    /// initialised region owns it.
     #[inline]
-    fn region_of(&self, phys: usize) -> usize {
+    fn region_of(&self, phys: usize) -> Option<usize> {
         for i in 0..REGIONS {
             let lo = self.bounds[i].0.load(Relaxed);
             let hi = self.bounds[i].1.load(Relaxed);
             if phys >= lo && phys < hi {
-                return i;
+                return Some(i);
             }
         }
-        debug_assert!(false, "phys {phys:#x} not owned by any region");
-        0
+        None
     }
 
     /// The inner per-region allocators, for diagnostics.
@@ -226,11 +243,15 @@ where
     }
 
     unsafe fn deallocate_physical(&self, ps: PageSize, count: NonZeroUsize, phys: usize) {
-        let owner = self.region_of(phys);
-        // SAFETY: `phys` came from this wrapper, so it lies in some region's span;
-        // `region_of` returns that region, and the caller upholds the per-frame
-        // contract of the inner allocator.
-        unsafe { self.regions[owner].0.deallocate_physical(ps, count, phys) };
+        match self.region_of(phys) {
+            // SAFETY: `phys` lies in `owner`'s span; the caller upholds the
+            // per-frame contract of the inner allocator.
+            Some(owner) => unsafe { self.regions[owner].0.deallocate_physical(ps, count, phys) },
+            None => debug_assert!(
+                false,
+                "deallocate_physical: phys {phys:#x} not owned by any region"
+            ),
+        }
     }
 }
 

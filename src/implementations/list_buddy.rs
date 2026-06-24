@@ -158,9 +158,15 @@ impl<const ORDERS: usize, P: Provenance, I: InterruptControl> ListBuddyAllocator
     }
 
     /// Internal function behind [`RegionInit::init`](RegionInit::init).
-    unsafe fn init_impl(&self, phys_base: usize, total_frames: usize, usable: &[PhysRange]) {
+    unsafe fn init_impl(&self, phys_base: usize, span_len: usize, usable: &[PhysRange]) {
         let frame_bytes = self.base.bytes();
 
+        assert_eq!(
+            span_len % frame_bytes,
+            0,
+            "span_len must be a multiple of the base frame size"
+        );
+        let total_frames = span_len / frame_bytes;
         assert!(total_frames > 0, "total_frames must be > 0");
         assert_eq!(
             phys_base % frame_bytes,
@@ -504,13 +510,14 @@ unsafe impl<const ORDERS: usize, P: Provenance, I: InterruptControl> RegionInit
     unsafe fn init(
         &self,
         phys_base: usize,
+        // Provenance is sourced per-frame from `P::create`, so the mapping
+        // pointer is unused.
         _virt_base: *mut u8,
         span_len: usize,
         usable: &[PhysRange],
     ) {
-        let total_frames = span_len / self.base.bytes();
         unsafe {
-            self.init_impl(phys_base, total_frames, usable);
+            self.init_impl(phys_base, span_len, usable);
         }
     }
 

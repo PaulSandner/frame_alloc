@@ -1,4 +1,8 @@
 //! White-box, magazine allocator specific tests.
+//!
+//! Allocator-agnostic API conformance (alloc/dealloc round-trips, holes, stats
+//! invariants, concurrency) and the randomised occupancy oracle live in the
+//! external black-box suite under `tests/`.
 
 extern crate std;
 

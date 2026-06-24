@@ -63,9 +63,17 @@ pub struct PhysRange {
 ///   ascending and non-overlapping. Each range's memory must be exclusively
 ///   owned and not aliased while registered.
 /// * Must be called once, single-threaded, before any concurrent allocation.
+///
+/// Individual implementations may impose **stronger** alignment requirements on
+/// `phys_base` or `virt_base`. Such requirements are documented and asserted by
+/// the implementation; consult it before programming generically.
 pub unsafe trait RegionInit {
     /// Configure metadata over `[phys_base, phys_base + span_len)` and mark only
     /// the `usable` ranges free. Holes stay reserved.
+    ///
+    /// An empty `usable` slice is permitted by this interface, but some implementations
+    /// may reject it: an allocator that keeps its metadata inside the managed pool needs
+    /// enough usable RAM to host that metadata and may panic when none is available.
     ///
     /// # Safety
     ///
