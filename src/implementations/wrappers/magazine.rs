@@ -32,6 +32,14 @@ impl<const CAP: usize, I: InterruptControl> Magazine<CAP, I> {
     }
 }
 
+/// A per-CPU magazine cache layered over a backing physical allocator.
+///
+/// Partitions the *fast path* - each CPU keeps a small bounded LIFO of single
+/// base frames.
+///
+/// `SLOTS` is the number of magazines (should be >= CPU count);
+/// [`CpuId::current_cpu`] is taken modulo `SLOTS`. `CAP` is the per-CPU
+/// cache depth.
 pub struct MagazineAllocator<
     A,
     S,

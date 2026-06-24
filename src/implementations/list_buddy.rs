@@ -102,8 +102,10 @@ impl<I: InterruptControl> OrderList<I> {
 ///
 /// `ORDERS` is the number of size classes: order `0` corresponds to the base
 /// frame size (`base.bytes()`), order `ORDERS - 1` to the largest block
-/// (`base.bytes() << (ORDERS - 1)`).  `P` is the user-supplied [`Provenance`]
+/// (`base.bytes() << (ORDERS - 1)`). `P` is the user-supplied [`Provenance`]
 /// strategy.
+/// `I` is the [`InterruptControl`] strategy for the global lock, defaulting to
+/// [`NoInterruptControl`]. 
 ///
 /// # Concurrency note
 ///

@@ -29,8 +29,9 @@ mod common;
 use common::{HhdmProvenance, OwnedRegion, TestProvenance, n};
 use core::sync::atomic::{AtomicUsize, Ordering};
 use frame_alloc::{
-    BitmapBuddyAllocator, CpuId, FreeListAllocator, ListBuddyAllocator, MagazineAllocator, NoCpuId,
-    PageSize, PhysRange, PhysicalAllocator, RegionInit, RegionedAllocator, SummaryBuddyAllocator,
+    BitmapBuddyAllocator, CpuId, DepotAllocator, FreeListAllocator, ListBuddyAllocator,
+    MagazineAllocator, NoCpuId, PageSize, PhysRange, PhysicalAllocator, RegionInit,
+    RegionedAllocator, SummaryBuddyAllocator,
 };
 use std::collections::HashSet;
 
@@ -498,6 +499,40 @@ fn magazine_matches_occupancy_oracle_holed() {
     let usable = holed_usable(base, FRAMES, HOLE.0, HOLE.1);
     let ranges = holed_ranges(base, FRAMES, HOLE.0, HOLE.1);
     let a = magazine_pool();
+    unsafe { a.init(base, region.as_mut_ptr(), span, &ranges) };
+    for &seed in &SEEDS {
+        oracle_churn(&a, &usable, seed);
+    }
+}
+
+/// A depot over a single contiguous span. The flush policy only affects the
+/// internal contiguous-drain path; both policies satisfy the identical occupancy
+/// contract, so the oracle exercises just the default (`LazyFlush`). Policy-specific
+/// behaviour is pinned by the white-box tests in `src/tests/depot.rs`.
+fn depot_pool() -> DepotAllocator<BitmapBuddyAllocator<ORDERS>, NoCpuId, 4, 8, 16> {
+    DepotAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS>::new(BASE))
+}
+
+#[test]
+fn depot_matches_occupancy_oracle() {
+    let span = FRAMES * BASE.bytes();
+    let region = OwnedRegion::new(span, max_block());
+    let a = depot_pool();
+    unsafe { a.init_region(region.addr(), region.as_mut_ptr(), span) };
+    let usable = [(region.addr(), region.addr() + span)];
+    for &seed in &SEEDS {
+        oracle_churn(&a, &usable, seed);
+    }
+}
+
+#[test]
+fn depot_matches_occupancy_oracle_holed() {
+    let span = FRAMES * BASE.bytes();
+    let region = OwnedRegion::new(span, max_block());
+    let base = region.addr();
+    let usable = holed_usable(base, FRAMES, HOLE.0, HOLE.1);
+    let ranges = holed_ranges(base, FRAMES, HOLE.0, HOLE.1);
+    let a = depot_pool();
     unsafe { a.init(base, region.as_mut_ptr(), span, &ranges) };
     for &seed in &SEEDS {
         oracle_churn(&a, &usable, seed);

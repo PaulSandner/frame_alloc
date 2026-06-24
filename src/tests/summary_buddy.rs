@@ -656,7 +656,10 @@ fn cursor_active_drain_refill() {
     let addrs: Vec<usize> = (0..n_alloc)
         .map(|_| alloc.allocate_physical(PS_64, N1).expect("drain failed"))
         .collect();
-    assert!(alloc.allocate_physical(PS_64, N1).is_err(), "pool should be exhausted");
+    assert!(
+        alloc.allocate_physical(PS_64, N1).is_err(),
+        "pool should be exhausted"
+    );
 
     let unique: HashSet<usize> = addrs.iter().copied().collect();
     assert_eq!(

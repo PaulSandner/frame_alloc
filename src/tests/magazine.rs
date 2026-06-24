@@ -35,6 +35,10 @@ impl CpuId for TestCpuId {
     }
 }
 
+fn set_cpu(v: usize) {
+    CPU.set(v);
+}
+
 type Mag = MagazineAllocator<BitmapBuddyAllocator<ORDERS>, TestCpuId, SLOTS, CAP>;
 
 fn pool(total_frames: usize) -> (Mag, OwnedRegion) {
@@ -54,7 +58,7 @@ static _STATIC_MAGAZINE: Mag =
 
 #[test]
 fn alloc_dealloc_single_is_lifo_and_cached() {
-    CPU.set(0);
+    set_cpu(0);
     let (a, _region) = pool(64);
 
     let p = a.allocate_physical(BASE, N1).expect("alloc failed");
@@ -69,7 +73,7 @@ fn alloc_dealloc_single_is_lifo_and_cached() {
 
 #[test]
 fn multiframe_requests_pass_through() {
-    CPU.set(0);
+    set_cpu(0);
     let (a, _region) = pool(64);
 
     let n4 = NonZeroUsize::new(4).unwrap();
@@ -94,11 +98,11 @@ fn multiframe_requests_pass_through() {
 fn dealloc_caches_in_current_cpu_magazine() {
     let (a, _region) = pool(64);
 
-    CPU.set(0);
+    set_cpu(0);
     let p = a.allocate_physical(BASE, N1).expect("alloc failed");
     let cached_after_alloc = a.cached_frames();
 
-    CPU.set(1);
+    set_cpu(1);
     unsafe { a.deallocate_physical(BASE, N1, p) };
     assert_eq!(
         a.cached_frames(),
@@ -113,7 +117,7 @@ fn dealloc_caches_in_current_cpu_magazine() {
 
 #[test]
 fn full_magazine_spills_excess_to_backend() {
-    CPU.set(0);
+    set_cpu(0);
     let (a, _region) = pool(64);
 
     let mut held = std::vec::Vec::new();
@@ -158,7 +162,7 @@ fn concurrent_no_double_alloc_or_leak() {
             let checked_out = Arc::clone(&checked_out);
             let next_cpu = Arc::clone(&next_cpu);
             std::thread::spawn(move || {
-                CPU.set(next_cpu.fetch_add(1, Relaxed));
+                set_cpu(next_cpu.fetch_add(1, Relaxed));
                 for _ in 0..5_000 {
                     if let Ok(p) = alloc.allocate_physical(BASE, N1) {
                         assert!(
@@ -181,7 +185,7 @@ fn concurrent_no_double_alloc_or_leak() {
         "frames still checked out after all workers finished"
     );
 
-    CPU.set(0);
+    set_cpu(0);
     let mut remaining = 0;
     while alloc.allocate_physical(BASE, N1).is_ok() {
         remaining += 1;

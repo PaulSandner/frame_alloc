@@ -19,6 +19,7 @@ mod implementations {
     pub(crate) mod list_buddy;
     pub(crate) mod summary_buddy;
     pub(crate) mod wrappers {
+        pub(crate) mod depot;
         pub(crate) mod magazine;
         pub(crate) mod regioned;
     }
@@ -36,6 +37,7 @@ pub use implementations::bitmap_buddy::BitmapBuddyAllocator;
 pub use implementations::free_list::FreeListAllocator;
 pub use implementations::list_buddy::ListBuddyAllocator;
 pub use implementations::summary_buddy::SummaryBuddyAllocator;
+pub use implementations::wrappers::depot::{DepotAllocator, FullFlush, LazyFlush};
 pub use implementations::wrappers::magazine::MagazineAllocator;
 pub use implementations::wrappers::regioned::RegionedAllocator;
 pub use page_size::PageSize;
@@ -49,6 +51,7 @@ pub use strategies::provenance::Provenance;
 mod tests {
     mod bitmap_buddy;
     mod common;
+    mod depot;
     mod free_list;
     mod list_buddy;
     mod lock;

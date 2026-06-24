@@ -426,7 +426,7 @@ impl<const ORDERS: usize> SummaryBuddyAllocator<ORDERS> {
                         let wi = sw * usize::BITS as usize + s_bit;
                         if wi < n_words
                             && let Some(bit) =
-                            unsafe { self.try_grab_word(bitmap_base, word_off + wi, k, wi) }
+                                unsafe { self.try_grab_word(bitmap_base, word_off + wi, k, wi) }
                         {
                             if use_cursor && sw != cur {
                                 self.summary_cursor[k].store(sw, Relaxed);

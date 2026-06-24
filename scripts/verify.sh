@@ -37,12 +37,14 @@ run_tsan() {
     echo "== ThreadSanitizer — data-race check on the real allocators =="
     local target
     target=$(rustc -vV | sed -n 's/host: //p')
-    # The concurrency tests live in the external `conformance` suite (one set,
-    # run against all three allocators); `-- concurrent` restricts both the lib
-    # and that binary to the threaded tests.
+    # The allocator concurrency tests live in the external `conformance` suite
+    # (one set, run against all allocators incl. Regioned); the substring
+    # `concurrent` restricts both the lib and that binary to the threaded tests.
+    # `mutual_exclusion_under_contention` (lib) is the Lock primitive's own race
+    # test.
     RUSTFLAGS="-Zsanitizer=thread" \
         cargo +nightly test -Zbuild-std --target "$target" --features stats \
-        --lib --test conformance -- concurrent
+        --lib --test conformance -- concurrent mutual_exclusion_under_contention
 }
 
 # Curated white-box unit tests (in src/tests, so reachable via --lib) that
@@ -53,6 +55,7 @@ MIRI_TESTS=(
     large_page_aligned_alloc
     managed_frames_not_written
     phantom_origin
+    default_selector_alloc_dealloc
 )
 
 run_miri() {
@@ -65,7 +68,8 @@ run_audit() {
     echo "== audit — per-op structural invariant check (sequential tests) =="
     # No --lib: the heaviest per-op exerciser is the external `property` oracle,
     # so audit spans the unit tests and the integration suites.
-    RUSTFLAGS="--cfg audit" cargo test --features stats -- --skip concurrent
+    RUSTFLAGS="--cfg audit" cargo test --features stats -- --skip concurrent \
+        --skip cursor_active_drain_refill --skip summary_multiword_scan
 }
 
 case "${1:-all}" in

@@ -25,9 +25,9 @@ struct FreeNode {
 /// A coalescing physical frame allocator backed by a single address-ordered
 /// intrusive free list over the base frame size.
 ///
-/// The type parameter `P` is the user-supplied [`Provenance`] strategy. The
-/// allocator stores no runtime-sized data, so `new` is `const fn` and it can be
-/// declared as a `static`.
+/// The type parameter `P` is the user-supplied [`Provenance`] strategy.
+/// `I` is the [`InterruptControl`] strategy for the global lock, defaulting to
+/// [`NoInterruptControl`].
 pub struct FreeListAllocator<P: Provenance, I: InterruptControl = NoInterruptControl> {
     base: PageSize,
     head: UnsafeCell<*mut FreeNode>,
