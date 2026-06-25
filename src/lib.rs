@@ -5,10 +5,12 @@
 extern crate alloc;
 
 mod allocator;
-mod cache;
-mod lifo;
-mod lock;
 mod page_size;
+mod util {
+    pub(crate) mod cache;
+    pub(crate) mod lifo;
+    pub(crate) mod lock;
+}
 mod strategies {
     pub(crate) mod cpu_id;
     pub(crate) mod interrupt;

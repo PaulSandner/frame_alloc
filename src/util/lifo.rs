@@ -1,4 +1,4 @@
-use crate::lock::Lock;
+use crate::util::lock::Lock;
 use crate::{InterruptControl, NoInterruptControl};
 use core::cell::UnsafeCell;
 
@@ -8,7 +8,7 @@ use core::cell::UnsafeCell;
 /// [`Lifo::lock`] acquires the lock and hands back a [`LifoGuard`]; every read or
 /// write goes through that guard, which keeps the single `unsafe` cell-access
 /// pattern in one place. Each `Lifo` is meant to live behind a
-/// [`CachePadded`](crate::cache::CachePadded) so neighbouring caches never share a
+/// [`CachePadded`](crate::util::cache::CachePadded) so neighbouring caches never share a
 /// cache line.
 pub(crate) struct Lifo<const N: usize, I: InterruptControl = NoInterruptControl> {
     lock: Lock<I>,

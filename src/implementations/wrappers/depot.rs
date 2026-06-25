@@ -1,5 +1,5 @@
-use crate::cache::CachePadded;
-use crate::lifo::{Lifo, LifoGuard};
+use crate::util::cache::CachePadded;
+use crate::util::lifo::{Lifo, LifoGuard};
 use crate::{
     AllocError, CpuId, InterruptControl, NoInterruptControl, PageSize, PhysicalAllocator,
     RegionInit,

@@ -1,6 +1,6 @@
 extern crate std;
 
-use crate::lifo::Lifo;
+use crate::util::lifo::Lifo;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;

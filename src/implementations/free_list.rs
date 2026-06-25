@@ -1,4 +1,4 @@
-use crate::lock::Lock;
+use crate::util::lock::Lock;
 use crate::{
     AllocError, InterruptControl, NoInterruptControl, PageSize, PhysRange, PhysicalAllocator,
     Provenance, RegionInit,

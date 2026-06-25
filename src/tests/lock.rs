@@ -1,6 +1,6 @@
 extern crate std;
 
-use crate::lock::Lock;
+use crate::util::lock::Lock;
 use crate::{InterruptControl, NoInterruptControl};
 use core::cell::{Cell, RefCell, UnsafeCell};
 use std::sync::Arc;

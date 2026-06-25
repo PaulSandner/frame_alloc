@@ -1,5 +1,5 @@
-use crate::cache::CachePadded;
 use crate::strategies::cpu_id::NoCpuId;
+use crate::util::cache::CachePadded;
 use crate::{AllocError, CpuId, PageSize, PhysRange, PhysicalAllocator, RegionInit};
 use core::marker::PhantomData;
 use core::mem::{ManuallyDrop, MaybeUninit};
