@@ -15,12 +15,12 @@ pub const HUGE_FRAMES: usize = 1 << (ORDERS - 1); // 512 base frames per 2 MiB p
 
 pub const UTIL_FLOOR_PCT: usize = 50;
 pub const UTIL_PEAK_PCT: usize = 99;
-pub const UTIL_CYCLES: usize = 4; // full floor→peak→floor sweeps over the run
+pub const UTIL_CYCLES: usize = 4;
 /// Summed per-CPU budget as a fraction of pool (occupancy peaks near-OOM).
 pub const POOL_BUDGET_PCT: usize = 92;
 /// Default size-mix knobs (kernel-typical). The sweep overrides via [`Knobs`].
-pub const DEFAULT_MULTI_PER_MILLE: usize = 150; // ~15 % order-1..3
-pub const DEFAULT_HUGE_PER_MILLE: usize = 20; // ~2 % huge-page attempts
+pub const DEFAULT_MULTI_PER_MILLE: usize = 150;
+pub const DEFAULT_HUGE_PER_MILLE: usize = 20;
 
 /// Tunable workload knobs.
 #[derive(Clone, Copy)]
@@ -37,14 +37,13 @@ pub struct Knobs {
     pub death_pct: usize,
     /// Inclusive buddy-order range for multi-frame requests. Each request draws an
     /// order `o` in this range and a frame count in `(2^(o-1), 2^o]`, i.e. mostly
-    /// **non-power-of-two** counts that round up to order `o` — the buddy worst case
-    /// for internal fragmentation, and the regime where FreeList's exact sizing wins.
-    /// Widen `multi_max_order` to exercise the mid orders (4..8).
+    /// **non-power-of-two** counts that round up to order `o`. Widen `multi_max_order`
+    /// to exercise the mid orders (4..8).
     pub multi_min_order: usize,
     pub multi_max_order: usize,
     /// Occupancy band and shape. `util_cycles == 0` holds a **fixed** occupancy at
     /// `util_peak_pct` (clean "metric vs fill" curves + the frag snapshot); otherwise
-    /// occupancy is a triangle wave `floor → peak → floor`, `util_cycles` times.
+    /// occupancy is a triangle wave `floor -> peak -> floor`, `util_cycles` times.
     pub util_floor_pct: usize,
     pub util_peak_pct: usize,
     pub util_cycles: usize,
@@ -167,7 +166,7 @@ impl FragSnapshot {
         occupied.saturating_sub(self.live_frames * BASE_BYTES)
     }
     /// External fragmentation: fraction of free memory *not* in the largest run.
-    /// 0.0 = one contiguous free block; →1.0 = free memory shattered into fragments.
+    /// 0.0 = one contiguous free block; 1.0 = free memory shattered into fragments.
     pub fn external_frag_ratio(&self) -> f64 {
         if self.free_bytes == 0 {
             return 0.0;
@@ -176,8 +175,8 @@ impl FragSnapshot {
     }
 }
 
-/// Triangle-wave (or fixed) occupancy target in frames. `cycles == 0` ⇒ hold at
-/// `peak`; otherwise sweep `floor → peak → floor`, `cycles` times across the run.
+/// Triangle-wave (or fixed) occupancy target in frames. `cycles == 0` => hold at
+/// `peak`; otherwise sweep `floor -> peak -> floor`, `cycles` times across the run.
 #[inline]
 fn target_frames(
     op_idx: usize,
@@ -320,7 +319,6 @@ fn worker<A: PhysicalAllocator + Sync>(
                     }
                 }
             } else if r < k.huge_per_mille + k.multi_per_mille {
-                // Order `o` in [min, max]; count in (2^(o-1), 2^o] → mostly non-pow2.
                 let span = k.multi_max_order - k.multi_min_order + 1;
                 let o = k.multi_min_order + (xorshift(&mut rng) as usize % span);
                 let lo = 1usize << o.saturating_sub(1);

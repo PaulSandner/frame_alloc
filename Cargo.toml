@@ -7,6 +7,16 @@ edition = "2024"
 default = []
 stats = []
 
+[dev-dependencies]
+core_affinity = "0.8"
+buddy_system_allocator = "0.13.0"
+rlsf = { version = "0.2.2", features = ["unstable"] }
+criterion = "0.5"
+
+[[bench]]
+name = "summary_gate"
+harness = false
+
 [dependencies]
 
 [lints.rust]

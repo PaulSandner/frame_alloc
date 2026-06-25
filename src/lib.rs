@@ -40,7 +40,7 @@ pub use allocator::RegionInit;
 pub use implementations::bitmap_buddy::BitmapBuddyAllocator;
 pub use implementations::free_list::FreeListAllocator;
 pub use implementations::list_buddy::ListBuddyAllocator;
-pub use implementations::summary_buddy::SummaryBuddyAllocator;
+pub use implementations::summary_buddy::{DefaultGates, GateConfig, SummaryBuddyAllocator};
 pub use implementations::wrappers::depot::{DepotAllocator, FullFlush, LazyFlush};
 pub use implementations::wrappers::magazine::MagazineAllocator;
 pub use implementations::wrappers::regioned::RegionedAllocator;
