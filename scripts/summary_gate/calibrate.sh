@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+#
+# Gate calibration pipeline for the SummaryBuddyAllocator scan gates.
+#
+# Orchestrates the four steps behind benches/data/summary_gate/ and the
+# figures.
+#
+#   1. bench  — run the criterion sweep (writes target/criterion/**)
+#   2. csv    — flatten target/criterion -> benches/data/summary_gate/<machine>.csv
+#   3. meta   — capture provenance       -> benches/data/summary_gate/<machine>.meta.json
+#   4. plot   — render figures           -> figures/summary_gate/
+#
+# Per-machine files (named by $MACHINE, default: hostname slug) so a second
+# machine's run drops in beside the first; `plot` unions all of them.
+#
+# Run all steps:     ./scripts/summary_gate/calibrate.sh            (or: all)
+# Re-derive only:    ./scripts/summary_gate/calibrate.sh data       (csv + meta + plot)
+# One step:          ./scripts/summary_gate/calibrate.sh bench|csv|meta|plot
+# Override machine:  MACHINE=desktop ./scripts/summary_gate/calibrate.sh all
+# Honors BENCH_MAX_THREADS for the contention sweep.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+HERE=scripts/summary_gate
+DATA=benches/data/summary_gate
+MACHINE="${MACHINE:-$(hostname | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-//;s/-$//')}"
+CSV="$DATA/$MACHINE.csv"
+META="$DATA/$MACHINE.meta.json"
+
+run_bench() {
+    echo "== criterion sweep (cargo bench --bench summary_gate) =="
+    cargo bench --bench summary_gate
+}
+
+run_csv() {
+    echo "== flatten target/criterion -> $CSV =="
+    mkdir -p "$DATA"
+    python3 "$HERE/to_csv.py" --machine "$MACHINE" > "$CSV"
+    echo "   $(($(wc -l < "$CSV") - 1)) rows  [machine: $MACHINE]"
+}
+
+run_meta() {
+    echo "== capture provenance -> $META =="
+    mkdir -p "$DATA"
+    python3 scripts/capture_meta.py --name summary_gate --machine "$MACHINE" > "$META"
+}
+
+run_plot() {
+    echo "== render figures (all machines in $DATA) -> figures/summary_gate/ =="
+    python3 "$HERE/plot.py" "$DATA" figures/summary_gate/
+}
+
+case "${1:-all}" in
+    bench) run_bench ;;
+    csv) run_csv ;;
+    meta) run_meta ;;
+    plot) run_plot ;;
+    data) run_csv; run_meta; run_plot ;;
+    all)
+        run_bench; run_csv; run_meta; run_plot
+        echo "Calibration artifacts refreshed for machine: $MACHINE"
+        ;;
+    *)
+        echo "usage: $0 [all|data|bench|csv|meta|plot]   (env: MACHINE, BENCH_MAX_THREADS)" >&2
+        exit 2
+        ;;
+esac
