@@ -13,6 +13,10 @@
 # Per-machine files (named by $MACHINE, default: hostname slug) so a second
 # machine's run drops in beside the first; `plot` unions all of them.
 #
+# Before running:
+# echo 1 | sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo
+# echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
+#
 # Run all steps:     ./scripts/summary_gate/calibrate.sh            (or: all)
 # Re-derive only:    ./scripts/summary_gate/calibrate.sh data       (csv + meta + plot)
 # One step:          ./scripts/summary_gate/calibrate.sh bench|csv|meta|plot

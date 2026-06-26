@@ -4,32 +4,20 @@
 //! ## Axes
 //!
 //! * **Scan width** — order-0 L1 words `W` (summary sweep) or summary words
-//!   `S = ceil(W/64)` (cursor sweep). Swept from 1 up to `W` = 32768 => a 256 KiB
-//!   order-0 bitmap — past a per-core L1d (~32–48 KiB) but *not* necessarily past
-//!   L2, so whether the **warm** scan self-evicts at this width is machine-dependent
-//!   (on the calibration box, ~1.25 MiB/core L2, it stays L2-resident — see
-//!   `benches/data/summary_gate.meta.json`). The **cold** groups force eviction
-//!   regardless via `clflush`, which is why they, not the warm groups, are the
-//!   decision signal. Uses a `MAP_NORESERVE` pool so only the bitmap commits (the
-//!   allocator never touches managed frames). Order 0 is *always* summarised, so it
-//!   is the axis the gate actually decides.
+//!   `S = ceil(W/64)` (cursor sweep).
 //! * **Free-block placement** (`Start`/`Mid`/`End`) — which L1 word holds the single
 //!   surviving free block, i.e. how deep the scan runs before it hits a free bit.
 //!   `Start` is the pure-overhead floor (block in word 0, both paths O(1)); `End` is
-//!   the worst case / **tail bound** the summary exists to cap. The crossover-in-`W`
-//!   is itself a function of this depth, which is why a single depth would
-//!   cherry-pick the regime.
+//!   the worst case / **tail bound** the summary exists to cap.
 //! * **Metadata temperature** — warm (bitmap cache-resident, the hot-loop case) vs
 //!   **cold** (bitmap `clflush`ed before each op, the realistic intermittent case: a
 //!   kernel calls the frame allocator between unrelated work, so its bitmap is
 //!   usually evicted). Cold lifts the small-`W` crossover off the `Instant` floor and
 //!   is the decision signal for the summary gate. Cold is single-threaded only — it
-//!   does not compose with contention (other threads re-warm the line immediately and
-//!   a per-op `clflush` would be racy).
+//!   does not compose with contention.
 //! * **Fill** — fraction of the pool held live under contention. Sets the size of the
 //!   free remainder, hence how hard every thread's frontier converges onto the same
-//!   few words. The cursor's whole effect lives here, so the cursor contention bench
-//!   sweeps it at the high end (90/99%).
+//!   few words.
 //! * **Concurrency** — thread count, powers of two up to the core count
 //!   (`BENCH_MAX_THREADS`).
 //!
@@ -44,10 +32,8 @@
 //!
 //! Single-threaded states are deterministic, so per-point timing has no run-to-run
 //! distribution: the *tail is the worst state*, captured by the `End`-placement cold
-//! point — report that as **worst-case scan latency** the gate caps, not as a median
-//! of "typical". Under contention there is genuine variance (scheduling, CAS
-//! retries), so read **p99/max** off Criterion's raw samples there, not just the
-//! median.
+//! point. Under contention there is genuine variance (scheduling, CAS retries), so read
+//! **p99/max** off Criterion's raw samples there, not just the median.
 //!
 //! Run with:
 //! ```text
@@ -132,7 +118,7 @@ impl Placement {
 
 /// Bitmap byte length for a `total_frames` pool under gate `G` — mirrors the
 /// allocator's own `alloc_bitmap_words_for`, so the cold path flushes exactly the
-/// bitmap (and nothing else). Kept here to avoid depending on the `stats` feature.
+/// bitmap (and nothing else).
 fn bitmap_bytes<G: GateConfig>(total_frames: usize) -> usize {
     let mut words = 0usize;
     for k in 0..ORDERS {
@@ -148,9 +134,7 @@ fn bitmap_bytes<G: GateConfig>(total_frames: usize) -> usize {
 }
 
 /// Build an allocator over a `total_frames` pool and `init` it. The pool is a
-/// `MAP_NORESERVE` mapping with **no prefault**: `SummaryBuddyAllocator` writes only
-/// its bitmap (never managed frames), so only the bitmap commits — a 64 GiB logical
-/// pool costs a few MiB of RAM, which is what makes the large-`W` sweep affordable.
+/// `MAP_NORESERVE` mapping with **no prefault**.
 fn build<G: GateConfig>(total_frames: usize) -> (Region, SummaryBuddyAllocator<ORDERS, G>) {
     let bytes = total_frames * BASE_BYTES;
     let align = BASE_BYTES << (ORDERS - 1); // max-block alignment `init` requires
@@ -165,8 +149,7 @@ fn build<G: GateConfig>(total_frames: usize) -> (Region, SummaryBuddyAllocator<O
 /// one free order-0 block at a controlled scan depth. Its buddy stays allocated
 /// (every other block is held), so an alloc+free round-trip restores this exact state
 /// without merging. `mid_target` is the physical address the `Mid` placement homes in
-/// on (the pool midpoint). Tracks only the three candidate addresses (no Vec) so huge
-/// pools stay cheap.
+/// on (the pool midpoint).
 fn leave_one_free_at<A: PhysicalAllocator>(a: &A, place: Placement, mid_target: usize) {
     let mut lo = usize::MAX;
     let mut hi = 0usize;
@@ -281,8 +264,7 @@ const CURSOR_S: [usize; 10] = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512];
 /// Fill levels (% of pool held live) swept by the contention benches.
 const FILLS: [usize; 3] = [50, 90, 99];
 
-/// Summary gate — warm single-threaded scan. Sweeps width × placement; isolates the
-/// summary's per-word scan cost from the `Instant` floor only at the large widths.
+/// Summary gate — warm single-threaded scan. Sweeps width × placement.
 /// The crossover read here is the hot-loop (best) case; `summary_scan_cold` is the
 /// decision signal.
 fn summary_scan(c: &mut Criterion) {
@@ -309,10 +291,8 @@ fn summary_scan(c: &mut Criterion) {
     g.finish();
 }
 
-/// Summary gate — **cold** single-threaded scan (the decision bench). Cold lifts the
-/// small-`W` crossover off the `Instant` floor and matches the realistic intermittent
-/// kernel case. The `End`-placement points are the worst-case (tail) latency the gate
-/// exists to cap.
+/// Summary gate — **cold** single-threaded scan.  The `End`-placement points are the
+/// worst-case (tail) latency the gate exists to cap.
 fn summary_scan_cold(c: &mut Criterion) {
     let mut g = c.benchmark_group("summary_scan_cold");
     g.sample_size(30);
@@ -338,9 +318,9 @@ fn summary_scan_cold(c: &mut Criterion) {
     g.finish();
 }
 
-/// Cursor gate — warm single-threaded scan (no-regression guard). Single-threaded the
-/// cursor is only a start-hint, so this mostly confirms it adds no overhead and shows
-/// whether the hint begins to help at large `S`.
+/// Cursor gate — warm single-threaded scan. Single-threaded the cursor is only a
+/// start-hint, so this mostly confirms it adds no overhead and shows whether the hint
+/// begins to help at large `S`.
 fn cursor_scan(c: &mut Criterion) {
     let mut g = c.benchmark_group("cursor_scan");
     for place in Placement::ALL {
@@ -359,34 +339,6 @@ fn cursor_scan(c: &mut Criterion) {
             &CURSOR_WIDTHS,
             true,
             false,
-            place,
-        );
-    }
-    g.finish();
-}
-
-/// Cursor gate — **cold** single-threaded scan. Kept for symmetry with the summary
-/// cold scan (and so the cursor's cold start-hint skip is visible at large `S`); a
-/// candidate for removal once the contention bench is trusted as the sole decider.
-fn cursor_scan_cold(c: &mut Criterion) {
-    let mut g = c.benchmark_group("cursor_scan_cold");
-    g.sample_size(30);
-    for place in Placement::ALL {
-        let p = place.tag();
-        bench_scan::<CursorOff>(
-            &mut g,
-            &format!("cursor_off_{p}"),
-            &CURSOR_WIDTHS,
-            true,
-            true,
-            place,
-        );
-        bench_scan::<CursorOn>(
-            &mut g,
-            &format!("cursor_on_{p}"),
-            &CURSOR_WIDTHS,
-            true,
-            true,
             place,
         );
     }
@@ -473,15 +425,12 @@ fn bench_contention<G: GateConfig>(
     drop(region);
 }
 
-/// Fixed-width pool for the summary maintenance guard: 70000 frames ⇒ order-0 summary
-/// is well above the gate, so the summary is on. Width is decided in `summary_scan`;
-/// this bench only varies threads × fill.
+/// Fixed-width pool for the summary maintenance guard.
 const SUMMARY_CONTENTION_POOL: usize = 70_000;
 
-/// Summary maintenance under contention (guard). `sync_summary`'s writes to the shared
-/// summary words become a hotspot, against the deeper scan summary-off pays. Cursor
-/// off in both, so this isolates the summary. Swept over fill × threads at a fixed
-/// representative width.
+/// Summary maintenance under contention. `sync_summary`'s writes to the shared
+/// summary words become a hotspot, against the deeper scan summary-off pays. Swept
+/// over fill × threads at a fixed representative width.
 fn summary_contention(c: &mut Criterion) {
     let mut g = c.benchmark_group("summary_contention");
     g.measurement_time(Duration::from_secs(5));
@@ -508,12 +457,8 @@ fn summary_contention(c: &mut Criterion) {
     g.finish();
 }
 
-/// Cursor under contention (the cursor's **decision** bench): the converged frontier
-/// concentrates every thread's scan onto the same summary word. Summary on in both,
-/// so this isolates the cursor. Swept over `S` (via pool size) × threads at the high
-/// fill levels (90/99%) where the frontier actually converges. The cursor-on/off lines
-/// are expected to diverge only once `S` is large; if they never do, the gate buys
-/// nothing.
+/// Cursor under contention: Swept over `S` (via pool size) × threads at the high
+/// fill levels (90/99%) where the frontier actually converges.
 fn cursor_contention(c: &mut Criterion) {
     let mut g = c.benchmark_group("cursor_contention");
     g.measurement_time(Duration::from_secs(5));
@@ -548,7 +493,6 @@ criterion_group!(
     summary_scan,
     summary_scan_cold,
     cursor_scan,
-    cursor_scan_cold,
     summary_contention,
     cursor_contention
 );

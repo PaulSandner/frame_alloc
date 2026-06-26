@@ -20,7 +20,6 @@ GROUPS = {
     "summary_scan":        ("summary", "warm", "W"),
     "summary_scan_cold":   ("summary", "cold", "W"),
     "cursor_scan":         ("cursor",  "warm", "S"),
-    "cursor_scan_cold":    ("cursor",  "cold", "S"),
     "summary_contention":  ("summary", "warm", "threads"),
     "cursor_contention":   ("cursor",  "warm", "threads"),
 }
@@ -70,7 +69,7 @@ def main():
     cols = ["machine", "group", "gate", "variant", "temp", "placement", "fill", "s",
             "x_name", "x", "median_ns", "mean_ns", "ci_lo_ns", "ci_hi_ns",
             "p50_ns", "p95_ns", "p99_ns", "max_ns", "n_samples"]
-    w = csv.DictWriter(sys.stdout, fieldnames=cols)
+    w = csv.DictWriter(sys.stdout, fieldnames=cols, lineterminator="\n")
     w.writeheader()
 
     for gname, (gate, temp, x_name) in GROUPS.items():

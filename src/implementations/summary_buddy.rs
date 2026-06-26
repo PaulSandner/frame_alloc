@@ -20,11 +20,11 @@ pub trait GateConfig {
     const CURSOR_MIN_SUMMARY_WORDS: usize;
 }
 
-/// Default, production gate values. TODO: placeholders for now
+/// Default, production gate values.
 pub struct DefaultGates;
 impl GateConfig for DefaultGates {
-    const SUMMARY_MIN_L1_WORDS: usize = 8;
-    const CURSOR_MIN_SUMMARY_WORDS: usize = 16;
+    const SUMMARY_MIN_L1_WORDS: usize = 64;
+    const CURSOR_MIN_SUMMARY_WORDS: usize = 128;
 }
 
 /// `ceil(total_frames / 2^k)` — number of blocks at order `k`. Overflow-safe.

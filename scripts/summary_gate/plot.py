@@ -54,7 +54,8 @@ def distinct(rows, key, order=None):
 
 def facet(rows, *, x, y, col, row=None, logx=True, logy=True, col_order=None,
           row_order=None, col_label="{}", row_label="{}", xlabel=None,
-          ylabel=None, suptitle=None, out=None):
+          ylabel=None, suptitle=None, out=None, band=None):
+    # `band`: optional column name (e.g. "p99_ns") shaded from `y` up to it.
     machines = distinct(rows, "machine")
     style = {m: STYLES[i % len(STYLES)] for i, m in enumerate(machines)}
     cols = distinct(rows, col, col_order)
@@ -71,10 +72,15 @@ def facet(rows, *, x, y, col, row=None, logx=True, logy=True, col_order=None,
                                  key=lambda r: r[x])
                     if not pts:
                         continue
+                    xs = [r[x] for r in pts]
                     label = f"gate {variant}" + (f" · {m}" if len(machines) > 1 else "")
-                    ax.plot([r[x] for r in pts], [r[y] for r in pts],
+                    ax.plot(xs, [r[y] for r in pts],
                             marker=MARKER.get(variant, "o"), ms=4, color=COLOR.get(variant),
                             ls=style[m], label=label)
+                    if band:
+                        lo = [r[y] for r in pts]
+                        hi = [r[band] if r[band] is not None else r[y] for r in pts]
+                        ax.fill_between(xs, lo, hi, color=COLOR.get(variant), alpha=0.15, lw=0)
             if logx:
                 ax.set_xscale("log")
             if logy:
@@ -104,8 +110,7 @@ def main():
     outdir.mkdir(parents=True, exist_ok=True)
     rows = load(src)
 
-    # Crossover: temp (rows) x placement (cols). Warm shows the hot-loop bracket,
-    # cold is the decision signal.
+    # Crossover: temp (rows) x placement (cols). .
     facet([r for r in rows if r["group"] in ("summary_scan", "summary_scan_cold")],
           x="x", y="median_ns", col="placement", col_order=["start", "mid", "end"],
           row="temp", row_order=["warm", "cold"],
@@ -122,17 +127,19 @@ def main():
           out=outdir / "summary_gate_tail")
 
     facet([r for r in rows if r["group"] == "cursor_contention"],
-          x="s", y="median_ns", col="x", row="fill", row_order=[90.0, 99.0],
+          x="s", y="median_ns", band="p99_ns", col="x", row="fill", row_order=[90.0, 99.0],
           col_label="{} threads", row_label="fill {:.0f}%",
-          xlabel="summary words (S)", ylabel="median op latency (ns)",
-          suptitle="Cursor gate under contention: on/off diverge only at large S",
+          xlabel="summary words (S)", ylabel="op latency (ns), median→p99",
+          suptitle="Cursor gate under contention: on/off diverge only at large S "
+                   "(shaded band: median→p99)",
           out=outdir / "cursor_gate_contention")
 
     facet([r for r in rows if r["group"] == "summary_contention"],
-          x="x", y="median_ns", col="fill", col_order=[50.0, 90.0, 99.0],
+          x="x", y="median_ns", band="p99_ns", col="fill", col_order=[50.0, 90.0, 99.0],
           col_label="fill {:.0f}%", logx=False, xlabel="threads",
-          ylabel="median op latency (ns)",
-          suptitle="Summary maintenance: single-thread win, high-thread regression",
+          ylabel="op latency (ns), median→p99",
+          suptitle="Summary maintenance: single-thread win, high-thread regression "
+                   "(shaded band: median→p99)",
           out=outdir / "summary_contention")
 
 
