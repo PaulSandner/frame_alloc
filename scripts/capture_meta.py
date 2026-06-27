@@ -80,10 +80,16 @@ def main():
     ap.add_argument("--machine", help="short stable machine nickname (default: hostname slug)")
     ap.add_argument("--harness", nargs="*", default=["criterion", "divan"],
                     help="bench-harness crates to pin from Cargo.lock if present")
+    ap.add_argument("--env-prefix", action="append", default=[],
+                    help="capture every os.environ key with this prefix into bench_env "
+                         "(repeatable, e.g. --env-prefix SEL_)")
     args = ap.parse_args()
 
     cpu = lscpu()
     deps = {h: cargo_dep_version(h) for h in args.harness}
+    bench_env = {"BENCH_MAX_THREADS": os.environ.get("BENCH_MAX_THREADS")}
+    for pref in args.env_prefix:
+        bench_env.update({k: v for k, v in os.environ.items() if k.startswith(pref)})
     meta = {
         "benchmark": args.name,
         "machine": args.machine or slug(socket.gethostname()),
@@ -117,9 +123,7 @@ def main():
             "cache_line_bytes": run("getconf", "LEVEL1_DCACHE_LINESIZE"),
         },
         "cpu_freq": cpu_freq(),
-        "bench_env": {
-            "BENCH_MAX_THREADS": os.environ.get("BENCH_MAX_THREADS"),
-        },
+        "bench_env": bench_env,
         "harness_versions": {k: v for k, v in deps.items() if v},
     }
     json.dump(meta, sys.stdout, indent=2)

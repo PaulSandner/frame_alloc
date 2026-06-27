@@ -247,8 +247,7 @@ fn bench_scan<G: GateConfig>(
                 total
             });
         });
-        drop(a);
-        drop(region);
+        drop((a, region));
     }
 }
 
@@ -421,8 +420,7 @@ fn bench_contention<G: GateConfig>(
     for p in held {
         unsafe { a.deallocate_physical(BASE, n(1), p) };
     }
-    drop(a);
-    drop(region);
+    drop((a, region));
 }
 
 /// Fixed-width pool for the summary maintenance guard.
