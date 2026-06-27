@@ -1,11 +1,11 @@
 #![allow(dead_code)]
 
-use crate::harness::{CachePad, CPU, n, pin_to_core, xorshift};
-use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use crate::harness::{CPU, CachePad, n, pin_to_core, xorshift};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use frame_alloc::{PageSize, PhysicalAllocator};
 use std::sync::{Barrier, Mutex};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub const BASE: PageSize = PageSize::from_log2(12); // 4 KiB base frame
 pub const LARGE: PageSize = PageSize::from_log2(21); // 2 MiB huge page
@@ -191,7 +191,11 @@ fn target_frames(
     }
     let phase = (op_idx * cycles) as f64 / ops as f64;
     let frac = phase.fract();
-    let tri = if frac < 0.5 { 2.0 * frac } else { 2.0 * (1.0 - frac) };
+    let tri = if frac < 0.5 {
+        2.0 * frac
+    } else {
+        2.0 * (1.0 - frac)
+    };
     let pct = floor as f64 + (peak - floor) as f64 * tri;
     (cap as f64 * pct / 100.0) as usize
 }
@@ -224,15 +228,18 @@ fn worker<A: PhysicalAllocator + Sync>(
     barrier: &Barrier,
     occ: &[CachePad<AtomicUsize>],
     peak: &AtomicUsize,
+    deadline: Option<Instant>,
+    aborted: &AtomicBool,
 ) -> Samples {
     CPU.set(tid);
     if k.pin {
-        let cores = thread::available_parallelism().map(|c| c.get()).unwrap_or(1);
+        let cores = thread::available_parallelism()
+            .map(|c| c.get())
+            .unwrap_or(1);
         pin_to_core(tid % cores);
     }
-    let mut rng = 0x1357_9bdf_2468_ace0u64
-        ^ (tid as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        ^ rep_seed;
+    let mut rng =
+        0x1357_9bdf_2468_ace0u64 ^ (tid as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ rep_seed;
     let mut s = Samples::default();
     let cap = cap_total / n_threads;
     let mut tasks: Vec<Vec<Alloc>> = vec![Vec::new()];
@@ -263,6 +270,18 @@ fn worker<A: PhysicalAllocator + Sync>(
     barrier.wait(); // #1 release
 
     for op in 0..k.ops {
+        // Time-budget bailout: any thread that trips the deadline raises the shared
+        // flag; every thread then breaks on its next iteration so all reach barrier #2
+        // together (no deadlock). The clock is sampled on the same cadence as the peak
+        // snapshot to keep the hot path cheap; the flag load is a relaxed atomic.
+        if aborted.load(Relaxed) {
+            break;
+        }
+        if op & 0x3FF == 0 && deadline.is_some_and(|dl| Instant::now() >= dl) {
+            aborted.store(true, Relaxed);
+            break;
+        }
+
         let timed = op >= k.warmup_ops;
 
         // Sample global occupancy periodically and record the peak, so the driver
@@ -437,15 +456,20 @@ fn worker<A: PhysicalAllocator + Sync>(
 /// the quiescent "done issuing" barrier — all allocations live, no worker mutating —
 /// passing the live base-frame count. The frag benches pass a closure that reads
 /// `AllocatorStats` there; everything else uses [`run_config`]. Returns merged
-/// samples, wall time of the timed window, and the peak global occupancy reached.
+/// samples, wall time of the timed window, the peak global occupancy reached, and
+/// whether the run was aborted early by `budget` (an optional per-run wall-time cap:
+/// `None` runs uncapped; on a trip every worker breaks the issue loop, so the timed
+/// window and samples cover only the pre-deadline portion — callers should treat an
+/// aborted run as *impractical* rather than reading its partial latencies).
 pub fn run_config_with<A, F>(
     a: &A,
     n_threads: usize,
     k: Knobs,
     pool_frames: usize,
     rep_seed: u64,
+    budget: Option<Duration>,
     snapshot: F,
-) -> (Samples, f64, usize)
+) -> (Samples, f64, usize, bool)
 where
     A: PhysicalAllocator + Sync,
     F: FnOnce(&A, usize),
@@ -459,6 +483,10 @@ where
         .collect();
     let barrier = Barrier::new(n_threads + 1);
     let peak = AtomicUsize::new(0); // highest global occupancy reached (fill diagnostic)
+    let aborted = AtomicBool::new(false); // raised if any worker trips `budget`
+    // Deadline is set now (before release); the few-µs spawn/pin overhead consumed
+    // before workers start issuing is negligible against a whole-second budget.
+    let deadline = budget.map(|b| Instant::now() + b);
 
     let (per_thread, wall) = thread::scope(|scope| {
         let handles: Vec<_> = (0..n_threads)
@@ -467,8 +495,12 @@ where
                 let barrier = &barrier;
                 let occ = &occ;
                 let peak = &peak;
+                let aborted = &aborted;
                 scope.spawn(move || {
-                    worker(a, tid, n_threads, cap_total, k, rep_seed, inboxes, barrier, occ, peak)
+                    worker(
+                        a, tid, n_threads, cap_total, k, rep_seed, inboxes, barrier, occ, peak,
+                        deadline, aborted,
+                    )
                 })
             })
             .collect();
@@ -491,7 +523,7 @@ where
     for ps in per_thread {
         s.merge(ps);
     }
-    (s, wall, peak.load(Relaxed))
+    (s, wall, peak.load(Relaxed), aborted.load(Relaxed))
 }
 
 /// Run the workload against one allocator over a `pool_frames`-frame pool with
@@ -504,5 +536,7 @@ pub fn run_config<A: PhysicalAllocator + Sync>(
     pool_frames: usize,
     rep_seed: u64,
 ) -> (Samples, f64, usize) {
-    run_config_with(a, n_threads, k, pool_frames, rep_seed, |_, _| {})
+    let (s, wall, peak, _aborted) =
+        run_config_with(a, n_threads, k, pool_frames, rep_seed, None, |_, _| {});
+    (s, wall, peak)
 }

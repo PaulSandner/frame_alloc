@@ -5,8 +5,7 @@
 //!
 //! `buddy_system_allocator` is a **dev-dependency only**; this file lives under
 //! `benches/common/` and is `#[path = "common/extern_buddy.rs"]`-included by the
-//! benchmark binaries (the Criterion `allocators` bench and `fragmentation` /
-//! `tail_latency`). It never touches `src/`, which stays `no_std` +
+//! benchmark binaries. It never touches `src/`, which stays `no_std` +
 //! dependency-free + alloc-free.
 //!
 //! # Structural asymmetry (a result, not a footnote)
