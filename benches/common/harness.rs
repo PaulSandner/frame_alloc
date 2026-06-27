@@ -140,7 +140,6 @@ unsafe extern "C" {
 
 /// Pin the **calling thread** to a single physical core, so scaling and tail-latency
 /// runs are not perturbed by OS migration. Pass `core % available_parallelism`.
-/// A no-op on non-Linux hosts (no portable affinity API).
 #[cfg(target_os = "linux")]
 pub fn pin_to_core(core: usize) {
     // 1024-CPU mask (16 × u64 = 128 bytes), the glibc `cpu_set_t` default size.
@@ -158,10 +157,7 @@ pub fn pin_to_core(core: usize) {
 #[cfg(not(target_os = "linux"))]
 pub fn pin_to_core(_core: usize) {}
 
-/// Cache-line-aligned wrapper to stop false sharing between per-thread cells (the
-/// occupancy counters and per-CPU inboxes) that would otherwise pollute the scaling
-/// measurement with harness-induced coherence traffic. 128 bytes covers the larger
-/// line / adjacent-line prefetch of modern x86 and aarch64.
+/// Cache-line-aligned wrapper to stop false sharing between per-thread cells.
 #[repr(align(128))]
 pub struct CachePad<T>(pub T);
 
@@ -176,8 +172,7 @@ impl<T> core::ops::Deref for CachePad<T> {
 /// Fault in (commit, write-mode) the `bytes` at `ptr`, preserving contents, via a
 /// value-preserving read-modify-write of one byte per page. Call it after an
 /// in-pool-metadata allocator's init to pre-commit its bitmap, so the *timed* run
-/// does not pay lazy `MAP_NORESERVE` page faults. RMW-same-value is safe on both
-/// zero pages and freshly-written metadata.
+/// does not pay lazy `MAP_NORESERVE` page faults.
 pub fn prefault(ptr: *mut u8, bytes: usize) {
     const PAGE: usize = 4096;
     let mut off = 0;
@@ -208,9 +203,7 @@ pub fn xorshift(state: &mut u64) -> u64 {
 
 thread_local! {
     /// Per-CPU id backing the thread-local [`BenchCpuId`]. A worker sets it to its
-    /// home CPU so it drives a disjoint magazine slot; temporarily setting it to
-    /// another id routes a free to a foreign slot. Stands in for the real per-CPU
-    /// register a kernel would read.
+    /// home CPU. Stands in for the real per-CPU register a kernel would read.
     pub static CPU: Cell<usize> = const { Cell::new(0) };
 }
 

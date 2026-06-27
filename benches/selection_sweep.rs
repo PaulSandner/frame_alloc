@@ -1,13 +1,8 @@
 //! Production-allocator **selection sweep**.
 //!
 //! Every candidate is driven through the *same* phased multi-tenant workload
-//! (`common/workload.rs`) over a grid of **pool × threads × size-mix ×
-//! cross-CPU**, with a **paired per-rep seed** (identical across candidates
-//! within a rep, decorrelated across reps via a SplitMix64 finaliser) so a
-//! ranking must hold over several realisations.
-//! Output is one CSV row per `(alloc, wrapper, pool, threads, mix, cross,
-//! op-class)`; the gates → dominance → score → sensitivity analysis runs
-//! off-line on the CSV.
+//! over a grid of **pool × threads × size-mix × cross-CPU**, with a
+//! **paired per-rep seed**
 //!
 //! ## Candidates
 //!
@@ -17,28 +12,21 @@
 //!
 //! * `bare` — the raw backend.
 //! * `mag` — per-CPU magazine front-end.
-//! * `depot-lazy-d<N>` / `depot-full-d<N>` — magazine + shared depot tier at the
-//!   fixed grid capacity `SEL_DEPOT_CAP` (`N`), under each flush policy. The depot
-//!   carries the `flush_per_huge` work-asymmetry metric. `DEPOT_CAP` is a tuning
-//!   knob, not a candidate, so only one cap rides the grid; calibrating that cap
-//!   (all caps × policies over the representative point) is a separate study —
-//!   `benches/depot_cap.rs` — run before this sweep to choose `SEL_DEPOT_CAP`.
+//! * `depot-lazy-d<N>` — magazine + shared depot tier at the fixed grid capacity
+//!   `DEPOT_CAP`, under the depot's default `LazyFlush` policy. The depot carries
+//!   the `flush_per_huge` work-asymmetry metric.
 //!
 //! External anchors: `LockedExternBuddy` (heap-metadata buddy) and
 //! `LockedExternTlsf` (O(1) TLSF).
 //!
-//! ## First-touch fairness & the sparse pool (decision: prefault-all in-RAM)
+//! ## First-touch fairness & the sparse pool
 //!
 //! Pools that fit host RAM (`≤ SEL_RAM_CAP` frames) use a **committed** region
 //! that is **prefaulted in full for every candidate**, so timed latency excludes
-//! first-touch page faults (`harness.rs:104` calls those an artifact). Pools
-//! larger than RAM use a sparse `mmap(MAP_NORESERVE)` region — sound **only** for
-//! allocators whose metadata never touches handed-out frames, so at those sizes
-//! only `bitmap`/`summary`/`ext-buddy` run (their bitmap is prefaulted; the heap
-//! buddy needs nothing). The intrusive (`freelist`/`list`) and in-pool-header
-//! (`tlsf`) candidates are capped at `SLOW_POOL_CAP` — both for that soundness
-//! and because their per-op cost explodes on large pools; they are fully
-//! characterised at the cap.
+//! first-touch page faults. Pools larger than RAM use a sparse `mmap(MAP_NORESERVE)`
+//! region — sound **only** for allocators whose metadata never touches handed-out
+//! frames, so at those sizes only `bitmap`/`summary`/`ext-buddy` run. The intrusive
+//! (`freelist`/`list`) and in-pool-header (`tlsf`) candidates are capped at `SLOW_POOL_CAP`.
 //!
 //! Run:
 //! ```text
@@ -49,21 +37,21 @@
 //! ```
 //! Env knobs: `SEL_FORMAT`, `SEL_OPS`, `SEL_OPS_PER_FRAME`, `SEL_MAX_OPS`,
 //! `SEL_REPS`, `SEL_POOLS`, `SEL_THREADS`, `SEL_CROSS`, `SEL_DEATH`,
-//! `SEL_RAM_CAP`, `SEL_MIX`, `SEL_NO_ANCHORS`, `SEL_NO_DEPOT`, `SEL_DEPOT_CAP`
-//! (512/2048/8192). `BENCH_CELL_BUDGET_S` (shared, default 90s; `0` disables):
+//! `SEL_RAM_CAP`, `SEL_MIX`, `SEL_NO_ANCHORS`.
+//! `BENCH_CELL_BUDGET_S` (shared, default 90s; `0` disables):
 //! per-rep wall-time cap; a candidate that exceeds it is recorded as impractical
-//! (out-of-range latency, zero throughput) so one slow backend at a large pool cannot
-//! stall the grid. Inert on every healthy cell (the slowest legit one is the
-//! intrusive `list` at its 65536 cap under 8-thread contention, ~40s/rep).
+//! (out-of-range latency, zero throughput).
+//! `BENCH_IMPRACTICAL_SKIP` (shared, default 3; `0` disables): after a curve is ruled
+//! impractical this many times at a pool, its remaining same-pool cells are
+//! short-circuited to the sentinel without running.
 //!
 //! Build with `--features stats` to populate the fragmentation and
-//! `flush_per_huge` columns (they are emitted empty otherwise). Each op is
-//! bracketed by two `Instant::now()` calls (~20–40 ns floor) — read p99/p99.9,
-//! not p50.
+//! `flush_per_huge` columns. Each op is bracketed by two `Instant::now()` calls
+//! (~20–40 ns floor) — read p99/p99.9, not p50.
 
 use frame_alloc::{
-    BitmapBuddyAllocator, DepotAllocator, FreeListAllocator, FullFlush, LazyFlush,
-    ListBuddyAllocator, MagazineAllocator, NoInterruptControl, RegionInit, SummaryBuddyAllocator,
+    BitmapBuddyAllocator, DepotAllocator, FreeListAllocator, ListBuddyAllocator, MagazineAllocator,
+    NoInterruptControl, SummaryBuddyAllocator,
 };
 use std::thread;
 use std::time::Instant;
@@ -83,11 +71,11 @@ mod workload;
 
 use extern_buddy::LockedExternBuddy;
 use extern_tlsf::LockedExternTlsf;
-use harness::{BenchCpuId, IdentityProv, prefault};
+use harness::{BenchCpuId, IdentityProv};
 use stats::env_usize;
 use sweep::{
-    CAP, MAX_OPS_TOTAL, MIN_OPS_TOTAL, SLOTS, SLOW_POOL_CAP, bitmap_prefault_bytes, measure,
-    mk_region, no_flush, parse_list, snap_in, snap_none,
+    CAP, CSV_HEADER, Cell, DEFAULT_RAM_CAP_FRAMES, DEPOT_CAP, MAX_OPS_TOTAL, MIN_OPS_TOTAL, SLOTS,
+    SLOW_POOL_CAP, build_in_pool, measure, mk_region, no_flush, parse_list, snap_in, snap_none,
 };
 use workload::{BASE, BASE_BYTES, Knobs, ORDERS};
 
@@ -96,31 +84,16 @@ type Bitmap = BitmapBuddyAllocator<ORDERS>;
 type List = ListBuddyAllocator<ORDERS, IdentityProv, NoInterruptControl>;
 type Flist = FreeListAllocator<IdentityProv, NoInterruptControl>;
 type Mag<A> = MagazineAllocator<A, BenchCpuId, SLOTS, CAP>;
+type Depot<A> = DepotAllocator<A, BenchCpuId, SLOTS, CAP, DEPOT_CAP>;
 
-/// TLSF anchor at a compile-time `FLLEN` (first-level depth) sized for `pool`.
-/// Always committed (it is capped at `SLOW_POOL_CAP`).
-#[allow(clippy::too_many_arguments)]
-fn run_tlsf<const FLLEN: usize>(
-    pool: usize,
-    threads: usize,
-    mix: &str,
-    cross: usize,
-    k: Knobs,
-    reps: usize,
-    ops: usize,
-    csv: bool,
-) {
+/// TLSF anchor at a compile-time `FLLEN` (first-level depth) sized for the cell's
+/// pool. Always committed (it is capped at `SLOW_POOL_CAP`).
+fn run_tlsf<const FLLEN: usize>(cell: &Cell) {
+    let pool = cell.pool;
     measure(
+        cell,
         "tlsf",
         "lk",
-        pool,
-        threads,
-        mix,
-        cross,
-        k,
-        reps,
-        ops,
-        csv,
         || {
             let bytes = pool * BASE_BYTES;
             let r = mk_region(bytes, true);
@@ -133,6 +106,12 @@ fn run_tlsf<const FLLEN: usize>(
     );
 }
 
+/// Default pool sizes in 4 KiB base frames: 16 MiB, 256 MiB, 1 GiB, 4 GiB, 64 GiB.
+const DEFAULT_POOLS: [usize; 5] = [1 << 12, 1 << 16, 1 << 18, 1 << 20, 1 << 24];
+
+/// Default concurrency ladder (clamped to the host's logical CPUs and `SLOTS`).
+const DEFAULT_THREADS: [usize; 4] = [1, 2, 4, 8];
+
 fn main() {
     let csv = std::env::var("SEL_FORMAT").as_deref() == Ok("csv");
     let fixed_ops = std::env::var("SEL_OPS")
@@ -143,20 +122,16 @@ fn main() {
     let max_ops = env_usize("SEL_MAX_OPS", MAX_OPS_TOTAL);
     let reps = env_usize("SEL_REPS", 5);
     let death = env_usize("SEL_DEATH", 30);
-    let ram_cap = env_usize("SEL_RAM_CAP", 1 << 20);
+    let ram_cap = env_usize("SEL_RAM_CAP", DEFAULT_RAM_CAP_FRAMES);
     let anchors = std::env::var("SEL_NO_ANCHORS").is_err();
-    let depot_on = std::env::var("SEL_NO_DEPOT").is_err();
-    let depot_cap = env_usize("SEL_DEPOT_CAP", 2048); // one of {512, 2048, 8192}
+    // Wrapper label for the depot tier — fixed grid cap, default LazyFlush policy.
+    let depot_wrapper = format!("depot-lazy-d{DEPOT_CAP}");
 
-    let pools = parse_list(
-        "SEL_POOLS",
-        &[4096, 65536, 1 << 18, 1 << 20, 1 << 24],
-        false,
-    );
+    let pools = parse_list("SEL_POOLS", &DEFAULT_POOLS, false);
     let host = thread::available_parallelism()
         .map(|x| x.get())
         .unwrap_or(8);
-    let threads_list: Vec<usize> = parse_list("SEL_THREADS", &[1, 2, 4, 8], false)
+    let threads_list: Vec<usize> = parse_list("SEL_THREADS", &DEFAULT_THREADS, false)
         .into_iter()
         .filter(|&t| t <= host.min(SLOTS))
         .collect();
@@ -165,32 +140,28 @@ fn main() {
     // (label, multi_per_mille, huge_per_mille): all-base / kernel-typical / huge-heavy.
     let mixes: [(&str, usize, usize); 3] =
         [("base", 0, 0), ("kernel", 150, 20), ("huge", 150, 100)];
-    let mix_filter: Option<Vec<String>> = std::env::var("SEL_MIX")
-        .ok()
-        .map(|s| s.split(',').map(|x| x.trim().to_string()).collect());
+    // Optional comma-list filter (e.g. `SEL_MIX=kernel,huge`); compared by slice, no
+    // per-name allocation.
+    let mix_filter = std::env::var("SEL_MIX").ok();
     let active = |m: &str| {
         mix_filter
-            .as_ref()
-            .map_or(true, |a| a.iter().any(|x| x == m))
+            .as_deref()
+            .is_none_or(|s| s.split(',').map(str::trim).any(|x| x == m))
     };
 
     eprintln!(
         "selection sweep — pools={pools:?} threads={threads_list:?} cross={cross_list:?} \
          (host {host}) ops/frame={ops_per_frame} max_ops={max_ops} reps={reps} \
-         ram_cap={ram_cap} anchors={anchors} depot={depot_on}"
+         ram_cap={ram_cap} anchors={anchors}"
     );
     if csv {
-        println!(
-            "alloc,wrapper,pool_frames,threads,mix,cross_cpu,class,\
-             p50_ns,p99_ns,p999_ns,p999_min_ns,p999_max_ns,max_ns,\
-             thrpt_mops,hp_success_pct,alloc_fail,peak_fill_pct,int_frag_bytes,ext_frag_ratio,flush_per_huge"
-        );
+        println!("{CSV_HEADER}");
     }
 
     let n_mix = mixes.iter().filter(|(m, _, _)| active(m)).count();
     let total = pools.len() * threads_list.len() * cross_list.len() * n_mix;
     let t0 = Instant::now();
-    let mut cell = 0usize;
+    let mut cell_idx = 0usize;
 
     for &pool in &pools {
         let committed = pool <= ram_cap;
@@ -218,200 +189,93 @@ fn main() {
                         death_pct: death,
                         ..Knobs::default()
                     };
-                    cell += 1;
+                    let ctx = Cell {
+                        pool,
+                        threads,
+                        mix,
+                        cross,
+                        k,
+                        reps,
+                        csv,
+                    };
+                    cell_idx += 1;
                     let el = t0.elapsed().as_secs_f64();
-                    let eta = if cell > 1 {
-                        el / (cell - 1) as f64 * (total - cell + 1) as f64
+                    let eta = if cell_idx > 1 {
+                        el / (cell_idx - 1) as f64 * (total - cell_idx + 1) as f64
                     } else {
                         0.0
                     };
                     eprintln!(
-                        "[cell {cell}/{total} elapsed {el:.0}s eta ~{eta:.0}s] \
+                        "[cell {cell_idx}/{total} elapsed {el:.0}s eta ~{eta:.0}s] \
                          pool={pool} threads={threads} mix={mix} cross={cross} ops/thr={ops}"
                     );
 
-                    // One depot variant (fixed cap `$d`, policy `$pol`) over backend
-                    // `$bty` named `$alloc`; `$buddy` gates the sparse bitmap prefault.
-                    macro_rules! depot_one {
-                        ($alloc:literal, $bty:ty, $d:literal, $pol:ty, $buddy:literal, $tag:literal) => {{
-                            measure(
-                                $alloc,
-                                $tag,
-                                pool,
-                                threads,
-                                mix,
-                                cross,
-                                k,
-                                reps,
-                                ops,
-                                csv,
-                                || {
-                                    let r = mk_region(region_bytes, committed);
-                                    let a: DepotAllocator<
-                                        $bty,
-                                        BenchCpuId,
-                                        SLOTS,
-                                        CAP,
-                                        $d,
-                                        NoInterruptControl,
-                                        $pol,
-                                    > = DepotAllocator::new(BASE, <$bty>::new(BASE));
-                                    unsafe { a.init_region(r.addr(), r.ptr(), region_bytes) };
-                                    if !committed && $buddy {
-                                        prefault(
-                                            r.ptr(),
-                                            bitmap_prefault_bytes(pool, region_bytes),
-                                        );
-                                    }
-                                    (a, r)
-                                },
-                                snap_in,
-                                |_a: &DepotAllocator<
-                                    $bty,
-                                    BenchCpuId,
-                                    SLOTS,
-                                    CAP,
-                                    $d,
-                                    NoInterruptControl,
-                                    $pol,
-                                >,
-                                 _att: u64|
-                                 -> Option<f64> {
-                                    #[cfg(feature = "stats")]
-                                    {
-                                        Some(if _att == 0 {
-                                            0.0
-                                        } else {
-                                            _a.frames_flushed() as f64 / _att as f64
-                                        })
-                                    }
-                                    #[cfg(not(feature = "stats"))]
-                                    {
-                                        None
-                                    }
-                                },
-                            );
-                        }};
-                    }
-
-                    // All cache tiers over one backend: `bare`, `mag`, and (when
-                    // `depot_on`) `depot-{lazy,full}` at the fixed grid cap — so the
-                    // CSV grouped by `alloc` yields bare/mag/depot-lazy/depot-full on
-                    // identical curves. `$run` gates the whole backend.
+                    // All cache tiers over one backend: `bare`, `mag`, and `depot`. `$buddy`
+                    // gates the sparse bitmap prefault; `$run` gates the whole backend.d
                     macro_rules! sweep_backend {
                         ($alloc:literal, $bty:ty, $buddy:literal, $run:expr) => {{
                             if $run {
                                 measure(
+                                    &ctx,
                                     $alloc,
                                     "bare",
-                                    pool,
-                                    threads,
-                                    mix,
-                                    cross,
-                                    k,
-                                    reps,
-                                    ops,
-                                    csv,
                                     || {
-                                        let r = mk_region(region_bytes, committed);
-                                        let a = <$bty>::new(BASE);
-                                        unsafe { a.init_region(r.addr(), r.ptr(), region_bytes) };
-                                        if !committed && $buddy {
-                                            prefault(
-                                                r.ptr(),
-                                                bitmap_prefault_bytes(pool, region_bytes),
-                                            );
-                                        }
-                                        (a, r)
+                                        build_in_pool::<$bty>(
+                                            pool,
+                                            region_bytes,
+                                            committed,
+                                            $buddy,
+                                            || <$bty>::new(BASE),
+                                        )
                                     },
                                     snap_in,
                                     no_flush,
                                 );
                                 measure(
+                                    &ctx,
                                     $alloc,
                                     "mag",
-                                    pool,
-                                    threads,
-                                    mix,
-                                    cross,
-                                    k,
-                                    reps,
-                                    ops,
-                                    csv,
                                     || {
-                                        let r = mk_region(region_bytes, committed);
-                                        let a: Mag<$bty> =
-                                            MagazineAllocator::new(BASE, <$bty>::new(BASE));
-                                        unsafe { a.init_region(r.addr(), r.ptr(), region_bytes) };
-                                        if !committed && $buddy {
-                                            prefault(
-                                                r.ptr(),
-                                                bitmap_prefault_bytes(pool, region_bytes),
-                                            );
-                                        }
-                                        (a, r)
+                                        build_in_pool::<Mag<$bty>>(
+                                            pool,
+                                            region_bytes,
+                                            committed,
+                                            $buddy,
+                                            || MagazineAllocator::new(BASE, <$bty>::new(BASE)),
+                                        )
                                     },
                                     snap_in,
                                     no_flush,
                                 );
-                                if depot_on {
-                                    match depot_cap {
-                                        512 => {
-                                            depot_one!(
-                                                $alloc,
-                                                $bty,
-                                                512,
-                                                LazyFlush,
-                                                $buddy,
-                                                "depot-lazy-d512"
-                                            );
-                                            depot_one!(
-                                                $alloc,
-                                                $bty,
-                                                512,
-                                                FullFlush,
-                                                $buddy,
-                                                "depot-full-d512"
-                                            );
+                                measure(
+                                    &ctx,
+                                    $alloc,
+                                    &depot_wrapper,
+                                    || {
+                                        build_in_pool::<Depot<$bty>>(
+                                            pool,
+                                            region_bytes,
+                                            committed,
+                                            $buddy,
+                                            || DepotAllocator::new(BASE, <$bty>::new(BASE)),
+                                        )
+                                    },
+                                    snap_in,
+                                    |_a: &Depot<$bty>, _att: u64| -> Option<f64> {
+                                        #[cfg(feature = "stats")]
+                                        {
+                                            Some(if _att == 0 {
+                                                0.0
+                                            } else {
+                                                _a.frames_flushed() as f64 / _att as f64
+                                            })
                                         }
-                                        8192 => {
-                                            depot_one!(
-                                                $alloc,
-                                                $bty,
-                                                8192,
-                                                LazyFlush,
-                                                $buddy,
-                                                "depot-lazy-d8192"
-                                            );
-                                            depot_one!(
-                                                $alloc,
-                                                $bty,
-                                                8192,
-                                                FullFlush,
-                                                $buddy,
-                                                "depot-full-d8192"
-                                            );
+                                        #[cfg(not(feature = "stats"))]
+                                        {
+                                            None
                                         }
-                                        _ => {
-                                            depot_one!(
-                                                $alloc,
-                                                $bty,
-                                                2048,
-                                                LazyFlush,
-                                                $buddy,
-                                                "depot-lazy-d2048"
-                                            );
-                                            depot_one!(
-                                                $alloc,
-                                                $bty,
-                                                2048,
-                                                FullFlush,
-                                                $buddy,
-                                                "depot-full-d2048"
-                                            );
-                                        }
-                                    }
-                                }
+                                    },
+                                );
                             }
                         }};
                     }
@@ -426,16 +290,9 @@ fn main() {
                     // External anchors.
                     if anchors {
                         measure(
+                            &ctx,
                             "ext-buddy",
                             "lk",
-                            pool,
-                            threads,
-                            mix,
-                            cross,
-                            k,
-                            reps,
-                            ops,
-                            csv,
                             || {
                                 // Heap-side metadata: frames untouched, so sparse needs no prefault.
                                 let r = mk_region(region_bytes, committed);
@@ -449,9 +306,9 @@ fn main() {
                         if slow_ok {
                             // FLLEN sized so the pool fits in one TLSF first-level span.
                             if pool <= 4096 {
-                                run_tlsf::<20>(pool, threads, mix, cross, k, reps, ops, csv);
+                                run_tlsf::<20>(&ctx);
                             } else {
-                                run_tlsf::<24>(pool, threads, mix, cross, k, reps, ops, csv);
+                                run_tlsf::<24>(&ctx);
                             }
                         }
                     }

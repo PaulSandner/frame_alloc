@@ -37,8 +37,7 @@ pub struct Knobs {
     pub death_pct: usize,
     /// Inclusive buddy-order range for multi-frame requests. Each request draws an
     /// order `o` in this range and a frame count in `(2^(o-1), 2^o]`, i.e. mostly
-    /// **non-power-of-two** counts that round up to order `o`. Widen `multi_max_order`
-    /// to exercise the mid orders (4..8).
+    /// **non-power-of-two** counts that round up to order `o`.
     pub multi_min_order: usize,
     pub multi_max_order: usize,
     /// Occupancy band and shape. `util_cycles == 0` holds a **fixed** occupancy at
@@ -47,8 +46,7 @@ pub struct Knobs {
     pub util_floor_pct: usize,
     pub util_peak_pct: usize,
     pub util_cycles: usize,
-    /// Pin each worker to a physical core (`tid % available_parallelism`). Set false
-    /// to deliberately measure the migrating-thread regime.
+    /// Pin each worker to a physical core (`tid % available_parallelism`).
     pub pin: bool,
 }
 
@@ -203,9 +201,9 @@ fn target_frames(
 /// Heavy-tailed working-set size (frames) for the next task.
 #[inline]
 fn draw_working_set(rng: &mut u64) -> usize {
-    let small = 4 + (xorshift(rng) as usize % 28); // 4..32
+    let small = 4 + (xorshift(rng) as usize % 28);
     if xorshift(rng).is_multiple_of(10) {
-        small * (2 + xorshift(rng) as usize % 8) // occasional 8..256
+        small * (2 + xorshift(rng) as usize % 8)
     } else {
         small
     }
@@ -270,13 +268,10 @@ fn worker<A: PhysicalAllocator + Sync>(
     barrier.wait(); // #1 release
 
     for op in 0..k.ops {
-        // Time-budget bailout: any thread that trips the deadline raises the shared
-        // flag; every thread then breaks on its next iteration so all reach barrier #2
-        // together (no deadlock). The clock is sampled on the same cadence as the peak
-        // snapshot to keep the hot path cheap; the flag load is a relaxed atomic.
         if aborted.load(Relaxed) {
             break;
         }
+        // Check every 1024 ops if the deadline is exceeded.
         if op & 0x3FF == 0 && deadline.is_some_and(|dl| Instant::now() >= dl) {
             aborted.store(true, Relaxed);
             break;
@@ -284,8 +279,7 @@ fn worker<A: PhysicalAllocator + Sync>(
 
         let timed = op >= k.warmup_ops;
 
-        // Sample global occupancy periodically and record the peak, so the driver
-        // can confirm the high-fill regime was actually reached (cheap: every 256 ops).
+        // Sample global occupancy every 256 ops.
         if op & 0xFF == 0 {
             let total: usize = occ.iter().map(|o| o.load(Relaxed)).sum();
             peak.fetch_max(total, Relaxed);
@@ -454,13 +448,9 @@ fn worker<A: PhysicalAllocator + Sync>(
 
 /// Run the workload and additionally invoke `snapshot` once, on the main thread, at
 /// the quiescent "done issuing" barrier — all allocations live, no worker mutating —
-/// passing the live base-frame count. The frag benches pass a closure that reads
-/// `AllocatorStats` there; everything else uses [`run_config`]. Returns merged
-/// samples, wall time of the timed window, the peak global occupancy reached, and
-/// whether the run was aborted early by `budget` (an optional per-run wall-time cap:
-/// `None` runs uncapped; on a trip every worker breaks the issue loop, so the timed
-/// window and samples cover only the pre-deadline portion — callers should treat an
-/// aborted run as *impractical* rather than reading its partial latencies).
+/// passing the live base-frame count. Returns merged samples, wall time of the timed
+/// window, the peak global occupancy reached, and whether the run was aborted early by
+/// `budget` (an optional per-run wall-time cap: `None` runs uncapped).
 pub fn run_config_with<A, F>(
     a: &A,
     n_threads: usize,
@@ -484,8 +474,6 @@ where
     let barrier = Barrier::new(n_threads + 1);
     let peak = AtomicUsize::new(0); // highest global occupancy reached (fill diagnostic)
     let aborted = AtomicBool::new(false); // raised if any worker trips `budget`
-    // Deadline is set now (before release); the few-µs spawn/pin overhead consumed
-    // before workers start issuing is negligible against a whole-second budget.
     let deadline = budget.map(|b| Instant::now() + b);
 
     let (per_thread, wall) = thread::scope(|scope| {
@@ -510,7 +498,6 @@ where
         barrier.wait(); // #2 workers done issuing
         let wall = t0.elapsed().as_secs_f64();
 
-        // Quiescent: workers parked at #3, allocations still live. Read stats now.
         let live_frames: usize = occ.iter().map(|o| o.load(Relaxed)).sum();
         snapshot(a, live_frames);
         barrier.wait(); // #3 release workers to clean up
