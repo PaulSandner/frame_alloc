@@ -22,7 +22,7 @@ name = "selection_sweep"
 harness = false
 
 [[bench]]
-name = "depot_cap"
+name = "depot_sweep"
 harness = false
 
 [dependencies]

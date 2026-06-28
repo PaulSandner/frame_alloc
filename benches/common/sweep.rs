@@ -39,7 +39,7 @@ pub const DEFAULT_RAM_CAP_FRAMES: usize = 1 << 20;
 /// *impractical* by the per-rep time budget. Paired with `thrpt_mops = 0`.
 pub const IMPRACTICAL_NS: u64 = 9_999_999_999;
 
-/// Per-rep wall-time budget for a single [`measure`] candidate, from. When a rep exceeds
+/// Per-rep wall-time budget for a single [`measure`] candidate. When a rep exceeds
 /// it the run aborts and the whole candidate is recorded as impractical ([`IMPRACTICAL_NS`]).
 ///
 /// From `BENCH_CELL_BUDGET_S`, defaults to [`DEFAULT_CELL_BUDGET_S`] (set `0` to disable).
@@ -204,6 +204,91 @@ impl Row<'_> {
     }
 }
 
+/// Per-class latency quantiles aggregated across a candidate's reps (each value is
+/// the median over reps; `p999_min`/`p999_max` are the rep spread of the p99.9).
+#[derive(Clone, Copy)]
+pub struct ClassQ {
+    pub p50: u64,
+    pub p99: u64,
+    pub p999: u64,
+    pub p999_min: u64,
+    pub p999_max: u64,
+    pub max: u64,
+}
+
+/// Everything [`measure`] aggregates for one candidate, handed to a per-bench
+/// `emit` closure that lays it out in that bench's CSV schema. The pre-formatted
+/// string fields carry an empty string where the metric was not measured.
+pub struct Agg {
+    pub per_class: [ClassQ; N_CLASS],
+    pub thr: f64,
+    pub peak_fill: f64,
+    pub hp: String,
+    pub afail: u64,
+    pub int_frag: String,
+    pub ext_frag: String,
+    pub flush: String,
+    /// Median shared-depot fill (% of `DEPOT_CAP`) over reps; empty for non-depot
+    /// candidates.
+    pub depot_occ: String,
+}
+
+impl Agg {
+    /// Sentinel aggregate for a candidate ruled impractical: every class stamped
+    /// [`IMPRACTICAL_NS`], zero throughput, blank derived metrics.
+    fn impractical() -> Self {
+        let s = IMPRACTICAL_NS;
+        Agg {
+            per_class: core::array::from_fn(|_| ClassQ {
+                p50: s,
+                p99: s,
+                p999: s,
+                p999_min: s,
+                p999_max: s,
+                max: s,
+            }),
+            thr: 0.0,
+            peak_fill: 0.0,
+            hp: String::new(),
+            afail: 0,
+            int_frag: String::new(),
+            ext_frag: String::new(),
+            flush: String::new(),
+            depot_occ: String::new(),
+        }
+    }
+}
+
+/// Default `emit` for the canonical [`CSV_HEADER`] schema: one [`Row`] per
+/// size class.
+pub fn emit_rows(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
+    for (c, q) in agg.per_class.iter().enumerate() {
+        Row {
+            alloc,
+            wrapper,
+            pool: cell.pool,
+            threads: cell.threads,
+            mix: cell.mix,
+            cross: cell.cross,
+            class: CLASS_NAMES[c],
+            p50: q.p50,
+            p99: q.p99,
+            p999: q.p999,
+            p999_min: q.p999_min,
+            p999_max: q.p999_max,
+            max: q.max,
+            thrpt: agg.thr,
+            hp: &agg.hp,
+            afail: agg.afail,
+            peak_fill: agg.peak_fill,
+            int_frag: &agg.int_frag,
+            ext_frag: &agg.ext_frag,
+            flush: &agg.flush,
+        }
+        .write();
+    }
+}
+
 /// Build a fresh in-pool allocator over its own backing region: construct via
 /// `make`, initialise the region over the whole span, and — on the sparse path only,
 /// for buddy backends (`buddy == true`) — prefault the leading bitmap span so the
@@ -232,6 +317,7 @@ pub fn snap_in<A: frame_alloc::AllocatorStats>(a: &A, live: usize) -> Option<Fra
         free_bytes: a.free_bytes(),
         largest_free_bytes: a.largest_free_bytes(),
         live_frames: live,
+        depot_occ_pct: None,
     })
 }
 
@@ -319,78 +405,53 @@ pub fn parse_threads(key: &str) -> Vec<usize> {
     }
 }
 
-/// Record a candidate ruled impractical: a progress note plus, in CSV mode, one
-/// [`IMPRACTICAL_NS`] / zero-throughput [`Row`] per op-class. The frag/hp/flush
-/// columns are left blank — they were never measured. `budget` is `Some` when
-/// this rep tripped the wall-timebudget, `None` when the curve was short-circuited
-/// from a prior verdict.
-fn emit_impractical(cell: &Cell, alloc: &str, wrapper: &str, budget: Option<std::time::Duration>) {
+/// Progress note for a candidate ruled impractical. The CSV row(s) are emitted
+/// separately by the caller via the `emit` closure with [`Agg::impractical`], so
+/// the schema stays the bench's concern. `budget` is `Some` when this rep tripped
+/// the wall-time budget, `None` when the curve was short-circuited from a prior
+/// verdict.
+fn report_impractical(alloc: &str, wrapper: &str, budget: Option<std::time::Duration>) {
     let reason = match budget {
         Some(b) => format!("per-rep wall budget {}s exceeded", b.as_secs()),
         None => "skipped — curve already ruled impractical at this pool".to_string(),
     };
     eprintln!("    {alloc:>9}/{wrapper:<14} IMPRACTICAL — {reason} (recorded as out-of-range)");
-    if cell.csv {
-        let s = IMPRACTICAL_NS;
-        for &name in CLASS_NAMES.iter() {
-            Row {
-                alloc,
-                wrapper,
-                pool: cell.pool,
-                threads: cell.threads,
-                mix: cell.mix,
-                cross: cell.cross,
-                class: name,
-                p50: s,
-                p99: s,
-                p999: s,
-                p999_min: s,
-                p999_max: s,
-                max: s,
-                thrpt: 0.0,
-                hp: "",
-                afail: 0,
-                peak_fill: 0.0,
-                int_frag: "",
-                ext_frag: "",
-                flush: "",
-            }
-            .write();
-        }
-    }
 }
 
 /// Drive one candidate (`alloc`/`wrapper`) through `cell.reps` paired-seed reps over
-/// the grid-cell context `cell` and emit its per-class CSV rows. `build` returns a
-/// fresh allocator + its backing region (kept alive for the run); `snap`/`flush` read
-/// the frag snapshot and depot flush volume (both `None` where unavailable).
+/// the grid-cell context `cell`, then hand the aggregated [`Agg`] to `emit` (in CSV
+/// mode) for the bench's own column layout. `build` returns a fresh allocator + its
+/// backing region (kept alive for the run); `snap`/`flush` read the frag snapshot
+/// (incl. the optional `depot_occ_pct`) and depot flush volume (both `None` where
+/// unavailable). Use [`emit_rows`] for the canonical [`CSV_HEADER`] schema.
 ///
 /// If a rep's wall time exceeds the per-rep budget ([`cell_budget`], default-on), the
-/// run aborts and the candidate is emitted as impractical ([`emit_impractical`])
+/// run aborts and the candidate is emitted as impractical ([`Agg::impractical`])
 /// instead of its measured rows. Once a curve has been ruled impractical at a pool
 /// [`DEFAULT_IMPRACTICAL_SKIP`]-many times it is short-circuited for that pool's remaining
 /// cells.
-pub fn measure<A, B, Snap, Flush>(
+pub fn measure<A, B, Snap, Flush, Emit>(
     cell: &Cell,
     alloc: &str,
     wrapper: &str,
     build: B,
     snap: Snap,
     flush: Flush,
+    emit: Emit,
 ) where
     A: PhysicalAllocator + Sync,
     B: Fn() -> (A, Region),
     Snap: Fn(&A, usize) -> Option<FragSnapshot>,
     Flush: Fn(&A, u64) -> Option<f64>,
+    Emit: Fn(&Cell, &str, &str, &Agg),
 {
     let Cell {
         pool,
         threads,
-        mix,
-        cross,
         k,
         reps,
         csv,
+        ..
     } = *cell;
     let ops = k.ops; // per-thread; throughput numerator
     let mut cls: [Runs; N_CLASS] = core::array::from_fn(|_| Runs::new());
@@ -400,10 +461,14 @@ pub fn measure<A, B, Snap, Flush>(
     let mut intf: Vec<f64> = Vec::new();
     let mut extf: Vec<f64> = Vec::new();
     let mut flushv: Vec<f64> = Vec::new();
+    let mut docc: Vec<f64> = Vec::new();
     let mut afail: u64 = 0;
 
     if impractical_short_circuit(alloc, wrapper, pool) {
-        emit_impractical(cell, alloc, wrapper, None);
+        report_impractical(alloc, wrapper, None);
+        if csv {
+            emit(cell, alloc, wrapper, &Agg::impractical());
+        }
         return;
     }
 
@@ -418,7 +483,10 @@ pub fn measure<A, B, Snap, Flush>(
             });
         if rep_aborted {
             note_impractical(alloc, wrapper, pool);
-            emit_impractical(cell, alloc, wrapper, budget);
+            report_impractical(alloc, wrapper, budget);
+            if csv {
+                emit(cell, alloc, wrapper, &Agg::impractical());
+            }
             return;
         }
         for (c, run) in cls.iter_mut().enumerate() {
@@ -433,6 +501,9 @@ pub fn measure<A, B, Snap, Flush>(
         if let Some(fr) = frag.get() {
             intf.push(fr.internal_frag_bytes() as f64);
             extf.push(fr.external_frag_ratio());
+            if let Some(occ) = fr.depot_occ_pct {
+                docc.push(occ);
+            }
         }
         if let Some(f) = flush(&a, att) {
             flushv.push(f);
@@ -457,44 +528,40 @@ pub fn measure<A, B, Snap, Flush>(
     let intf_s = opt(&mut intf, 0);
     let extf_s = opt(&mut extf, 4);
     let flush_s = opt(&mut flushv, 1);
+    let docc_s = opt(&mut docc, 1);
+
+    let per_class: [ClassQ; N_CLASS] = core::array::from_fn(|c| {
+        let run = &cls[c];
+        let q = run.quantile(0.999);
+        ClassQ {
+            p50: run.quantile(0.5).median,
+            p99: run.quantile(0.99).median,
+            p999: q.median,
+            p999_min: q.min,
+            p999_max: q.max,
+            max: run.quantile(1.0).median,
+        }
+    });
 
     // Progress glance.
-    let p999 = |c: usize| cls[c].quantile(0.999).median;
     eprintln!(
         "    {alloc:>9}/{wrapper:<14} thr={thr:>7.2}M hp={hp_s:>5} fill={pf:>3.0}% \
-         flush={flush_s:>5} afail={afail:>5} p999 alloc[b/m/h]={}/{}/{} free[b]={}",
-        p999(0),
-        p999(1),
-        p999(2),
-        p999(3),
+         flush={flush_s:>5} docc={docc_s:>5} afail={afail:>5} p999 alloc[b/m/h]={}/{}/{} free[b]={}",
+        per_class[0].p999, per_class[1].p999, per_class[2].p999, per_class[3].p999,
     );
 
     if csv {
-        for (c, run) in cls.iter().enumerate() {
-            let q = run.quantile(0.999);
-            Row {
-                alloc,
-                wrapper,
-                pool,
-                threads,
-                mix,
-                cross,
-                class: CLASS_NAMES[c],
-                p50: run.quantile(0.5).median,
-                p99: run.quantile(0.99).median,
-                p999: q.median,
-                p999_min: q.min,
-                p999_max: q.max,
-                max: run.quantile(1.0).median,
-                thrpt: thr,
-                hp: &hp_s,
-                afail,
-                peak_fill: pf,
-                int_frag: &intf_s,
-                ext_frag: &extf_s,
-                flush: &flush_s,
-            }
-            .write();
-        }
+        let agg = Agg {
+            per_class,
+            thr,
+            peak_fill: pf,
+            hp: hp_s,
+            afail,
+            int_frag: intf_s,
+            ext_frag: extf_s,
+            flush: flush_s,
+            depot_occ: docc_s,
+        };
+        emit(cell, alloc, wrapper, &agg);
     }
 }

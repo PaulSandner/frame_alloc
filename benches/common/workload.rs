@@ -31,7 +31,14 @@ pub struct Knobs {
     /// steady state rather than the cold-start fill transient. Set to 0 for the
     /// throughput configs (wall time spans the whole run).
     pub warmup_ops: usize,
+    /// Fraction of frees routed to *another* CPU.
     pub cross_cpu_pct: usize,
+    /// Cross-CPU flow shape. `false` (default) keeps the symmetric any->any
+    /// routing. `true` splits workers into producers and consumers.
+    pub directional: bool,
+    /// Share of workers that are producers under `directional`, in per-mille
+    /// (`500` = half). Ignored when `directional == false`.
+    pub producer_per_mille: usize,
     pub multi_per_mille: usize,
     pub huge_per_mille: usize,
     pub death_pct: usize,
@@ -56,6 +63,8 @@ impl Default for Knobs {
             ops: 1 << 20,
             warmup_ops: 0,
             cross_cpu_pct: 0,
+            directional: false,
+            producer_per_mille: 500,
             multi_per_mille: DEFAULT_MULTI_PER_MILLE,
             huge_per_mille: DEFAULT_HUGE_PER_MILLE,
             death_pct: 10,
@@ -155,6 +164,9 @@ pub struct FragSnapshot {
     pub free_bytes: usize,
     pub largest_free_bytes: usize,
     pub live_frames: usize,
+    /// Shared-depot fill as a percent of `DEPOT_CAP`, for the depot tiers only
+    /// (`None` for every other candidate).
+    pub depot_occ_pct: Option<f64>,
 }
 
 impl FragSnapshot {
@@ -243,24 +255,53 @@ fn worker<A: PhysicalAllocator + Sync>(
     let mut tasks: Vec<Vec<Alloc>> = vec![Vec::new()];
     let mut task_cap = draw_working_set(&mut rng);
 
-    // Free `al`: cross-CPU routes it to another inbox (the *dealloc* is timed on the
-    // draining side); local frees here, timed and classed by size. `timed` gates
-    // sample recording so warmup frees are excluded.
+    // Directional flow: tids `[0, n_prod)` are producers, `[n_prod, n_threads)`
+    // consumers.
+    let n_prod = (n_threads.saturating_mul(k.producer_per_mille) / 1000).min(n_threads);
+    let n_cons = n_threads - n_prod;
+    let is_producer = tid < n_prod;
+
+    // Free `al`: a cross-CPU route hands it to another inbox (the *dealloc* is timed
+    // on the draining side); otherwise free locally, timed and classed by size.
+    // `timed` gates sample recording so warmup frees are excluded.
+    //
+    // Routing depends on the flow shape. Symmetric: any worker routes `cross_cpu_pct`%
+    // to a random *other* CPU. Directional: only producers route, and only to a random
+    // *consumer* (so flow is one-way producer->consumer); consumers always free locally.
     let free_alloc = |al: Alloc, s: &mut Samples, rng: &mut u64, timed: bool| {
-        if n_threads > 1 && (xorshift(rng) as usize % 100) < k.cross_cpu_pct {
-            let mut dst = xorshift(rng) as usize % n_threads;
-            if dst == tid {
-                dst = (dst + 1) % n_threads;
+        let dst = if n_threads <= 1 {
+            None
+        } else if k.directional {
+            if is_producer && n_cons > 0 && (xorshift(rng) as usize % 100) < k.cross_cpu_pct {
+                // Producers occupy the low tids, consumers the high ones, so the
+                // chosen consumer is always a different CPU than `tid`.
+                Some(n_prod + xorshift(rng) as usize % n_cons)
+            } else {
+                None
             }
-            occ[tid].fetch_sub(al.frames, Relaxed);
-            occ[dst].fetch_add(al.frames, Relaxed);
-            inboxes[dst].lock().unwrap().push(al);
+        } else if (xorshift(rng) as usize % 100) < k.cross_cpu_pct {
+            let mut d = xorshift(rng) as usize % n_threads;
+            if d == tid {
+                d = (d + 1) % n_threads;
+            }
+            Some(d)
         } else {
-            occ[tid].fetch_sub(al.frames, Relaxed);
-            let t0 = Instant::now();
-            unsafe { a.deallocate_physical(al.ps, n(al.count), al.addr) };
-            if timed {
-                s.push(free_class(&al), t0.elapsed().as_nanos() as u64);
+            None
+        };
+
+        match dst {
+            Some(dst) => {
+                occ[tid].fetch_sub(al.frames, Relaxed);
+                occ[dst].fetch_add(al.frames, Relaxed);
+                inboxes[dst].lock().unwrap().push(al);
+            }
+            None => {
+                occ[tid].fetch_sub(al.frames, Relaxed);
+                let t0 = Instant::now();
+                unsafe { a.deallocate_physical(al.ps, n(al.count), al.addr) };
+                if timed {
+                    s.push(free_class(&al), t0.elapsed().as_nanos() as u64);
+                }
             }
         }
     };

@@ -75,7 +75,8 @@ use harness::{BenchCpuId, IdentityProv};
 use stats::env_usize;
 use sweep::{
     CAP, CSV_HEADER, Cell, DEFAULT_RAM_CAP_FRAMES, DEPOT_CAP, MAX_OPS_TOTAL, MIN_OPS_TOTAL, SLOTS,
-    SLOW_POOL_CAP, build_in_pool, measure, mk_region, no_flush, parse_list, snap_in, snap_none,
+    SLOW_POOL_CAP, build_in_pool, emit_rows, measure, mk_region, no_flush, parse_list, snap_in,
+    snap_none,
 };
 use workload::{BASE, BASE_BYTES, Knobs, ORDERS};
 
@@ -103,6 +104,7 @@ fn run_tlsf<const FLLEN: usize>(cell: &Cell) {
         },
         snap_none,
         no_flush,
+        emit_rows,
     );
 }
 
@@ -211,7 +213,7 @@ fn main() {
                     );
 
                     // All cache tiers over one backend: `bare`, `mag`, and `depot`. `$buddy`
-                    // gates the sparse bitmap prefault; `$run` gates the whole backend.d
+                    // gates the sparse bitmap prefault; `$run` gates the whole backend.
                     macro_rules! sweep_backend {
                         ($alloc:literal, $bty:ty, $buddy:literal, $run:expr) => {{
                             if $run {
@@ -230,6 +232,7 @@ fn main() {
                                     },
                                     snap_in,
                                     no_flush,
+                                    emit_rows,
                                 );
                                 measure(
                                     &ctx,
@@ -246,6 +249,7 @@ fn main() {
                                     },
                                     snap_in,
                                     no_flush,
+                                    emit_rows,
                                 );
                                 measure(
                                     &ctx,
@@ -275,6 +279,7 @@ fn main() {
                                             None
                                         }
                                     },
+                                    emit_rows,
                                 );
                             }
                         }};
@@ -302,6 +307,7 @@ fn main() {
                             },
                             snap_none,
                             no_flush,
+                            emit_rows,
                         );
                         if slow_ok {
                             // FLLEN sized so the pool fits in one TLSF first-level span.
