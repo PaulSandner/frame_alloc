@@ -7,8 +7,6 @@
 //!   `S = ceil(W/64)` (cursor sweep).
 //! * **Free-block placement** (`Start`/`Mid`/`End`) — which L1 word holds the single
 //!   surviving free block, i.e. how deep the scan runs before it hits a free bit.
-//!   `Start` is the pure-overhead floor (block in word 0, both paths O(1)); `End` is
-//!   the worst case / **tail bound** the summary exists to cap.
 //! * **Metadata temperature** — warm (bitmap cache-resident, the hot-loop case) vs
 //!   **cold** (bitmap `clflush`ed before each op, the realistic intermittent case: a
 //!   kernel calls the frame allocator between unrelated work, so its bitmap is
@@ -61,8 +59,8 @@ use harness::{Region, n};
 
 const BASE: PageSize = PageSize::from_log2(12); // 4 KiB base frame
 const BASE_BYTES: usize = 1 << 12;
-const ORDERS: usize = 4; // order 0..3; only order 0 is probed
-const WORD_BITS: usize = usize::BITS as usize; // L1 bits per word; summary bits per word
+const ORDERS: usize = 4;
+const WORD_BITS: usize = usize::BITS as usize;
 const MARGIN: usize = 8; // spare frames absorbing the in-pool bitmap reservation
 
 /// Summary on for every order, cursor off — isolates the summary's effect.
@@ -93,8 +91,8 @@ impl GateConfig for CursorOff {
     const CURSOR_MIN_SUMMARY_WORDS: usize = usize::MAX;
 }
 
-/// Which L1 word holds the single surviving free block — i.e. how deep the scan runs
-/// before it hits a free bit. The scan-depth axis for the summary crossover.
+/// Which L1 word holds the single surviving free block -> how deep the scan runs
+/// before it hits a free bit.
 #[derive(Clone, Copy)]
 enum Placement {
     /// Lowest-address free block — scan terminates in (near) word 0.
@@ -137,7 +135,7 @@ fn bitmap_bytes<G: GateConfig>(total_frames: usize) -> usize {
 /// `MAP_NORESERVE` mapping with **no prefault**.
 fn build<G: GateConfig>(total_frames: usize) -> (Region, SummaryBuddyAllocator<ORDERS, G>) {
     let bytes = total_frames * BASE_BYTES;
-    let align = BASE_BYTES << (ORDERS - 1); // max-block alignment `init` requires
+    let align = BASE_BYTES << (ORDERS - 1); // max-block alignment
     let region = Region::new_sparse(bytes, align);
     let a = SummaryBuddyAllocator::<ORDERS, G>::new(BASE);
     // SAFETY: identity-mapped, exclusively-owned, max-block-aligned pool.
@@ -148,8 +146,7 @@ fn build<G: GateConfig>(total_frames: usize) -> (Region, SummaryBuddyAllocator<O
 /// Drain every order-0 frame, then free a single block at `place`, leaving exactly
 /// one free order-0 block at a controlled scan depth. Its buddy stays allocated
 /// (every other block is held), so an alloc+free round-trip restores this exact state
-/// without merging. `mid_target` is the physical address the `Mid` placement homes in
-/// on (the pool midpoint).
+/// without merging. `mid_target` is the pool midpoint.
 fn leave_one_free_at<A: PhysicalAllocator>(a: &A, place: Placement, mid_target: usize) {
     let mut lo = usize::MAX;
     let mut hi = 0usize;

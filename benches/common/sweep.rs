@@ -146,7 +146,7 @@ pub struct Cell<'a> {
 /// Canonical CSV column order. Emitted once as the header ([`CSV_HEADER`]) and once
 /// per data row by [`Row::write`].
 pub const CSV_HEADER: &str = "alloc,wrapper,pool_frames,threads,mix,cross_cpu,class,\
-                              p50_ns,p99_ns,p999_ns,p999_min_ns,p999_max_ns,max_ns,\
+                              p50_ns,p99_ns,p99_min_ns,p99_max_ns,p999_ns,p999_min_ns,p999_max_ns,max_ns,\
                               thrpt_mops,hp_success_pct,alloc_fail,peak_fill_pct,\
                               int_frag_bytes,ext_frag_ratio,flush_per_huge";
 
@@ -163,6 +163,8 @@ pub struct Row<'a> {
     pub class: &'a str,
     pub p50: u64,
     pub p99: u64,
+    pub p99_min: u64,
+    pub p99_max: u64,
     pub p999: u64,
     pub p999_min: u64,
     pub p999_max: u64,
@@ -179,7 +181,7 @@ pub struct Row<'a> {
 impl Row<'_> {
     pub fn write(&self) {
         println!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{},{},{:.1},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{},{},{:.1},{},{},{}",
             self.alloc,
             self.wrapper,
             self.pool,
@@ -189,6 +191,8 @@ impl Row<'_> {
             self.class,
             self.p50,
             self.p99,
+            self.p99_min,
+            self.p99_max,
             self.p999,
             self.p999_min,
             self.p999_max,
@@ -205,11 +209,14 @@ impl Row<'_> {
 }
 
 /// Per-class latency quantiles aggregated across a candidate's reps (each value is
-/// the median over reps; `p999_min`/`p999_max` are the rep spread of the p99.9).
+/// the median over reps; `p99_min`/`p99_max` and `p999_min`/`p999_max` are the rep
+/// spread of the p99 / p99.9).
 #[derive(Clone, Copy)]
 pub struct ClassQ {
     pub p50: u64,
     pub p99: u64,
+    pub p99_min: u64,
+    pub p99_max: u64,
     pub p999: u64,
     pub p999_min: u64,
     pub p999_max: u64,
@@ -242,6 +249,8 @@ impl Agg {
             per_class: core::array::from_fn(|_| ClassQ {
                 p50: s,
                 p99: s,
+                p99_min: s,
+                p99_max: s,
                 p999: s,
                 p999_min: s,
                 p999_max: s,
@@ -273,6 +282,8 @@ pub fn emit_rows(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
             class: CLASS_NAMES[c],
             p50: q.p50,
             p99: q.p99,
+            p99_min: q.p99_min,
+            p99_max: q.p99_max,
             p999: q.p999,
             p999_min: q.p999_min,
             p999_max: q.p999_max,
@@ -492,8 +503,8 @@ pub fn measure<A, B, Snap, Flush, Emit>(
         for (c, run) in cls.iter_mut().enumerate() {
             run.push(std::mem::take(&mut s.lat[c]));
         }
-        thrpt.push((threads * ops) as f64 / wall / 1e6); // Mops/s wall
-        fill.push(peak as f64 / pool as f64 * 100.0); // peak global fill reached
+        thrpt.push((threads * ops) as f64 / wall / 1e6);
+        fill.push(peak as f64 / pool as f64 * 100.0);
         let att = s.hp_ok + s.hp_fail;
         if att > 0 {
             hp.push(100.0 * s.hp_ok as f64 / att as f64);
@@ -532,10 +543,13 @@ pub fn measure<A, B, Snap, Flush, Emit>(
 
     let per_class: [ClassQ; N_CLASS] = core::array::from_fn(|c| {
         let run = &cls[c];
+        let q99 = run.quantile(0.99);
         let q = run.quantile(0.999);
         ClassQ {
             p50: run.quantile(0.5).median,
-            p99: run.quantile(0.99).median,
+            p99: q99.median,
+            p99_min: q99.min,
+            p99_max: q99.max,
             p999: q.median,
             p999_min: q.min,
             p999_max: q.max,

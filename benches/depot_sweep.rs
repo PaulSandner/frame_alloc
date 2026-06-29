@@ -64,11 +64,13 @@ type DepotT<A, const C: usize, const D: usize, P> =
     DepotAllocator<A, BenchCpuId, SLOTS, C, D, NoInterruptControl, P>;
 
 /// CSV header for this study. Mirrors `sweep::CSV_HEADER` but replaces the single
-/// `cross_cpu` column with `flow` + `handoff_pct`, and appends `depot_occ_pct`.
+/// `cross_cpu` column with `flow` + `handoff_pct`, and appends `depot_occ_pct`
+/// and `util_peak_pct`.
 const DEP_CSV_HEADER: &str = "alloc,wrapper,pool_frames,threads,mix,flow,handoff_pct,class,\
-                              p50_ns,p99_ns,p999_ns,p999_min_ns,p999_max_ns,max_ns,\
+                              p50_ns,p99_ns,p99_min_ns,p99_max_ns,p999_ns,p999_min_ns,p999_max_ns,max_ns,\
                               thrpt_mops,hp_success_pct,alloc_fail,peak_fill_pct,\
-                              int_frag_bytes,ext_frag_ratio,flush_per_huge,depot_occ_pct";
+                              int_frag_bytes,ext_frag_ratio,flush_per_huge,depot_occ_pct,\
+                              util_peak_pct";
 
 /// `emit` for [`measure`]: one row per size class in [`DEP_CSV_HEADER`] order.
 /// `flow`/`handoff_pct` come from the cell's knobs; `CAP`/`DEPOT_CAP`/flush are in
@@ -82,8 +84,8 @@ fn depot_emit(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
     for (c, q) in agg.per_class.iter().enumerate() {
         println!(
             "{alloc},{wrapper},{pool},{threads},{mix},{flow},{handoff},{class},\
-             {p50},{p99},{p999},{p999min},{p999max},{max},\
-             {thr:.3},{hp},{afail},{fill:.1},{intf},{extf},{flush},{docc}",
+             {p50},{p99},{p99min},{p99max},{p999},{p999min},{p999max},{max},\
+             {thr:.3},{hp},{afail},{fill:.1},{intf},{extf},{flush},{docc},{upk}",
             pool = cell.pool,
             threads = cell.threads,
             mix = cell.mix,
@@ -91,6 +93,8 @@ fn depot_emit(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
             class = CLASS_NAMES[c],
             p50 = q.p50,
             p99 = q.p99,
+            p99min = q.p99_min,
+            p99max = q.p99_max,
             p999 = q.p999,
             p999min = q.p999_min,
             p999max = q.p999_max,
@@ -103,6 +107,7 @@ fn depot_emit(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
             extf = agg.ext_frag,
             flush = agg.flush,
             docc = agg.depot_occ,
+            upk = cell.k.util_peak_pct,
         );
     }
 }

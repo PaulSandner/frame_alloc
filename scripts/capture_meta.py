@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture run provenance as a JSON sidecar — for any benchmark, any machine.
+"""Capture run provenance as a JSON sidecar.
 
     python3 scripts/capture_meta.py --name summary_gate --machine laptop \
         > benches/data/summary_gate/laptop.meta.json
@@ -49,8 +49,7 @@ def khz_to_mhz(s):
 
 
 def cpu_freq():
-    """Governor / turbo / clock state — the dominant source of run-to-run and
-    cross-machine drift, especially on throttling laptop parts. Best-effort."""
+    """Governor / turbo / clock state - best-effort."""
     base = "/sys/devices/system/cpu/cpu0/cpufreq"
     no_turbo = readf("/sys/devices/system/cpu/intel_pstate/no_turbo")  # 0=on,1=off
     boost = readf("/sys/devices/system/cpu/cpufreq/boost")             # 1=on,0=off
@@ -69,8 +68,7 @@ def cpu_freq():
 
 
 def cargo_dep_version(name):
-    """Resolved version of a crate from Cargo.lock, or None — lets the sidecar
-    pin whichever harness a bench uses (criterion, divan, …) without assuming one."""
+    """Resolved version of a crate from Cargo.lock, or None."""
     return first_match("Cargo.lock", rf'name = "{re.escape(name)}"\nversion = "([^"]+)"')
 
 

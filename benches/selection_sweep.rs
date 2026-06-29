@@ -126,7 +126,6 @@ fn main() {
     let death = env_usize("SEL_DEATH", 30);
     let ram_cap = env_usize("SEL_RAM_CAP", DEFAULT_RAM_CAP_FRAMES);
     let anchors = std::env::var("SEL_NO_ANCHORS").is_err();
-    // Wrapper label for the depot tier — fixed grid cap, default LazyFlush policy.
     let depot_wrapper = format!("depot-lazy-d{DEPOT_CAP}");
 
     let pools = parse_list("SEL_POOLS", &DEFAULT_POOLS, false);
@@ -139,11 +138,10 @@ fn main() {
         .collect();
     let cross_list = parse_list("SEL_CROSS", &[20], true);
 
-    // (label, multi_per_mille, huge_per_mille): all-base / kernel-typical / huge-heavy.
+    // (label, multi_per_mille, huge_per_mille)
     let mixes: [(&str, usize, usize); 3] =
         [("base", 0, 0), ("kernel", 150, 20), ("huge", 150, 100)];
-    // Optional comma-list filter (e.g. `SEL_MIX=kernel,huge`); compared by slice, no
-    // per-name allocation.
+    // Optional comma-list filter; compared by slice.
     let mix_filter = std::env::var("SEL_MIX").ok();
     let active = |m: &str| {
         mix_filter
