@@ -2,12 +2,12 @@
   "benchmark": "depot_util",
   "machine": "zen4_2",
   "hostname": "zen4-students",
-  "timestamp_utc": "2026-06-29T14:31:31+00:00",
+  "timestamp_utc": "2026-06-29T14:58:51+00:00",
   "git": {
-    "commit": "6fe99b687c4ca7b2b7abe2417fe38875c0220901",
+    "commit": "ecdcdef256283f41cf6ced1df75cee9601078a0b",
     "branch": "beches_draft",
     "dirty": true,
-    "describe": "6fe99b6"
+    "describe": "ecdcdef-dirty"
   },
   "toolchain": {
     "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
