@@ -1,40 +1,17 @@
 #!/usr/bin/env python3
-"""Render the depot_util (crossover) figures from the tidy CSV(s).
+"""Render the depot_util figures.
 
-`util_sweep.sh` collapses every second-order axis (one cap/dcap, kernel mix,
-directional flow, handoff=50) and sweeps the (pool x util_peak) plane across all
-three backends. These figures answer: where does the cached tier (depot-lazy /
-mag) cross over from loss to win vs bare, and does that crossover sit at the same
-pool for every backend?
+Reads either a single CSV or a directory of per-machine CSVs (unioned by the
+`machine` column, derived from the file stem), so a second machine's run drops
+straight in. Reuses the depot_sweep loader/helpers.  Pure matplotlib + numpy +
+stdlib csv (no pandas):
+`pip install matplotlib`.
 
     python3 scripts/depot_sweep/util_plot.py benches/data/depot_util/ figures/depot_util/
 
-Reuses the depot_sweep loader/helpers (same binary, same schema). Needs the
-`util_peak_pct` column (the swept fill target).
-
-Multi-machine handling follows scripts/depot_sweep/plot.py: the contention line
-figure overlays machines, one line *style* per machine (colour stays reserved
-for the discrete knob — fill), the machine named in the legend, and its
-categorical thread x-axis is the union of every machine's thread set so each line
-stops where its data ends. Heatmaps can't overlay machines, so the crossover
-figures emit one figure per machine (file suffixed with the machine name when
-there is more than one), and each takes its threads axis from that machine.
-
-Figures (all crossover figures land in a backend_crossover/ subdirectory):
-
-  1. backend_crossover/dep_crossover_alloc  — depot-lazy speed-up vs bare as a
-     backend_crossover/dep_crossover_throughput  heatmap per backend (cols), rows
-                          = size class (base / multi / huge alloc); each heatmap
-                          is threads (x, all measured) x the four (pool x fill)
-                          corners (y: min/max pool x min/max fill). The
-                          throughput twin keeps a single throughput row (a
-                          cell-level scalar, identical across classes).
-  2. backend_crossover/mag_crossover_alloc  — same, for the magazine tier.
-     backend_crossover/mag_crossover_throughput
-  3. contention_control — speed-up vs threads, one line per fill, faceted by pool
-                          (cols) and metric (rows: base / multi / huge alloc +
-                          throughput). t=1 is the no-contention control: the
-                          crossover should collapse there and open up with cores.
+Figures: backend_crossover/dep_crossover_alloc, backend_crossover/dep_crossover_throughput,
+        backend_crossover/mag_crossover_alloc, backend_crossover/mag_crossover_throughput,
+        contention_control
 """
 import sys
 from math import nan
@@ -46,8 +23,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-# Shared loader/helpers from the depot_sweep plotter (same dir, import-safe: its
-# work is behind a __main__ guard).
+# Shared loader/helpers from the depot_sweep plotter.
 from plot import STYLES, cat_axis, cellval, distinct, finish, load, shades
 
 BACKENDS = ["summary", "bitmap", "freelist"]
@@ -93,10 +69,7 @@ def fig_crossover_heatmap(rows, out, wrapper, wlabel, classes, metric,
     """Speed-up vs bare as one heatmap per backend (cols), faceted by size class
     (rows; throughput collapses to one row). Each heatmap spans threads (x, all
     measured on this machine) x the four (pool x fill) corners (y: min/max pool x
-    min/max fill). Diverging RdYlGn (green beats bare), colour clamped to
-    +/-`clamp`% with the true value annotated. `classes` is (row label, class to
-    pin) — throughput pins a class purely to select the cell. One figure per
-    machine (a heatmap can't overlay them)."""
+    min/max fill). One figure per machine."""
     backends = [b for b in BACKENDS if b in distinct(rows, "alloc")]
     threads = distinct([r for r in rows if r.get("machine") == machine],
                        "threads")
@@ -200,8 +173,6 @@ def main():
     alloc_classes = [("base alloc", "base alloc"), ("multi alloc", "multi alloc"),
                      ("huge alloc", "huge alloc")]
     thr_classes = [("throughput", "multi alloc")]
-    # Heatmaps can't overlay machines, so emit one figure per machine (suffixed
-    # only when there is more than one to disambiguate).
     for m in machines:
         sfx = "" if len(machines) == 1 else f"_{m}"
         for tier, wlabel in [(depot, "depot-lazy"), (mag, "mag")]:

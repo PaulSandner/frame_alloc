@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the depot_sweep front-end-tier figures from the tidy CSV(s).
+"""Render the depot_sweep figures from.
 
 Reads either a single CSV or a directory of per-machine CSVs (unioned by the
 `machine` column, derived from the file stem), so a second machine's run drops
@@ -8,49 +8,8 @@ straight in. Pure matplotlib + numpy + stdlib csv (no pandas):
 
     python3 scripts/depot_sweep/plot.py benches/data/depot_sweep/ figures/depot_sweep/
 
-Design rules shared by every figure:
-  * the x-axis is always a *scaling* axis (threads or pool) — never a discrete
-    tuning knob;
-  * colour encodes one discrete knob (tier / cap / dcap);
-  * `lazy` is the shipping flush policy, so it is the only one shown;
-  * cell-level scalars (peak_fill, alloc_fail, flush_per_huge) are read from a
-    single pinned size class so they are not counted six times;
-  * multiple machines share a line figure (one line style each, machine named in
-    the legend); heatmaps can't overlay, so they emit one figure per machine,
-    file-suffixed with the machine name when there is more than one.
-
-Figures:
-
-  1. alloc_comparison        — alloc p99 vs threads, one line per tier
-     free_comparison           (bare / mag / depot-lazy), faceted by pool, one
-                               row per size class (base / multi / huge); the free
-                               twin plots the matching free classes.
-     throughput_comparison     — throughput vs threads, one line per tier, faceted
-                               by pool (cols) and flow variant (rows): directional
-                               & symmetric at the shipping handoff plus symmetric
-                               0%; cell-level, so no class split.
-     metric_stability          — p99 vs p99.9 (rows) per tier vs threads, faceted
-                               by pool, each line carrying its rep min/max band:
-                               p99.9 bands overlap across tiers (verdict rides on
-                               noise) while p99 bands stay tight — why the figures
-                               report p99.
-  2. scaling/speedup_heatmap — % speed-up vs bare on the pool x threads plane,
-     scaling/speedup_free_heatmap  base/multi/huge rows x cached-tier cols: the
-                               cache's win lives in the order-0 class. The free
-                               twin uses the matching free classes. Single flow
-                               (directional), named in the subheader.
-     scaling/throughput_heatmap — throughput speed-up vs bare on the same plane,
-                               rows = flow variant (directional & symmetric at the
-                               shipping handoff plus symmetric 0%), cols = tier;
-                               cell-level, so no class split.
-  3. tuning/cap_sweep        — p99 latency *relative to the shipping value* (%)
-     tuning/dcap_sweep         vs threads, one colour per cap / dcap, rows = size
-                               class (base / multi / huge), cols = pool. The ratio
-                               cancels the thread/pool magnitude so the knob's
-                               effect is legible; showing all three classes makes
-                               its reach explicit (cap moves base, leaves
-                               multi/huge flat). Error bars = p99 rep spread when
-                               the CSV carries p99_min/max_ns.
+Figures: alloc_comparison, free_comparison, throughput_comparison, scaling/speedup_heatmap,
+        scaling/speedup_free_heatmap, scaling/throughput_heatmap, tuning/cap_sweep, tuning/dcap_sweep
 """
 import csv
 import statistics
@@ -75,20 +34,15 @@ TIER_COLOR = {"bare": "#7f7f7f", "mag": "#1f77b4", "depot-lazy": "#2ca02c"}
 STYLES = ["-", "--", ":", "-."]  # one per machine
 
 # Representative operating point (everything not on an axis is pinned here).
-# A single fixed *shipping* depot config — not a per-cell best — so the tier
-# comparison is honest.
-CAP = "128"      # shipping magazine depth (cap=128 wins base-alloc tail at ~0 cost)
+CAP = "128"
 DCAP = "2048"
 MIX = "kernel"
-FLOW = "directional"     # depot's home turf; symmetric gives the same verdict
+FLOW = "directional"
 HANDOFF = 50.0
 POOL_MID = 65536.0
 CAP_VALS = ["32", "64", "128"]
 DCAP_VALS = ["512", "2048", "8192"]
 
-# (flow, handoff_pct) scenarios shown side by side in the throughput figures.
-# directional is undefined at 0% handoff (no cross-thread transfer), so the
-# 0% baseline is the symmetric run; symmetric@HANDOFF isolates flow direction.
 FLOW_VARIANTS = [("directional", HANDOFF), ("symmetric", HANDOFF),
                  ("symmetric", 0.0)]
 
@@ -100,7 +54,7 @@ def parse_wrapper(w):
     if w.startswith("mag-c"):
         return "mag", "mag", None, w[len("mag-c"):], None
     if w.startswith("depot-"):
-        rest = w[len("depot-"):]            # "<flush>-c<CAP>-d<DCAP>"
+        rest = w[len("depot-"):]
         flush, _, tail = rest.partition("-")
         cap = tail[1:].split("-", 1)[0] if tail.startswith("c") else None
         dcap = tail.split("-d", 1)[1] if "-d" in tail else None
@@ -189,8 +143,7 @@ def finish(fig, out):
 
 def fig_class_comparison(rows, machines, style, out, classes, op):
     """`op`-side p99 vs threads, one line per tier (bare / mag / depot-lazy),
-    faceted by pool, one row per size class (base / multi / huge) — the
-    side-by-side tier read at every scale and class."""
+    faceted by pool, one row per size class (base / multi / huge)."""
     pools = distinct(rows, "pool_frames")
     threads = distinct(rows, "threads")
     tiers = [("bare", "bare"), ("mag", f"mag-c{CAP}"),
@@ -226,12 +179,7 @@ def fig_class_comparison(rows, machines, style, out, classes, op):
 
 def fig_throughput_comparison(rows, machines, style, out):
     """Throughput (Mops/s) vs threads, one line per tier (bare / mag /
-    depot-lazy), faceted by pool (cols) and flow variant (rows): directional and
-    symmetric at the shipping handoff, plus the symmetric 0%-handoff baseline
-    (directional is undefined with no cross-thread transfer). Throughput is a
-    cell-level scalar (identical across size classes), so — unlike the latency
-    twins — there is no class split; the flow sweep takes its place, showing how
-    flow direction and the handoff rate move the tier ordering."""
+    depot-lazy), faceted by pool (cols) and flow variant (rows)."""
     pools = distinct(rows, "pool_frames")
     variants = flow_variants(rows)
     threads = distinct(rows, "threads")
@@ -266,73 +214,10 @@ def fig_throughput_comparison(rows, machines, style, out):
                  fontsize=11)
     finish(fig, out)
 
-
-def fig_metric_stability(rows, machines, style, out):
-    """Why the figures report p99, not p99.9: p99 (top row) vs p99.9 (bottom row)
-    per tier vs threads, faceted by pool, each line carrying its rep min/max band
-    (the spread of the percentile across reps). At p99.9 the bands are wide and
-    overlap across tiers — the ordering is unreadable, so any verdict rides on
-    rep noise; at p99 they are tight and the tiers separate. One representative
-    class (multi alloc, lazy depot), log y. If the CSV predates the p99 rep-spread
-    columns the top row shows median lines only — already visibly tighter than the
-    p99.9 bands below."""
-    pools = distinct(rows, "pool_frames")
-    threads = distinct(rows, "threads")
-    tiers = [("bare", "bare"), ("mag", f"mag-c{CAP}"),
-             ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}")]
-    metrics = [("p99", "p99_ns", "p99_min_ns", "p99_max_ns"),
-               ("p99.9", "p999_ns", "p999_min_ns", "p999_max_ns")]
-    fig, axes = plt.subplots(len(metrics), len(pools),
-                             figsize=(3.4 * len(pools), 2.9 * len(metrics)),
-                             squeeze=False, sharex=True)
-    for ri, (mlabel, fmed, flo, fhi) in enumerate(metrics):
-        has_band = any(r.get(flo) is not None for r in rows)
-        for ci, pool in enumerate(pools):
-            ax = axes[ri][ci]
-            for m in machines:
-                base = {"class": "multi alloc", "flow": FLOW, "mix": MIX,
-                        "handoff_pct": HANDOFF, "pool_frames": pool, "machine": m}
-                for label, wrapper in tiers:
-                    xs = range(len(threads))
-                    med = [cellval(rows, fmed, wrapper=wrapper, threads=t, **base)
-                           for t in threads]
-                    lbl = label + (f" · {m}" if len(machines) > 1 else "")
-                    ax.plot(xs, med, marker="o", ms=4, color=TIER_COLOR[label],
-                            ls=style[m], label=lbl)
-                    if has_band:
-                        lo = [cellval(rows, flo, wrapper=wrapper, threads=t,
-                                      **base) for t in threads]
-                        hi = [cellval(rows, fhi, wrapper=wrapper, threads=t,
-                                      **base) for t in threads]
-                        bx = [i for i in xs if lo[i] == lo[i] and hi[i] == hi[i]]
-                        if bx:
-                            ax.fill_between(bx, [lo[i] for i in bx],
-                                            [hi[i] for i in bx],
-                                            color=TIER_COLOR[label], alpha=0.18,
-                                            lw=0)
-            ax.set_yscale("log")
-            cat_axis(ax, [int(t) for t in threads])
-            if ri == 0:
-                ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
-            if ri == len(metrics) - 1:
-                ax.set_xlabel("threads")
-            if ci == 0:
-                band = "rep min/max band" if has_band else "median only"
-                ax.set_ylabel(f"{mlabel} (ns)\n[{band}]")
-    axes[0][0].legend(fontsize=8, frameon=False)
-    fig.suptitle(f"Metric stability: p99.9 rep bands overlap across tiers — the "
-                 f"verdict rides on noise; p99 bands stay tight and separate "
-                 f"(multi alloc, flow={FLOW}, cap={CAP}, dcap={DCAP}, {MIX}, "
-                 f"handoff={HANDOFF:g}%)", fontsize=10)
-    finish(fig, out)
-
-
 def fig_speedup_heatmap(rows, out, classes, op, machine):
     """% speed-up vs bare on the pool x threads plane. Rows = size class (base,
     where the cache earns its keep; multi, its weakest class; huge), cols =
-    cached tier. Colour clamped to +/-100% (the upper bound is +100; mag's
-    order-0 losses run far past -100 and are clamped, with the true value
-    annotated). One figure per machine (a heatmap can't overlay them)."""
+    cached tier. One figure per machine."""
     pools = distinct(rows, "pool_frames")
     threads = distinct([r for r in rows if r.get("machine") == machine],
                        "threads")
@@ -384,12 +269,7 @@ def fig_speedup_heatmap(rows, out, classes, op, machine):
 def fig_throughput_heatmap(rows, out, machine):
     """Throughput (Mops/s) speed-up vs bare on the pool x threads plane, rows =
     flow variant (directional / symmetric at the shipping handoff, plus the
-    symmetric 0%-handoff baseline — directional is undefined with no cross-thread
-    transfer), cols = cached tier. Throughput is a cell-level scalar (identical
-    across size classes), so there is no class split. Higher is better; diverging
-    scale (green = beats bare), clamped to +/-150% (depot's high-thread gains run
-    past +100; the true value is annotated). One figure per machine (a heatmap
-    can't overlay them)."""
+    symmetric 0%-handoff baseline), cols = cached tier. One figure per machine."""
     pools = distinct(rows, "pool_frames")
     variants = flow_variants(rows)
     threads = distinct([r for r in rows if r.get("machine") == machine],
@@ -449,13 +329,8 @@ def fig_tuning(rows, machines, style, out, vary, values, fixed):
     (%), vs threads, one colour per `vary`, rows = size class, cols = pool.
     Plotting the ratio to the default cancels the thread/pool magnitude (which
     swamps the knob by ~10x) and leaves only the knob's effect. p99 only — p99.9
-    is too rep-noisy to read a tuning verdict off. Showing all three classes
-    makes the knob's reach explicit: cap moves `base alloc` (the magazine's
-    order-0 class) strongly and leaves multi/huge flat; dcap is modest on all.
-    Error bars (when the CSV carries `p99_min/max_ns`) are the p99 spread across
-    reps, mapped into the same relative frame. lazy only; multiple machines share
-    a panel, distinguished by line style (each relative to its own shipping
-    value)."""
+    is too rep-noisy to read a tuning verdict off. lazy only; multiple machines
+    share a panel."""
     pools = distinct(rows, "pool_frames")
     threads = distinct(rows, "threads")
     ref = CAP if vary == "cap" else DCAP
@@ -541,9 +416,6 @@ def main():
                          free_classes, "free")
     fig_throughput_comparison(rows, machines, style,
                               outdir / "throughput_comparison")
-    fig_metric_stability(rows, machines, style, outdir / "metric_stability")
-    # Heatmaps can't overlay machines, so emit one figure per machine (the file
-    # carries a machine suffix only when there is more than one to disambiguate).
     for m in machines:
         sfx = "" if len(machines) == 1 else f"_{m}"
         fig_speedup_heatmap(rows, outdir / "scaling" / f"speedup_heatmap{sfx}",

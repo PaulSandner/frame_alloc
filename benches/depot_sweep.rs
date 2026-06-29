@@ -398,6 +398,7 @@ fn main() {
                                     per_cap!($alloc, $bty, $buddy, 32);
                                     per_cap!($alloc, $bty, $buddy, 64);
                                     per_cap!($alloc, $bty, $buddy, 128);
+                                    per_cap!($alloc, $bty, $buddy, 256);
                                 }
                             }};
                         }
