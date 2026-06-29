@@ -41,6 +41,7 @@ export DEP_DCAPS="${DEP_DCAPS:-2048}"
 export DEP_MIX="${DEP_MIX:-kernel}"
 export DEP_FLOWS="${DEP_FLOWS:-directional}"
 export DEP_HANDOFF="${DEP_HANDOFF:-50}"
+export DEP_UTIL_CYCLES="${DEP_UTIL_CYCLES:-0}"
 
 run_bench() {
     echo "== depot_sweep util-sweep -> $CSV =="

@@ -21,7 +21,9 @@
 //! `DEP_THREADS`, `DEP_CAPS` (subset of {32,64,128}), `DEP_DCAPS` (subset of
 //! {512,2048,8192}), `DEP_MIX` ({kernel,huge}), `DEP_FLOWS`
 //! ({directional,symmetric}), `DEP_HANDOFF` (directional hand-off %),
-//! `DEP_SYM` (symmetric cross %), `DEP_UTIL_PEAK`, `DEP_PRODUCERS` (producer
+//! `DEP_SYM` (symmetric cross %), `DEP_UTIL_PEAK`, `DEP_UTIL_FLOOR` (triangle floor,
+//! default 50; must not exceed any swept peak), `DEP_UTIL_CYCLES` (occupancy cycles,
+//! default 4; `0` holds a fixed fill at the peak), `DEP_PRODUCERS` (producer
 //! per-mille, default 500), `DEP_BACKENDS`. Shared: `BENCH_MAX_THREADS`,
 //! `BENCH_CELL_BUDGET_S`, `BENCH_IMPRACTICAL_SKIP`.
 //!
@@ -128,6 +130,8 @@ fn main() {
     let death = env_usize("DEP_DEATH", 30);
     let ram_cap = env_usize("DEP_RAM_CAP", DEFAULT_RAM_CAP_FRAMES);
     let producers = env_usize("DEP_PRODUCERS", 500);
+    let util_floor = env_usize("DEP_UTIL_FLOOR", 50);
+    let util_cycles = env_usize("DEP_UTIL_CYCLES", 4);
 
     let default_pools: Vec<usize> = if smoke {
         vec![SLOW_POOL_CAP]
@@ -242,7 +246,9 @@ fn main() {
                             multi_per_mille: multi,
                             huge_per_mille: huge,
                             death_pct: death,
+                            util_floor_pct: util_floor,
                             util_peak_pct: util_peak,
+                            util_cycles,
                             ..Knobs::default()
                         };
                         let ctx = Cell {

@@ -151,8 +151,7 @@ def fig_contention_control(rows, machines, style, out, wrapper, wlabel, classes,
             if ci == 0:
                 ax.set_ylabel(f"{clabel}\nspeed-up vs bare (%)", fontsize=9)
     axes[0][0].legend(fontsize=6, frameon=False)
-    fig.suptitle(f"Contention control ({backend}, {wlabel} vs bare): the "
-                 f"crossover vanishes at t=1 and grows with cores; lines = fill, "
+    fig.suptitle(f"Contention control ({backend}, {wlabel} vs bare), lines = fill, "
                  f"cols = pool ({wrapper}, directional, kernel, handoff=50%)",
                  fontsize=11)
     finish(fig, out)
