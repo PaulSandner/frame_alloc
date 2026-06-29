@@ -14,7 +14,10 @@ Design rules shared by every figure:
   * colour encodes one discrete knob (tier / cap / dcap);
   * `lazy` is the shipping flush policy, so it is the only one shown;
   * cell-level scalars (peak_fill, alloc_fail, flush_per_huge) are read from a
-    single pinned size class so they are not counted six times.
+    single pinned size class so they are not counted six times;
+  * multiple machines share a line figure (one line style each, machine named in
+    the legend); heatmaps can't overlay, so they emit one figure per machine,
+    file-suffixed with the machine name when there is more than one.
 
 Figures:
 
@@ -80,7 +83,6 @@ MIX = "kernel"
 FLOW = "directional"     # depot's home turf; symmetric gives the same verdict
 HANDOFF = 50.0
 POOL_MID = 65536.0
-THREADS = [1.0, 2.0, 4.0, 8.0]
 CAP_VALS = ["32", "64", "128"]
 DCAP_VALS = ["512", "2048", "8192"]
 
@@ -185,14 +187,12 @@ def finish(fig, out):
     plt.close(fig)
     print(f"wrote {out}.svg / .pdf")
 
-
-# ---------------------------------------------------------------- figures -----
-
 def fig_class_comparison(rows, machines, style, out, classes, op):
     """`op`-side p99 vs threads, one line per tier (bare / mag / depot-lazy),
     faceted by pool, one row per size class (base / multi / huge) — the
     side-by-side tier read at every scale and class."""
     pools = distinct(rows, "pool_frames")
+    threads = distinct(rows, "threads")
     tiers = [("bare", "bare"), ("mag", f"mag-c{CAP}"),
              ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}")]
     fig, axes = plt.subplots(len(classes), len(pools),
@@ -206,11 +206,11 @@ def fig_class_comparison(rows, machines, style, out, classes, op):
                         "handoff_pct": HANDOFF, "pool_frames": pool, "machine": m}
                 for label, wrapper in tiers:
                     ys = [cellval(rows, "p99_ns", wrapper=wrapper, threads=t,
-                                  **base) for t in THREADS]
+                                  **base) for t in threads]
                     lbl = label + (f" · {m}" if len(machines) > 1 else "")
-                    ax.plot(range(len(THREADS)), ys, marker="o", ms=4,
+                    ax.plot(range(len(threads)), ys, marker="o", ms=4,
                             color=TIER_COLOR[label], ls=style[m], label=lbl)
-            cat_axis(ax, [int(t) for t in THREADS])
+            cat_axis(ax, [int(t) for t in threads])
             if ri == 0:
                 ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
             if ri == len(classes) - 1:
@@ -234,6 +234,7 @@ def fig_throughput_comparison(rows, machines, style, out):
     flow direction and the handoff rate move the tier ordering."""
     pools = distinct(rows, "pool_frames")
     variants = flow_variants(rows)
+    threads = distinct(rows, "threads")
     tiers = [("bare", "bare"), ("mag", f"mag-c{CAP}"),
              ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}")]
     fig, axes = plt.subplots(len(variants), len(pools),
@@ -248,11 +249,11 @@ def fig_throughput_comparison(rows, machines, style, out):
                         "machine": m}
                 for label, wrapper in tiers:
                     ys = [cellval(rows, "thrpt_mops", wrapper=wrapper, threads=t,
-                                  **base) for t in THREADS]
+                                  **base) for t in threads]
                     lbl = label + (f" · {m}" if len(machines) > 1 else "")
-                    ax.plot(range(len(THREADS)), ys, marker="o", ms=4,
+                    ax.plot(range(len(threads)), ys, marker="o", ms=4,
                             color=TIER_COLOR[label], ls=style[m], label=lbl)
-            cat_axis(ax, [int(t) for t in THREADS])
+            cat_axis(ax, [int(t) for t in threads])
             if ri == 0:
                 ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
             if ri == len(variants) - 1:
@@ -276,6 +277,7 @@ def fig_metric_stability(rows, machines, style, out):
     columns the top row shows median lines only — already visibly tighter than the
     p99.9 bands below."""
     pools = distinct(rows, "pool_frames")
+    threads = distinct(rows, "threads")
     tiers = [("bare", "bare"), ("mag", f"mag-c{CAP}"),
              ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}")]
     metrics = [("p99", "p99_ns", "p99_min_ns", "p99_max_ns"),
@@ -291,17 +293,17 @@ def fig_metric_stability(rows, machines, style, out):
                 base = {"class": "multi alloc", "flow": FLOW, "mix": MIX,
                         "handoff_pct": HANDOFF, "pool_frames": pool, "machine": m}
                 for label, wrapper in tiers:
-                    xs = range(len(THREADS))
+                    xs = range(len(threads))
                     med = [cellval(rows, fmed, wrapper=wrapper, threads=t, **base)
-                           for t in THREADS]
+                           for t in threads]
                     lbl = label + (f" · {m}" if len(machines) > 1 else "")
                     ax.plot(xs, med, marker="o", ms=4, color=TIER_COLOR[label],
                             ls=style[m], label=lbl)
                     if has_band:
                         lo = [cellval(rows, flo, wrapper=wrapper, threads=t,
-                                      **base) for t in THREADS]
+                                      **base) for t in threads]
                         hi = [cellval(rows, fhi, wrapper=wrapper, threads=t,
-                                      **base) for t in THREADS]
+                                      **base) for t in threads]
                         bx = [i for i in xs if lo[i] == lo[i] and hi[i] == hi[i]]
                         if bx:
                             ax.fill_between(bx, [lo[i] for i in bx],
@@ -309,7 +311,7 @@ def fig_metric_stability(rows, machines, style, out):
                                             color=TIER_COLOR[label], alpha=0.18,
                                             lw=0)
             ax.set_yscale("log")
-            cat_axis(ax, [int(t) for t in THREADS])
+            cat_axis(ax, [int(t) for t in threads])
             if ri == 0:
                 ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
             if ri == len(metrics) - 1:
@@ -325,25 +327,27 @@ def fig_metric_stability(rows, machines, style, out):
     finish(fig, out)
 
 
-def fig_speedup_heatmap(rows, out, classes, op):
+def fig_speedup_heatmap(rows, out, classes, op, machine):
     """% speed-up vs bare on the pool x threads plane. Rows = size class (base,
     where the cache earns its keep; multi, its weakest class; huge), cols =
     cached tier. Colour clamped to +/-100% (the upper bound is +100; mag's
     order-0 losses run far past -100 and are clamped, with the true value
-    annotated). Medians across machines."""
+    annotated). One figure per machine (a heatmap can't overlay them)."""
     pools = distinct(rows, "pool_frames")
+    threads = distinct([r for r in rows if r.get("machine") == machine],
+                       "threads")
     tiers = [("mag", f"mag-c{CAP}"),
              ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}")]
-    base = {"flow": FLOW, "mix": MIX, "handoff_pct": HANDOFF}
+    base = {"flow": FLOW, "mix": MIX, "handoff_pct": HANDOFF, "machine": machine}
     fig, axes = plt.subplots(len(classes), len(tiers),
                              figsize=(4.2 * len(tiers), 3.4 * len(classes)),
                              squeeze=False)
     for ri, cls in enumerate(classes):
         for ci, (label, wrapper) in enumerate(tiers):
             ax = axes[ri][ci]
-            g = np.full((len(pools), len(THREADS)), nan)
+            g = np.full((len(pools), len(threads)), nan)
             for pi, pool in enumerate(pools):
-                for ti, t in enumerate(THREADS):
+                for ti, t in enumerate(threads):
                     b = cellval(rows, "p99_ns", wrapper="bare",
                                 pool_frames=pool, threads=t, **{"class": cls},
                                 **base)
@@ -353,8 +357,8 @@ def fig_speedup_heatmap(rows, out, classes, op):
                     if b and v == v and b == b:
                         g[pi][ti] = 100.0 * (b - v) / b
             im = ax.imshow(g, cmap="RdYlGn", vmin=-100, vmax=100, aspect="auto")
-            ax.set_xticks(range(len(THREADS)))
-            ax.set_xticklabels([int(t) for t in THREADS])
+            ax.set_xticks(range(len(threads)))
+            ax.set_xticklabels([int(t) for t in threads])
             ax.set_yticks(range(len(pools)))
             ax.set_yticklabels([int(p) for p in pools])
             if ri == len(classes) - 1:
@@ -362,7 +366,7 @@ def fig_speedup_heatmap(rows, out, classes, op):
             ax.set_ylabel(f"{cls}\npool (frames)")
             ax.set_title(label, fontsize=9)
             for pi in range(len(pools)):
-                for ti in range(len(THREADS)):
+                for ti in range(len(threads)):
                     val = g[pi][ti]
                     if val == val:
                         ax.text(ti, pi, f"{val:+.0f}", ha="center", va="center",
@@ -372,21 +376,24 @@ def fig_speedup_heatmap(rows, out, classes, op):
                          label="speed-up vs bare (%)")
     fig.suptitle(f"Speed-up vs bare on the pool x threads plane "
                  f"({op} p99, cap={CAP}, dcap={DCAP}, flow={FLOW}, "
-                 f"handoff={HANDOFF:g}%, {MIX}); colour clamped to +/-100%",
-                 fontsize=11)
+                 f"handoff={HANDOFF:g}%, {MIX}, {machine}); "
+                 f"colour clamped to +/-100%", fontsize=11)
     finish(fig, out)
 
 
-def fig_throughput_heatmap(rows, out):
+def fig_throughput_heatmap(rows, out, machine):
     """Throughput (Mops/s) speed-up vs bare on the pool x threads plane, rows =
     flow variant (directional / symmetric at the shipping handoff, plus the
     symmetric 0%-handoff baseline — directional is undefined with no cross-thread
     transfer), cols = cached tier. Throughput is a cell-level scalar (identical
     across size classes), so there is no class split. Higher is better; diverging
     scale (green = beats bare), clamped to +/-150% (depot's high-thread gains run
-    past +100; the true value is annotated). Medians across machines."""
+    past +100; the true value is annotated). One figure per machine (a heatmap
+    can't overlay them)."""
     pools = distinct(rows, "pool_frames")
     variants = flow_variants(rows)
+    threads = distinct([r for r in rows if r.get("machine") == machine],
+                       "threads")
     tiers = [("mag", f"mag-c{CAP}"),
              ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}")]
     clamp = 150.0
@@ -395,12 +402,12 @@ def fig_throughput_heatmap(rows, out):
                              squeeze=False)
     for ri, (flow, handoff) in enumerate(variants):
         base = {"class": "multi alloc", "flow": flow, "mix": MIX,
-                "handoff_pct": handoff}
+                "handoff_pct": handoff, "machine": machine}
         for ci, (label, wrapper) in enumerate(tiers):
             ax = axes[ri][ci]
-            g = np.full((len(pools), len(THREADS)), nan)
+            g = np.full((len(pools), len(threads)), nan)
             for pi, pool in enumerate(pools):
-                for ti, t in enumerate(THREADS):
+                for ti, t in enumerate(threads):
                     b = cellval(rows, "thrpt_mops", wrapper="bare",
                                 pool_frames=pool, threads=t, **base)
                     v = cellval(rows, "thrpt_mops", wrapper=wrapper,
@@ -409,8 +416,8 @@ def fig_throughput_heatmap(rows, out):
                         g[pi][ti] = 100.0 * (v - b) / b
             im = ax.imshow(g, cmap="RdYlGn", vmin=-clamp, vmax=clamp,
                            aspect="auto")
-            ax.set_xticks(range(len(THREADS)))
-            ax.set_xticklabels([int(t) for t in THREADS])
+            ax.set_xticks(range(len(threads)))
+            ax.set_xticklabels([int(t) for t in threads])
             ax.set_yticks(range(len(pools)))
             ax.set_yticklabels([int(p) for p in pools])
             if ri == len(variants) - 1:
@@ -419,7 +426,7 @@ def fig_throughput_heatmap(rows, out):
             if ri == 0:
                 ax.set_title(label, fontsize=9)
             for pi in range(len(pools)):
-                for ti in range(len(THREADS)):
+                for ti in range(len(threads)):
                     val = g[pi][ti]
                     if val == val:
                         ax.text(ti, pi, f"{val:+.0f}", ha="center", va="center",
@@ -428,15 +435,16 @@ def fig_throughput_heatmap(rows, out):
             fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04,
                          label="throughput vs bare (%)")
     fig.suptitle(f"Throughput speed-up vs bare on the pool x threads plane "
-                 f"(cap={CAP}, dcap={DCAP}, {MIX}); rows = flow variant; "
-                 f"colour clamped to +/-{clamp:.0f}%", fontsize=11)
+                 f"(cap={CAP}, dcap={DCAP}, {MIX}, {machine}); "
+                 f"rows = flow variant; colour clamped to +/-{clamp:.0f}%",
+                 fontsize=11)
     finish(fig, out)
 
 
 TUNING_CLASSES = ["base alloc", "multi alloc", "huge alloc"]
 
 
-def fig_tuning(rows, out, vary, values, fixed):
+def fig_tuning(rows, machines, style, out, vary, values, fixed):
     """Tuning sensitivity: **p99** latency *relative to the shipping `vary` value*
     (%), vs threads, one colour per `vary`, rows = size class, cols = pool.
     Plotting the ratio to the default cancels the thread/pool magnitude (which
@@ -445,9 +453,11 @@ def fig_tuning(rows, out, vary, values, fixed):
     makes the knob's reach explicit: cap moves `base alloc` (the magazine's
     order-0 class) strongly and leaves multi/huge flat; dcap is modest on all.
     Error bars (when the CSV carries `p99_min/max_ns`) are the p99 spread across
-    reps, mapped into the same relative frame. lazy only; medians across
-    machines."""
+    reps, mapped into the same relative frame. lazy only; multiple machines share
+    a panel, distinguished by line style (each relative to its own shipping
+    value)."""
     pools = distinct(rows, "pool_frames")
+    threads = distinct(rows, "threads")
     ref = CAP if vary == "cap" else DCAP
     colour = shades(values, "viridis" if vary == "cap" else "plasma")
     has_err = any(r.get("p99_min_ns") is not None for r in rows)
@@ -459,41 +469,45 @@ def fig_tuning(rows, out, vary, values, fixed):
     for ri, cls in enumerate(TUNING_CLASSES):
         for ci, pool in enumerate(pools):
             ax = axes[ri][ci]
+            for mach in machines:
 
-            def col(v, field, cls=cls, pool=pool):
-                pin = dict(tier="depot", flush="lazy", mix=MIX, flow=FLOW,
-                           handoff_pct=HANDOFF, pool_frames=pool, **{vary: v},
-                           **fixed)
-                pin["class"] = cls
-                return [cellval(rows, field, threads=t, **pin) for t in THREADS]
+                def col(v, field, cls=cls, pool=pool, mach=mach):
+                    pin = dict(tier="depot", flush="lazy", mix=MIX, flow=FLOW,
+                               handoff_pct=HANDOFF, pool_frames=pool,
+                               machine=mach, **{vary: v}, **fixed)
+                    pin["class"] = cls
+                    return [cellval(rows, field, threads=t, **pin)
+                            for t in threads]
 
-            base = col(ref, "p99_ns")
-            for v in values:
-                med = col(v, "p99_ns")
-                lo = col(v, "p99_min_ns") if has_err else [nan] * len(THREADS)
-                hi = col(v, "p99_max_ns") if has_err else [nan] * len(THREADS)
-                xs, ys, elo, ehi = [], [], [], []
-                for i, (b, m, l, h) in enumerate(zip(base, med, lo, hi)):
-                    if not (b and m == m and b == b):
-                        continue
-                    r = 100.0 * (m / b - 1.0)
-                    xs.append(i)
-                    ys.append(r)
-                    if l == l and h == h:
-                        elo.append(r - 100.0 * (l / b - 1.0))
-                        ehi.append(100.0 * (h / b - 1.0) - r)
+                base = col(ref, "p99_ns")
+                for v in values:
+                    med = col(v, "p99_ns")
+                    lo = col(v, "p99_min_ns") if has_err else [nan] * len(threads)
+                    hi = col(v, "p99_max_ns") if has_err else [nan] * len(threads)
+                    xs, ys, elo, ehi = [], [], [], []
+                    for i, (b, mv, l, h) in enumerate(zip(base, med, lo, hi)):
+                        if not (b and mv == mv and b == b):
+                            continue
+                        rr = 100.0 * (mv / b - 1.0)
+                        xs.append(i)
+                        ys.append(rr)
+                        if l == l and h == h:
+                            elo.append(rr - 100.0 * (l / b - 1.0))
+                            ehi.append(100.0 * (h / b - 1.0) - rr)
+                        else:
+                            elo.append(0.0)
+                            ehi.append(0.0)
+                    lbl = f"{vary}={v}" + (f" · {mach}" if len(machines) > 1
+                                           else "")
+                    if any(e > 0 for e in elo + ehi):
+                        ax.errorbar(xs, ys, yerr=[elo, ehi], marker="o", ms=4,
+                                    color=colour[v], ls=style[mach], capsize=2,
+                                    elinewidth=0.8, label=lbl)
                     else:
-                        elo.append(0.0)
-                        ehi.append(0.0)
-                if any(e > 0 for e in elo + ehi):
-                    ax.errorbar(xs, ys, yerr=[elo, ehi], marker="o", ms=4,
-                                color=colour[v], capsize=2, elinewidth=0.8,
-                                label=f"{vary}={v}")
-                else:
-                    ax.plot(xs, ys, marker="o", ms=4, color=colour[v],
-                            label=f"{vary}={v}")
+                        ax.plot(xs, ys, marker="o", ms=4, color=colour[v],
+                                ls=style[mach], label=lbl)
             ax.axhline(0, color="#888", lw=1, ls="--")
-            cat_axis(ax, [int(t) for t in THREADS])
+            cat_axis(ax, [int(t) for t in threads])
             if ri == 0:
                 ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
             if ri == len(TUNING_CLASSES) - 1:
@@ -528,15 +542,21 @@ def main():
     fig_throughput_comparison(rows, machines, style,
                               outdir / "throughput_comparison")
     fig_metric_stability(rows, machines, style, outdir / "metric_stability")
-    fig_speedup_heatmap(rows, outdir / "scaling" / "speedup_heatmap",
-                        alloc_classes, "alloc")
-    fig_speedup_heatmap(rows, outdir / "scaling" / "speedup_free_heatmap",
-                        free_classes, "free")
-    fig_throughput_heatmap(rows, outdir / "scaling" / "throughput_heatmap")
-    fig_tuning(rows, outdir / "tuning" / "cap_sweep", "cap", CAP_VALS,
-               {"dcap": DCAP})
-    fig_tuning(rows, outdir / "tuning" / "dcap_sweep", "dcap", DCAP_VALS,
-               {"cap": CAP})
+    # Heatmaps can't overlay machines, so emit one figure per machine (the file
+    # carries a machine suffix only when there is more than one to disambiguate).
+    for m in machines:
+        sfx = "" if len(machines) == 1 else f"_{m}"
+        fig_speedup_heatmap(rows, outdir / "scaling" / f"speedup_heatmap{sfx}",
+                            alloc_classes, "alloc", m)
+        fig_speedup_heatmap(rows,
+                            outdir / "scaling" / f"speedup_free_heatmap{sfx}",
+                            free_classes, "free", m)
+        fig_throughput_heatmap(rows,
+                               outdir / "scaling" / f"throughput_heatmap{sfx}", m)
+    fig_tuning(rows, machines, style, outdir / "tuning" / "cap_sweep", "cap",
+               CAP_VALS, {"dcap": DCAP})
+    fig_tuning(rows, machines, style, outdir / "tuning" / "dcap_sweep", "dcap",
+               DCAP_VALS, {"cap": CAP})
 
 
 if __name__ == "__main__":

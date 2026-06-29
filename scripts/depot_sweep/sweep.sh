@@ -13,11 +13,11 @@
 #   echo 1 | sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo
 #   echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
 #
-# Run all steps:     ./scripts/depot_sweep/calibrate.sh            (or: all)
-# Re-derive only:    ./scripts/depot_sweep/calibrate.sh data       (meta + plot)
-# One step:          ./scripts/depot_sweep/calibrate.sh bench|meta|plot
-# Override machine:  MACHINE=desktop ./scripts/depot_sweep/calibrate.sh all
-# Quick smoke:       DEP_PROFILE=smoke ./scripts/depot_sweep/calibrate.sh bench
+# Run all steps:     ./scripts/depot_sweep/sweep.sh            (or: all)
+# Re-derive only:    ./scripts/depot_sweep/sweep.sh data       (meta + plot)
+# One step:          ./scripts/depot_sweep/sweep.sh bench|meta|plot
+# Override machine:  MACHINE=desktop ./scripts/depot_sweep/sweep.sh all
+# Quick smoke:       DEP_PROFILE=smoke ./scripts/depot_sweep/sweep.sh bench
 #
 # Honors every DEP_* knob (see benches/depot_sweep.rs) and BENCH_MAX_THREADS /
 # BENCH_CELL_BUDGET_S.
