@@ -44,7 +44,7 @@ export DEP_HANDOFF="${DEP_HANDOFF:-50}"
 
 run_bench() {
     echo "== depot_sweep util-sweep -> $CSV =="
-    echo "   backends=$DEP_BACKENDS pools=$DEP_POOLS util=$DEP_UTIL_PEAK threads=$DEP_THREADS"
+    echo "   backends=$DEP_BACKENDS pools=$DEP_POOLS util=$DEP_UTIL_PEAK"
     mkdir -p "$DATA"
     DEP_FORMAT=csv cargo bench --features stats --bench depot_sweep > "$CSV"
     echo "   $(($(wc -l < "$CSV") - 1)) rows  [machine: $MACHINE]"
@@ -71,7 +71,7 @@ case "${1:-all}" in
         echo "depot_util artifacts written for machine: $MACHINE"
         ;;
     *)
-        echo "usage: $0 [all|data|bench|meta|plot]   (env: MACHINE, DEP_*, BENCH_MAX_THREADS)" >&2
+        echo "usage: $0 [all|data|bench|meta|plot]   (env: MACHINE, DEP_*)" >&2
         exit 2
         ;;
 esac
