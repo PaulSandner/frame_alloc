@@ -2,12 +2,12 @@
   "benchmark": "depot_util",
   "machine": "zen4",
   "hostname": "zen4-students",
-  "timestamp_utc": "2026-06-29T13:17:40+00:00",
+  "timestamp_utc": "2026-06-29T14:58:51+00:00",
   "git": {
-    "commit": "58a09561afe5537be14a8f1d0f2374f75f785fac",
+    "commit": "ecdcdef256283f41cf6ced1df75cee9601078a0b",
     "branch": "beches_draft",
     "dirty": true,
-    "describe": "58a0956"
+    "describe": "ecdcdef-dirty"
   },
   "toolchain": {
     "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
@@ -45,7 +45,7 @@
     "DEP_MIX": "kernel",
     "DEP_BACKENDS": "summary,freelist,bitmap",
     "DEP_DCAPS": "2048",
-    "DEP_THREADS": "1,2,4,8",
+    "DEP_UTIL_CYCLES": "0",
     "DEP_FLOWS": "directional",
     "DEP_CAPS": "128"
   },

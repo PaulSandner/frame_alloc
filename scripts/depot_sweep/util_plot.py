@@ -61,9 +61,6 @@ def cell_speedup(rows, wrapper, backend, pool, threads, util, machine, cls,
         return nan
     return 100.0 * (v - b) / b if higher_better else 100.0 * (b - v) / b
 
-
-# ---------------------------------------------------------------- figures -----
-
 def fig_crossover_heatmap(rows, out, wrapper, wlabel, classes, metric,
                           higher_better, op, machine, clamp):
     """Speed-up vs bare as one heatmap per backend (cols), faceted by size class
@@ -114,9 +111,9 @@ def fig_crossover_heatmap(rows, out, wrapper, wlabel, classes, metric,
             fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04,
                          label="speed-up vs bare (%)")
     fig.suptitle(f"{wlabel} crossover ({op}): speed-up vs bare over threads x "
-                 f"(pool x fill) corners, one heatmap per backend "
-                 f"({wrapper}, directional, kernel, handoff=50%, {machine}); "
-                 f"colour clamped to +/-{clamp:.0f}%", fontsize=11)
+                 f"(pool x fill) corners "
+                 f"({wrapper}, directional, kernel, handoff=50%, {machine}); ",
+                 fontsize=11)
     finish(fig, out)
 
 
