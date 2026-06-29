@@ -206,7 +206,7 @@ fn target_frames(
     } else {
         2.0 * (1.0 - frac)
     };
-    let pct = floor as f64 + (peak - floor) as f64 * tri;
+    let pct = floor as f64 + (peak as f64 - floor as f64) * tri;
     (cap as f64 * pct / 100.0) as usize
 }
 
