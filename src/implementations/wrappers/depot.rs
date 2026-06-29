@@ -256,22 +256,36 @@ impl<
         mag.push(addr);
     }
 
-    /// Return up to `want` depot-cached frames to the backend. Returns the number drained.
+    /// Return up to `want` depot-cached frames to the backend. Drained in `CAP`-sized
+    /// sub-batches. Returns the number drained.
     fn drain_chunk(&self, want: usize) -> usize {
         let mut moved = 0;
-        {
-            let mut depot = self.depot.lock();
-            while moved < want {
-                match depot.pop() {
-                    Some(addr) => {
-                        // SAFETY: addr was handed out by the backend as a (base, 1)
-                        // frame and is owned by the depot until drained here.
-                        unsafe { self.backend.deallocate_physical(self.base_frame, N1, addr) };
-                        moved += 1;
+        let mut batch = [0usize; CAP];
+        while moved < want {
+            let take = (want - moved).min(CAP);
+            let n = {
+                let mut depot = self.depot.lock();
+                let mut got = 0;
+                while got < take {
+                    match depot.pop() {
+                        Some(addr) => {
+                            batch[got] = addr;
+                            got += 1;
+                        }
+                        None => break,
                     }
-                    None => break,
                 }
+                got
+            };
+            if n == 0 {
+                break;
             }
+            for &addr in &batch[..n] {
+                // SAFETY: addr was handed out by the backend as a (base, 1) frame and
+                // was owned by the depot until popped into `batch` above.
+                unsafe { self.backend.deallocate_physical(self.base_frame, N1, addr) };
+            }
+            moved += n;
         }
         #[cfg(any(feature = "stats", test))]
         self.frames_flushed
