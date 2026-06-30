@@ -9,7 +9,8 @@ straight in. Pure matplotlib + numpy + stdlib csv (no pandas):
     python3 scripts/depot_sweep/plot.py benches/data/depot_sweep/ figures/depot_sweep/
 
 Figures: alloc_comparison, free_comparison, throughput_comparison, scaling/speedup_heatmap,
-        scaling/speedup_free_heatmap, scaling/throughput_heatmap, tuning/cap_sweep, tuning/dcap_sweep
+        scaling/speedup_free_heatmap, scaling/throughput_heatmap, tuning/cap_sweep, tuning/dcap_sweep,
+        tuning/cap_sweep_throughput, tuning/dcap_sweep_throughput
 """
 import csv
 import statistics
@@ -324,24 +325,29 @@ def fig_throughput_heatmap(rows, out, machine):
 TUNING_CLASSES = ["base alloc", "multi alloc", "huge alloc"]
 
 
-def fig_tuning(rows, machines, style, out, vary, values, fixed):
-    """Tuning sensitivity: **p99** latency *relative to the shipping `vary` value*
+def fig_tuning(rows, machines, style, out, vary, values, fixed,
+               metric="p99_ns", metric_label="p99",
+               err_fields=("p99_min_ns", "p99_max_ns"),
+               classes=None):
+    """Tuning sensitivity: `metric` *relative to the shipping `vary` value*
     (%), vs threads, one colour per `vary`, rows = size class, cols = pool.
     Plotting the ratio to the default cancels the thread/pool magnitude (which
     swamps the knob by ~10x) and leaves only the knob's effect. p99 only — p99.9
     is too rep-noisy to read a tuning verdict off. lazy only; multiple machines
     share a panel."""
+    classes = classes if classes is not None else TUNING_CLASSES
     pools = distinct(rows, "pool_frames")
     threads = distinct(rows, "threads")
     ref = CAP if vary == "cap" else DCAP
     colour = shades(values, "viridis" if vary == "cap" else "plasma")
-    has_err = any(r.get("p99_min_ns") is not None for r in rows)
+    has_err = bool(err_fields) and any(
+        r.get(err_fields[0]) is not None for r in rows)
     # No sharey: base-alloc swings far wider than multi/huge, so each facet
     # auto-scales to its own band; the dashed zero line anchors every panel.
-    fig, axes = plt.subplots(len(TUNING_CLASSES), len(pools),
-                             figsize=(3.4 * len(pools), 2.7 * len(TUNING_CLASSES)),
+    fig, axes = plt.subplots(len(classes), len(pools),
+                             figsize=(3.4 * len(pools), 2.7 * len(classes)),
                              squeeze=False, sharex=True)
-    for ri, cls in enumerate(TUNING_CLASSES):
+    for ri, cls in enumerate(classes):
         for ci, pool in enumerate(pools):
             ax = axes[ri][ci]
             for mach in machines:
@@ -354,11 +360,11 @@ def fig_tuning(rows, machines, style, out, vary, values, fixed):
                     return [cellval(rows, field, threads=t, **pin)
                             for t in threads]
 
-                base = col(ref, "p99_ns")
+                base = col(ref, metric)
                 for v in values:
-                    med = col(v, "p99_ns")
-                    lo = col(v, "p99_min_ns") if has_err else [nan] * len(threads)
-                    hi = col(v, "p99_max_ns") if has_err else [nan] * len(threads)
+                    med = col(v, metric)
+                    lo = col(v, err_fields[0]) if has_err else [nan] * len(threads)
+                    hi = col(v, err_fields[1]) if has_err else [nan] * len(threads)
                     xs, ys, elo, ehi = [], [], [], []
                     for i, (b, mv, l, h) in enumerate(zip(base, med, lo, hi)):
                         if not (b and mv == mv and b == b):
@@ -382,19 +388,21 @@ def fig_tuning(rows, machines, style, out, vary, values, fixed):
                         ax.plot(xs, ys, marker="o", ms=4, color=colour[v],
                                 ls=style[mach], label=lbl)
             ax.axhline(0, color="#888", lw=1, ls="--")
+            ax.set_yscale("symlog", linthresh=1)
             cat_axis(ax, [int(t) for t in threads])
             if ri == 0:
                 ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
-            if ri == len(TUNING_CLASSES) - 1:
+            if ri == len(classes) - 1:
                 ax.set_xlabel("threads")
             if ci == 0:
-                ax.set_ylabel(f"{cls}\np99 vs {vary}={ref} (%)", fontsize=9)
+                ax.set_ylabel(f"{cls}\n{metric_label} vs {vary}={ref} (%)",
+                              fontsize=9)
     axes[0][0].legend(fontsize=7, frameon=False)
     fixed_str = ", ".join(f"{k}={val}" for k, val in fixed.items())
-    err = " (bars = p99 rep spread)" if has_err else ""
+    err = f" (bars = {metric_label} rep spread)" if has_err else ""
     fig.suptitle(f"Tuning sweep — {vary} (lazy, {FLOW}, {fixed_str}, {MIX}, "
-                 f"handoff={HANDOFF:g}%); p99 relative to shipping {vary}={ref}"
-                 f"{err}", fontsize=10)
+                 f"handoff={HANDOFF:g}%); {metric_label} relative to shipping "
+                 f"{vary}={ref}{err}", fontsize=10)
     finish(fig, out)
 
 
@@ -429,6 +437,14 @@ def main():
                CAP_VALS, {"dcap": DCAP})
     fig_tuning(rows, machines, style, outdir / "tuning" / "dcap_sweep", "dcap",
                DCAP_VALS, {"cap": CAP})
+    fig_tuning(rows, machines, style,
+               outdir / "tuning" / "cap_sweep_throughput", "cap", CAP_VALS,
+               {"dcap": DCAP}, metric="thrpt_mops", metric_label="throughput",
+               err_fields=None, classes=["multi alloc"])
+    fig_tuning(rows, machines, style,
+               outdir / "tuning" / "dcap_sweep_throughput", "dcap", DCAP_VALS,
+               {"cap": CAP}, metric="thrpt_mops", metric_label="throughput",
+               err_fields=None, classes=["multi alloc"])
 
 
 if __name__ == "__main__":

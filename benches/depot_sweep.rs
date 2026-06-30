@@ -18,7 +18,7 @@
 //! `DEP_PROFILE ∈ {smoke, default, full}` presets the grid; any explicit `DEP_*`
 //! env overrides. Env knobs: `DEP_FORMAT`, `DEP_OPS`, `DEP_OPS_PER_FRAME`,
 //! `DEP_MAX_OPS`, `DEP_REPS`, `DEP_DEATH`, `DEP_RAM_CAP`, `DEP_POOLS`,
-//! `DEP_THREADS`, `DEP_CAPS` (subset of {32,64,128}), `DEP_DCAPS` (subset of
+//! `DEP_THREADS`, `DEP_CAPS` (subset of {32,64,128, 256}), `DEP_DCAPS` (subset of
 //! {512,2048,8192}), `DEP_MIX` ({kernel,huge}), `DEP_FLOWS`
 //! ({directional,symmetric}), `DEP_HANDOFF` (directional hand-off %),
 //! `DEP_SYM` (symmetric cross %), `DEP_UTIL_PEAK`, `DEP_UTIL_FLOOR` (triangle floor,
@@ -150,7 +150,7 @@ fn main() {
     };
 
     // Per-CPU magazine depth and shared depot depth — both first-class axes.
-    let default_caps: Vec<usize> = if smoke { vec![64] } else { vec![32, 64, 128] };
+    let default_caps: Vec<usize> = if smoke { vec![64] } else { vec![32, 64, 128, 256] };
     let caps = parse_list("DEP_CAPS", &default_caps, false);
     let default_dcaps: Vec<usize> = if smoke {
         vec![512, 8192]

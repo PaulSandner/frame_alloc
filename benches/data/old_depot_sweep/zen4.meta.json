@@ -1,13 +1,13 @@
 {
   "benchmark": "depot_sweep",
-  "machine": "zen4_2",
+  "machine": "zen4",
   "hostname": "zen4-students",
-  "timestamp_utc": "2026-06-29T21:48:45+00:00",
+  "timestamp_utc": "2026-06-29T11:29:49+00:00",
   "git": {
-    "commit": "fcf90da8571e0cfcf74b51800a31a2bad47a687e",
+    "commit": "b61563eeb34ca3537845c5b96b2d0bf569f72884",
     "branch": "beches_draft",
     "dirty": true,
-    "describe": "fcf90da"
+    "describe": "b61563e"
   },
   "toolchain": {
     "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
