@@ -5,8 +5,7 @@
 //! Every front-end tier on the **same** curves (CSV grouped by `alloc`):
 //! `bare`, `mag-c<CAP>`, `depot-{lazy,full}-c<CAP>-d<DCAP>`. `CAP` and `DEPOT_CAP`
 //! are first-class axes. The `depot_occ_pct` column is the *did-the-depot-fill*
-//! diagnostic — a flat cap curve is only meaningful once it confirms the cap was
-//! reached. Primary backend `summary`; `freelist` and `bitmap` are opt-in contrasts
+//! diagnostic. Primary backend `summary`; `freelist` and `bitmap` are opt-in contrasts
 //! via `DEP_BACKENDS`.
 //!
 //! Run:
@@ -70,7 +69,7 @@ type DepotT<A, const C: usize, const D: usize, P> =
 /// and `util_peak_pct`.
 const DEP_CSV_HEADER: &str = "alloc,wrapper,pool_frames,threads,mix,flow,handoff_pct,class,\
                               p50_ns,p99_ns,p99_min_ns,p99_max_ns,p999_ns,p999_min_ns,p999_max_ns,max_ns,\
-                              thrpt_mops,hp_success_pct,alloc_fail,peak_fill_pct,\
+                              thrpt_mops,thrpt_min_mops,thrpt_max_mops,hp_success_pct,alloc_fail,peak_fill_pct,\
                               int_frag_bytes,ext_frag_ratio,flush_per_huge,depot_occ_pct,\
                               util_peak_pct";
 
@@ -87,7 +86,7 @@ fn depot_emit(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
         println!(
             "{alloc},{wrapper},{pool},{threads},{mix},{flow},{handoff},{class},\
              {p50},{p99},{p99min},{p99max},{p999},{p999min},{p999max},{max},\
-             {thr:.3},{hp},{afail},{fill:.1},{intf},{extf},{flush},{docc},{upk}",
+             {thr:.3},{thrmin:.3},{thrmax:.3},{hp},{afail},{fill:.1},{intf},{extf},{flush},{docc},{upk}",
             pool = cell.pool,
             threads = cell.threads,
             mix = cell.mix,
@@ -102,6 +101,8 @@ fn depot_emit(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
             p999max = q.p999_max,
             max = q.max,
             thr = agg.thr,
+            thrmin = agg.thr_min,
+            thrmax = agg.thr_max,
             hp = agg.hp,
             afail = agg.afail,
             fill = agg.peak_fill,
@@ -149,8 +150,12 @@ fn main() {
         Err(_) => parse_threads("DEP_THREADS"),
     };
 
-    // Per-CPU magazine depth and shared depot depth — both first-class axes.
-    let default_caps: Vec<usize> = if smoke { vec![64] } else { vec![32, 64, 128, 256] };
+    // Per-CPU magazine depth and shared depot depth.
+    let default_caps: Vec<usize> = if smoke {
+        vec![64]
+    } else {
+        vec![32, 64, 128, 256]
+    };
     let caps = parse_list("DEP_CAPS", &default_caps, false);
     let default_dcaps: Vec<usize> = if smoke {
         vec![512, 8192]
@@ -166,8 +171,7 @@ fn main() {
     let mix_sel = std::env::var("DEP_MIX").unwrap_or_else(|_| default_mix.to_string());
     let mix_active = |m: &str| mix_sel.split(',').map(str::trim).any(|x| x == m);
 
-    // Flow shapes and their hand-off / cross points. Directional is the depot
-    // stressor; symmetric is the control where the depot should collapse onto mag.
+    // Flow shapes and their hand-off / cross points.
     let flow_sel =
         std::env::var("DEP_FLOWS").unwrap_or_else(|_| "directional,symmetric".to_string());
     let flow_active = |f: &str| flow_sel.split(',').map(str::trim).any(|x| x == f);
@@ -315,16 +319,10 @@ fn main() {
                                             None
                                         }
                                     },
-                                    |_a: &DepotT<$bty, $cap, $dcap, $pol>,
-                                     _att: u64|
-                                     -> Option<f64> {
+                                    |_a: &DepotT<$bty, $cap, $dcap, $pol>| -> Option<usize> {
                                         #[cfg(feature = "stats")]
                                         {
-                                            Some(if _att == 0 {
-                                                0.0
-                                            } else {
-                                                _a.frames_flushed() as f64 / _att as f64
-                                            })
+                                            Some(_a.frames_flushed())
                                         }
                                         #[cfg(not(feature = "stats"))]
                                         {

@@ -9,7 +9,8 @@ straight in. Pure matplotlib + numpy + stdlib csv (no pandas):
     python3 scripts/depot_sweep/plot.py benches/data/depot_sweep/ figures/depot_sweep/
 
 Figures: alloc_comparison, free_comparison, throughput_comparison, scaling/speedup_heatmap,
-        scaling/speedup_free_heatmap, scaling/throughput_heatmap, tuning/cap_sweep, tuning/dcap_sweep,
+        scaling/speedup_free_heatmap, scaling/throughput_heatmap, tuning/cap_sweep,
+        tuning/cap_sweep_mag, tuning/dcap_sweep,
         tuning/cap_sweep_throughput, tuning/dcap_sweep_throughput
 """
 import csv
@@ -44,8 +45,8 @@ POOL_MID = 65536.0
 CAP_VALS = ["32", "64", "128"]
 DCAP_VALS = ["512", "2048", "8192"]
 
-FLOW_VARIANTS = [("directional", HANDOFF), ("symmetric", HANDOFF),
-                 ("symmetric", 0.0)]
+FLOW_VARIANTS = [("directional", 100.0), ("directional", HANDOFF),
+                 ("symmetric", HANDOFF), ("symmetric", 0.0)]
 
 
 def parse_wrapper(w):
@@ -328,14 +329,16 @@ TUNING_CLASSES = ["base alloc", "multi alloc", "huge alloc"]
 def fig_tuning(rows, machines, style, out, vary, values, fixed,
                metric="p99_ns", metric_label="p99",
                err_fields=("p99_min_ns", "p99_max_ns"),
-               classes=None):
+               classes=None, tier_pin=None, tier_desc="lazy"):
     """Tuning sensitivity: `metric` *relative to the shipping `vary` value*
     (%), vs threads, one colour per `vary`, rows = size class, cols = pool.
     Plotting the ratio to the default cancels the thread/pool magnitude (which
     swamps the knob by ~10x) and leaves only the knob's effect. p99 only — p99.9
-    is too rep-noisy to read a tuning verdict off. lazy only; multiple machines
-    share a panel."""
+    is too rep-noisy to read a tuning verdict off. `tier_pin` selects the tier
+    (default: depot lazy); multiple machines share a panel."""
     classes = classes if classes is not None else TUNING_CLASSES
+    tier_pin = tier_pin if tier_pin is not None else {"tier": "depot",
+                                                       "flush": "lazy"}
     pools = distinct(rows, "pool_frames")
     threads = distinct(rows, "threads")
     ref = CAP if vary == "cap" else DCAP
@@ -353,9 +356,9 @@ def fig_tuning(rows, machines, style, out, vary, values, fixed,
             for mach in machines:
 
                 def col(v, field, cls=cls, pool=pool, mach=mach):
-                    pin = dict(tier="depot", flush="lazy", mix=MIX, flow=FLOW,
+                    pin = dict(mix=MIX, flow=FLOW,
                                handoff_pct=HANDOFF, pool_frames=pool,
-                               machine=mach, **{vary: v}, **fixed)
+                               machine=mach, **tier_pin, **{vary: v}, **fixed)
                     pin["class"] = cls
                     return [cellval(rows, field, threads=t, **pin)
                             for t in threads]
@@ -395,14 +398,17 @@ def fig_tuning(rows, machines, style, out, vary, values, fixed,
             if ri == len(classes) - 1:
                 ax.set_xlabel("threads")
             if ci == 0:
-                ax.set_ylabel(f"{cls}\n{metric_label} vs {vary}={ref} (%)",
+                prefix = "" if metric == "thrpt_mops" else f"{cls}\n"
+                ax.set_ylabel(f"{prefix}{metric_label} vs {vary}={ref} (%)",
                               fontsize=9)
     axes[0][0].legend(fontsize=7, frameon=False)
-    fixed_str = ", ".join(f"{k}={val}" for k, val in fixed.items())
+    parts = [tier_desc, FLOW]
+    parts += [f"{k}={val}" for k, val in fixed.items()]
+    parts += [MIX, f"handoff={HANDOFF:g}%"]
     err = f" (bars = {metric_label} rep spread)" if has_err else ""
-    fig.suptitle(f"Tuning sweep — {vary} (lazy, {FLOW}, {fixed_str}, {MIX}, "
-                 f"handoff={HANDOFF:g}%); {metric_label} relative to shipping "
-                 f"{vary}={ref}{err}", fontsize=10)
+    fig.suptitle(f"Tuning sweep — {vary} ({', '.join(parts)}); "
+                 f"{metric_label} relative to shipping {vary}={ref}{err}",
+                 fontsize=10)
     finish(fig, out)
 
 
@@ -435,8 +441,12 @@ def main():
                                outdir / "scaling" / f"throughput_heatmap{sfx}", m)
     fig_tuning(rows, machines, style, outdir / "tuning" / "cap_sweep", "cap",
                CAP_VALS, {"dcap": DCAP})
+    fig_tuning(rows, machines, style, outdir / "tuning" / "cap_sweep_mag", "cap",
+               CAP_VALS, {}, tier_pin={"tier": "mag"}, tier_desc="mag")
     fig_tuning(rows, machines, style, outdir / "tuning" / "dcap_sweep", "dcap",
                DCAP_VALS, {"cap": CAP})
+    # thrpt_mops is a whole-run metric (same for every class), so
+    # the `classes` pin only picks one row to plot.
     fig_tuning(rows, machines, style,
                outdir / "tuning" / "cap_sweep_throughput", "cap", CAP_VALS,
                {"dcap": DCAP}, metric="thrpt_mops", metric_label="throughput",

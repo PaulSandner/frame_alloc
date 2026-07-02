@@ -22,7 +22,7 @@ pub const BASE_SEED: u64 = 0x2948_00D2_C991_ED32;
 /// Auto-scaled ops-per-run bounds. These size the **work** (op count) of every
 /// measurement — hence its sample count (quantile stability), its reproducible
 /// paired-seed realisation, and the occupancy a pool reaches — independently of
-/// wall-time. The floor keeps small pools statistically meaningful.
+/// wall-time. 
 pub const MIN_OPS_TOTAL: usize = 200_000;
 pub const MAX_OPS_TOTAL: usize = 4_000_000;
 
@@ -147,8 +147,8 @@ pub struct Cell<'a> {
 /// per data row by [`Row::write`].
 pub const CSV_HEADER: &str = "alloc,wrapper,pool_frames,threads,mix,cross_cpu,class,\
                               p50_ns,p99_ns,p99_min_ns,p99_max_ns,p999_ns,p999_min_ns,p999_max_ns,max_ns,\
-                              thrpt_mops,hp_success_pct,alloc_fail,peak_fill_pct,\
-                              int_frag_bytes,ext_frag_ratio,flush_per_huge";
+                              thrpt_mops,thrpt_min_mops,thrpt_max_mops,hp_success_pct,alloc_fail,peak_fill_pct,\
+                              int_frag_bytes,ext_frag_ratio,flush_per_huge,util_peak_pct";
 
 /// One CSV data row in [`CSV_HEADER`] column order. The pre-formatted string fields
 /// (`hp`/`int_frag`/`ext_frag`/`flush`) carry an empty string where the metric was
@@ -170,18 +170,21 @@ pub struct Row<'a> {
     pub p999_max: u64,
     pub max: u64,
     pub thrpt: f64,
+    pub thrpt_min: f64,
+    pub thrpt_max: f64,
     pub hp: &'a str,
     pub afail: u64,
     pub peak_fill: f64,
     pub int_frag: &'a str,
     pub ext_frag: &'a str,
     pub flush: &'a str,
+    pub util_peak: usize,
 }
 
 impl Row<'_> {
     pub fn write(&self) {
         println!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{},{},{:.1},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{:.3},{:.3},{},{},{:.1},{},{},{},{}",
             self.alloc,
             self.wrapper,
             self.pool,
@@ -198,12 +201,15 @@ impl Row<'_> {
             self.p999_max,
             self.max,
             self.thrpt,
+            self.thrpt_min,
+            self.thrpt_max,
             self.hp,
             self.afail,
             self.peak_fill,
             self.int_frag,
             self.ext_frag,
             self.flush,
+            self.util_peak,
         );
     }
 }
@@ -228,7 +234,10 @@ pub struct ClassQ {
 /// string fields carry an empty string where the metric was not measured.
 pub struct Agg {
     pub per_class: [ClassQ; N_CLASS],
+    /// Throughput (Mops/s): median over reps, plus the rep spread (`thr_min`/`thr_max`).
     pub thr: f64,
+    pub thr_min: f64,
+    pub thr_max: f64,
     pub peak_fill: f64,
     pub hp: String,
     pub afail: u64,
@@ -257,6 +266,8 @@ impl Agg {
                 max: s,
             }),
             thr: 0.0,
+            thr_min: 0.0,
+            thr_max: 0.0,
             peak_fill: 0.0,
             hp: String::new(),
             afail: 0,
@@ -289,12 +300,15 @@ pub fn emit_rows(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
             p999_max: q.p999_max,
             max: q.max,
             thrpt: agg.thr,
+            thrpt_min: agg.thr_min,
+            thrpt_max: agg.thr_max,
             hp: &agg.hp,
             afail: agg.afail,
             peak_fill: agg.peak_fill,
             int_frag: &agg.int_frag,
             ext_frag: &agg.ext_frag,
             flush: &agg.flush,
+            util_peak: cell.k.util_peak_pct,
         }
         .write();
     }
@@ -343,7 +357,7 @@ pub fn snap_none<A>(_a: &A, _live: usize) -> Option<FragSnapshot> {
 }
 
 /// Flush metric for candidates without a depot tier.
-pub fn no_flush<A>(_a: &A, _att: u64) -> Option<f64> {
+pub fn no_flush<A>(_a: &A) -> Option<usize> {
     None
 }
 
@@ -432,9 +446,12 @@ fn report_impractical(alloc: &str, wrapper: &str, budget: Option<std::time::Dura
 /// Drive one candidate (`alloc`/`wrapper`) through `cell.reps` paired-seed reps over
 /// the grid-cell context `cell`, then hand the aggregated [`Agg`] to `emit` (in CSV
 /// mode) for the bench's own column layout. `build` returns a fresh allocator + its
-/// backing region (kept alive for the run); `snap`/`flush` read the frag snapshot
-/// (incl. the optional `depot_occ_pct`) and depot flush volume (both `None` where
-/// unavailable). Use [`emit_rows`] for the canonical [`CSV_HEADER`] schema.
+/// backing region (kept alive for the run); `snap`/`flush` are both read at the
+/// quiescent "done issuing" barrier — the frag snapshot (incl. the optional
+/// `depot_occ_pct`) and the cumulative depot flush count (both `None` where
+/// unavailable) — so neither picks up the untimed teardown drain. `measure` divides
+/// the flush count by the timed huge-page attempts to form `flush_per_huge`. Use
+/// [`emit_rows`] for the canonical [`CSV_HEADER`] schema.
 ///
 /// If a rep's wall time exceeds the per-rep budget ([`cell_budget`], default-on), the
 /// run aborts and the candidate is emitted as impractical ([`Agg::impractical`])
@@ -453,7 +470,7 @@ pub fn measure<A, B, Snap, Flush, Emit>(
     A: PhysicalAllocator + Sync,
     B: Fn() -> (A, Region),
     Snap: Fn(&A, usize) -> Option<FragSnapshot>,
-    Flush: Fn(&A, u64) -> Option<f64>,
+    Flush: Fn(&A) -> Option<usize>,
     Emit: Fn(&Cell, &str, &str, &Agg),
 {
     let Cell {
@@ -488,9 +505,11 @@ pub fn measure<A, B, Snap, Flush, Emit>(
         let seed = splitmix64(BASE_SEED.wrapping_add(rep as u64));
         let (a, region) = build();
         let frag: StdCell<Option<FragSnapshot>> = StdCell::new(None);
+        let flushed: StdCell<Option<usize>> = StdCell::new(None);
         let (mut s, wall, peak, rep_aborted) =
             run_config_with(&a, threads, k, pool, seed, budget, |al, live| {
-                frag.set(snap(al, live))
+                frag.set(snap(al, live));
+                flushed.set(flush(al));
             });
         if rep_aborted {
             note_impractical(alloc, wrapper, pool);
@@ -516,15 +535,20 @@ pub fn measure<A, B, Snap, Flush, Emit>(
                 docc.push(occ);
             }
         }
-        if let Some(f) = flush(&a, att) {
-            flushv.push(f);
+        if let Some(fl) = flushed.get() {
+            flushv.push(if att == 0 {
+                0.0
+            } else {
+                fl as f64 / att as f64
+            });
         }
         afail += s.alloc_fail;
         drop(a);
         drop(region);
     }
 
-    let thr = spread_f(&mut thrpt).median;
+    let thr_spread = spread_f(&mut thrpt);
+    let thr = thr_spread.median;
     let pf = spread_f(&mut fill).median;
     let opt = |v: &mut Vec<f64>, prec: usize| -> String {
         if v.is_empty() {
@@ -568,6 +592,8 @@ pub fn measure<A, B, Snap, Flush, Emit>(
         let agg = Agg {
             per_class,
             thr,
+            thr_min: thr_spread.min,
+            thr_max: thr_spread.max,
             peak_fill: pf,
             hp: hp_s,
             afail,
