@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
 #
-# selection_sweep follow-up: the fill plane.
+# selection_sweep follow-up.
 #
 # The broad sweep.sh holds fill ~constant (util_peak=99) and sweeps the full
-# pool x threads x mix x cross decision grid. This run collapses every
-# second-order axis (one thread count, kernel mix, one cross point) and instead
-# sweeps a 2-D (pool x util_peak) plane at *fixed* occupancy (SEL_UTIL_CYCLES=0)
-# across every backend x {bare, depot}. It isolates how each backend's tail /
-# huge-page success / fragmentation degrades as the pool fills toward OOM — the
-# regime a blended util=99 run hides.
+# pool x threads x mix x cross decision grid. This run collapses
+# second-order axes (kernel mix, one cross point) and instead
+# sweeps a 3-D (pool x util_peak x thread_count) space at *fixed* occupancy
+# (SEL_UTIL_CYCLES=0) across every backend x {bare, depot}.
 #
 # It reuses the selection_sweep bench and writes to its own data dir.
 #
@@ -53,13 +51,12 @@ except Exception:
 export SEL_POOLS="${SEL_POOLS:-16384,32768,65536}"
 export SEL_UTIL_PEAK="${SEL_UTIL_PEAK:-40,60,80,99}"
 export SEL_UTIL_CYCLES="${SEL_UTIL_CYCLES:-0}"
-export SEL_THREADS="${SEL_THREADS:-4}"
 export SEL_MIX="${SEL_MIX:-kernel}"
 export SEL_CROSS="${SEL_CROSS:-20}"
 
 run_bench() {
     echo "== selection_sweep fill-plane -> $CSV =="
-    echo "   pools=$SEL_POOLS util=$SEL_UTIL_PEAK cycles=$SEL_UTIL_CYCLES threads=$SEL_THREADS"
+    echo "   pools=$SEL_POOLS util=$SEL_UTIL_PEAK cycles=$SEL_UTIL_CYCLES"
     mkdir -p "$DATA"
     local log; log="$(mktemp)"
     SEL_FORMAT=csv cargo bench --features stats --bench selection_sweep > "$CSV" 2> >(tee "$log" >&2)

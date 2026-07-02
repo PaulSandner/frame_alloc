@@ -72,7 +72,7 @@ const DEP_CSV_HEADER: &str = "alloc,wrapper,pool_frames,threads,mix,flow,handoff
                               p50_ns,p99_ns,p99_min_ns,p99_max_ns,p999_ns,p999_min_ns,p999_max_ns,max_ns,\
                               thrpt_mops,thrpt_min_mops,thrpt_max_mops,hp_success_pct,alloc_fail,peak_fill_pct,\
                               int_frag_bytes,ext_frag_ratio,flush_per_huge,depot_occ_pct,\
-                              util_peak_pct";
+                              util_peak_pct,int_frag_ratio,frag_index,seq_frames";
 
 /// `emit` for [`measure`]: one row per size class in [`DEP_CSV_HEADER`] order.
 /// `flow`/`handoff_pct` come from the cell's knobs; `CAP`/`DEPOT_CAP`/flush are in
@@ -87,7 +87,8 @@ fn depot_emit(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
         println!(
             "{alloc},{wrapper},{pool},{threads},{mix},{flow},{handoff},{class},\
              {p50},{p99},{p99min},{p99max},{p999},{p999min},{p999max},{max},\
-             {thr:.3},{thrmin:.3},{thrmax:.3},{hp},{afail},{fill:.1},{intf},{extf},{flush},{docc},{upk}",
+             {thr:.3},{thrmin:.3},{thrmax:.3},{hp},{afail},{fill:.1},{intf},{extf},{flush},{docc},{upk},\
+             {intfr},{fragix},{seq}",
             pool = cell.pool,
             threads = cell.threads,
             mix = cell.mix,
@@ -112,6 +113,9 @@ fn depot_emit(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
             flush = agg.flush,
             docc = agg.depot_occ,
             upk = cell.k.util_peak_pct,
+            intfr = agg.int_frag_ratio,
+            fragix = agg.frag_index,
+            seq = agg.seq_frames,
         );
     }
 }
@@ -313,6 +317,7 @@ fn main() {
                                                 f.depot_occ_pct = Some(
                                                     _a.depot_len() as f64 / $dcap as f64 * 100.0,
                                                 );
+                                                f.sequestered_frames = Some(_a.cached_frames());
                                                 f
                                             })
                                         }
@@ -363,7 +368,20 @@ fn main() {
                                                 || MagazineAllocator::new(BASE, <$bty>::new(BASE)),
                                             )
                                         },
-                                        snap_in,
+                                        |_a: &MagT<$bty, $cap>, _live: usize| {
+                                            #[cfg(feature = "stats")]
+                                            {
+                                                snap_in(_a, _live).map(|mut f| {
+                                                    f.sequestered_frames = Some(_a.cached_frames());
+                                                    f
+                                                })
+                                            }
+                                            #[cfg(not(feature = "stats"))]
+                                            {
+                                                let _ = (_a, _live);
+                                                None
+                                            }
+                                        },
                                         no_flush,
                                         depot_emit,
                                     );

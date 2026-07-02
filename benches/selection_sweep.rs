@@ -40,7 +40,7 @@
 //! `SEL_RAM_CAP`, `SEL_MIX`, `SEL_NO_ANCHORS`.
 //! `BENCH_CELL_BUDGET_S` (shared, default 90s; `0` disables):
 //! per-rep wall-time cap; a candidate that exceeds it is recorded as impractical.
-//! `BENCH_IMPRACTICAL_SKIP` (shared, default 3; `0` disables): after a curve is ruled
+//! `BENCH_IMPRACTICAL_SKIP` (shared, default disabled): after a curve is ruled
 //! impractical this many times at a pool, its remaining same-pool cells are
 //! short-circuited to the sentinel without running.
 //!
@@ -75,8 +75,8 @@ use harness::{BenchCpuId, IdentityProv};
 use stats::env_usize;
 use sweep::{
     CAP, CSV_HEADER, Cell, DEFAULT_RAM_CAP_FRAMES, DEPOT_CAP, MAX_OPS_TOTAL, MIN_OPS_TOTAL, SLOTS,
-    SLOW_POOL_CAP, build_in_pool, emit_rows, measure, mk_region, no_flush, parse_list, snap_in,
-    snap_none,
+    SLOW_POOL_CAP, build_in_pool, emit_rows, measure, mk_region, no_flush, parse_list,
+    parse_threads, snap_in, snap_in_frag, snap_none,
 };
 use workload::{BASE, BASE_BYTES, Knobs, ORDERS};
 
@@ -110,9 +110,6 @@ fn run_tlsf<const FLLEN: usize>(cell: &Cell) {
 /// Default pool sizes in 4 KiB base frames: 16 MiB, 256 MiB, 1 GiB, 4 GiB, 64 GiB.
 const DEFAULT_POOLS: [usize; 5] = [1 << 12, 1 << 16, 1 << 18, 1 << 20, 1 << 24];
 
-/// Default concurrency ladder (clamped to the host's logical CPUs and `SLOTS`).
-const DEFAULT_THREADS: [usize; 4] = [1, 2, 4, 8];
-
 fn main() {
     let csv = std::env::var("SEL_FORMAT").as_deref() == Ok("csv");
     let fixed_ops = std::env::var("SEL_OPS")
@@ -132,10 +129,7 @@ fn main() {
     let host = thread::available_parallelism()
         .map(|x| x.get())
         .unwrap_or(8);
-    let threads_list: Vec<usize> = parse_list("SEL_THREADS", &DEFAULT_THREADS, false)
-        .into_iter()
-        .filter(|&t| t <= host.min(SLOTS))
-        .collect();
+    let threads_list = parse_threads("SEL_THREADS");
     let cross_list = parse_list("SEL_CROSS", &[20], true);
     let util_peaks = parse_list("SEL_UTIL_PEAK", &[99], false);
     let util_floor = env_usize("SEL_UTIL_FLOOR", 50);
@@ -218,9 +212,11 @@ fn main() {
                         );
 
                         // `bare` and `depot` over one backend. `$buddy` gates the sparse
-                        // bitmap prefault; `$run` gates the whole backend.
+                        // bitmap prefault; `$bare_snap` is the frag snapshot for the bare
+                        // tier (buddies pass `snap_in_frag` to also emit `frag_index`);
+                        // `$run` gates the whole backend.
                         macro_rules! sweep_backend {
-                            ($alloc:literal, $bty:ty, $buddy:literal, $run:expr) => {{
+                            ($alloc:literal, $bty:ty, $buddy:literal, $bare_snap:path, $run:expr) => {{
                                 if $run {
                                     measure(
                                         &ctx,
@@ -235,7 +231,7 @@ fn main() {
                                                 || <$bty>::new(BASE),
                                             )
                                         },
-                                        snap_in,
+                                        $bare_snap,
                                         no_flush,
                                         emit_rows,
                                     );
@@ -252,7 +248,20 @@ fn main() {
                                                 || DepotAllocator::new(BASE, <$bty>::new(BASE)),
                                             )
                                         },
-                                        snap_in,
+                                        |_a: &Depot<$bty>, _live: usize| {
+                                            #[cfg(feature = "stats")]
+                                            {
+                                                snap_in(_a, _live).map(|mut f| {
+                                                    f.sequestered_frames = Some(_a.cached_frames());
+                                                    f
+                                                })
+                                            }
+                                            #[cfg(not(feature = "stats"))]
+                                            {
+                                                let _ = (_a, _live);
+                                                None
+                                            }
+                                        },
                                         |_a: &Depot<$bty>| -> Option<usize> {
                                             #[cfg(feature = "stats")]
                                             {
@@ -269,12 +278,13 @@ fn main() {
                             }};
                         }
 
-                        // In-crate backends × bare/depot. Buddies run at every pool;
-                        // intrusive backends only within SLOW_POOL_CAP.
-                        sweep_backend!("bitmap", Bitmap, true, true);
-                        sweep_backend!("summary", Summary, true, true);
-                        sweep_backend!("list", List, false, slow_ok);
-                        sweep_backend!("freelist", Flist, false, slow_ok);
+                        // In-crate backends × bare/depot. Buddies run at every pool and
+                        // pass `snap_in_frag` (per-order free counts → `frag_index`);
+                        // intrusive backends run only within SLOW_POOL_CAP.
+                        sweep_backend!("bitmap", Bitmap, true, snap_in_frag, true);
+                        sweep_backend!("summary", Summary, true, snap_in_frag, true);
+                        sweep_backend!("list", List, false, snap_in, slow_ok);
+                        sweep_backend!("freelist", Flist, false, snap_in, slow_ok);
 
                         // External anchors.
                         if anchors {

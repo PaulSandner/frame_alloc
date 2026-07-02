@@ -57,9 +57,9 @@ pub fn cell_budget() -> Option<std::time::Duration> {
 /// pool this many times, [`measure`] stops running it there and emits the sentinel
 /// directly.
 ///
-/// From `BENCH_IMPRACTICAL_SKIP` (default [`DEFAULT_IMPRACTICAL_SKIP`]; `0` disables).
+/// From `BENCH_IMPRACTICAL_SKIP` (default `0` (disabled)).
 /// Keyed per `(alloc, wrapper, pool)`.
-pub const DEFAULT_IMPRACTICAL_SKIP: usize = 3;
+pub const DEFAULT_IMPRACTICAL_SKIP: usize = 0;
 
 fn impractical_skip_threshold() -> usize {
     std::env::var("BENCH_IMPRACTICAL_SKIP")
@@ -148,7 +148,8 @@ pub struct Cell<'a> {
 pub const CSV_HEADER: &str = "alloc,wrapper,pool_frames,threads,mix,cross_cpu,class,\
                               p50_ns,p99_ns,p99_min_ns,p99_max_ns,p999_ns,p999_min_ns,p999_max_ns,max_ns,\
                               thrpt_mops,thrpt_min_mops,thrpt_max_mops,hp_success_pct,alloc_fail,peak_fill_pct,\
-                              int_frag_bytes,ext_frag_ratio,flush_per_huge,util_peak_pct";
+                              int_frag_bytes,ext_frag_ratio,flush_per_huge,util_peak_pct,\
+                              int_frag_ratio,frag_index,seq_frames";
 
 /// One CSV data row in [`CSV_HEADER`] column order. The pre-formatted string fields
 /// (`hp`/`int_frag`/`ext_frag`/`flush`) carry an empty string where the metric was
@@ -179,12 +180,15 @@ pub struct Row<'a> {
     pub ext_frag: &'a str,
     pub flush: &'a str,
     pub util_peak: usize,
+    pub int_frag_ratio: &'a str,
+    pub frag_index: &'a str,
+    pub seq_frames: &'a str,
 }
 
 impl Row<'_> {
     pub fn write(&self) {
         println!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{:.3},{:.3},{},{},{:.1},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{:.3},{:.3},{},{},{:.1},{},{},{},{},{},{},{}",
             self.alloc,
             self.wrapper,
             self.pool,
@@ -210,6 +214,9 @@ impl Row<'_> {
             self.ext_frag,
             self.flush,
             self.util_peak,
+            self.int_frag_ratio,
+            self.frag_index,
+            self.seq_frames,
         );
     }
 }
@@ -247,6 +254,13 @@ pub struct Agg {
     /// Median shared-depot fill (% of `DEPOT_CAP`) over reps; empty for non-depot
     /// candidates.
     pub depot_occ: String,
+    /// Median internal fragmentation as a fraction of occupied bytes.
+    pub int_frag_ratio: String,
+    /// Median external-fragmentation index (free bytes below huge order / free
+    /// bytes); empty for candidates without per-order free counts.
+    pub frag_index: String,
+    /// Median wrapper-sequestered base frames; empty for bare backends.
+    pub seq_frames: String,
 }
 
 impl Agg {
@@ -275,6 +289,9 @@ impl Agg {
             ext_frag: String::new(),
             flush: String::new(),
             depot_occ: String::new(),
+            int_frag_ratio: String::new(),
+            frag_index: String::new(),
+            seq_frames: String::new(),
         }
     }
 }
@@ -309,6 +326,9 @@ pub fn emit_rows(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
             ext_frag: &agg.ext_frag,
             flush: &agg.flush,
             util_peak: cell.k.util_peak_pct,
+            int_frag_ratio: &agg.int_frag_ratio,
+            frag_index: &agg.frag_index,
+            seq_frames: &agg.seq_frames,
         }
         .write();
     }
@@ -334,7 +354,10 @@ pub fn build_in_pool<A: RegionInit>(
     (a, r)
 }
 
-/// Reads `AllocatorStats` at the workload's quiescent barrier.
+/// Reads `AllocatorStats` at the workload's quiescent barrier. `frag_index` and
+/// `sequestered_frames` are left `None`; a candidate whose concrete type exposes
+/// them fills them in its own snap closure (see [`snap_in_frag`] and the depot
+/// snaps in the sweep binaries).
 #[cfg(feature = "stats")]
 pub fn snap_in<A: frame_alloc::AllocatorStats>(a: &A, live: usize) -> Option<FragSnapshot> {
     Some(FragSnapshot {
@@ -343,11 +366,58 @@ pub fn snap_in<A: frame_alloc::AllocatorStats>(a: &A, live: usize) -> Option<Fra
         largest_free_bytes: a.largest_free_bytes(),
         live_frames: live,
         depot_occ_pct: None,
+        sequestered_frames: None,
+        frag_index: None,
     })
 }
 
 #[cfg(not(feature = "stats"))]
 pub fn snap_in<A>(_a: &A, _live: usize) -> Option<FragSnapshot> {
+    None
+}
+
+/// Bench-local: buddy backends that can report their free-block count per order,
+/// so the external-fragmentation index can be computed. Implemented for the two
+/// in-crate buddies that expose `free_stats`.
+#[cfg(feature = "stats")]
+pub trait FreeByOrder {
+    fn free_by_order(&self) -> Vec<usize>;
+}
+
+#[cfg(feature = "stats")]
+impl<const ORDERS: usize> FreeByOrder for frame_alloc::BitmapBuddyAllocator<ORDERS> {
+    fn free_by_order(&self) -> Vec<usize> {
+        self.free_stats().to_vec()
+    }
+}
+
+#[cfg(feature = "stats")]
+impl<const ORDERS: usize, G: frame_alloc::GateConfig> FreeByOrder
+    for frame_alloc::SummaryBuddyAllocator<ORDERS, G>
+{
+    fn free_by_order(&self) -> Vec<usize> {
+        self.free_stats().to_vec()
+    }
+}
+
+/// Like [`snap_in`], additionally filling `frag_index` from the backend's per-order
+/// free counts. Use for bare buddy candidates; the threshold is [`HUGE_ORDER`].
+#[cfg(feature = "stats")]
+pub fn snap_in_frag<A: frame_alloc::AllocatorStats + FreeByOrder>(
+    a: &A,
+    live: usize,
+) -> Option<FragSnapshot> {
+    let mut s = snap_in(a, live)?;
+    s.frag_index = Some(crate::workload::frag_index_from_free(
+        &a.free_by_order(),
+        BASE_BYTES,
+        crate::workload::HUGE_ORDER,
+    ));
+    Some(s)
+}
+
+#[cfg(not(feature = "stats"))]
+pub fn snap_in_frag<A>(_a: &A, _live: usize) -> Option<FragSnapshot> {
     None
 }
 
@@ -490,6 +560,9 @@ pub fn measure<A, B, Snap, Flush, Emit>(
     let mut extf: Vec<f64> = Vec::new();
     let mut flushv: Vec<f64> = Vec::new();
     let mut docc: Vec<f64> = Vec::new();
+    let mut intfr: Vec<f64> = Vec::new();
+    let mut fragix: Vec<f64> = Vec::new();
+    let mut seqf: Vec<f64> = Vec::new();
     let mut afail: u64 = 0;
 
     if impractical_short_circuit(alloc, wrapper, pool) {
@@ -531,8 +604,15 @@ pub fn measure<A, B, Snap, Flush, Emit>(
         if let Some(fr) = frag.get() {
             intf.push(fr.internal_frag_bytes() as f64);
             extf.push(fr.external_frag_ratio());
+            intfr.push(fr.internal_frag_ratio());
             if let Some(occ) = fr.depot_occ_pct {
                 docc.push(occ);
+            }
+            if let Some(fi) = fr.frag_index {
+                fragix.push(fi);
+            }
+            if let Some(seq) = fr.sequestered_frames {
+                seqf.push(seq as f64);
             }
         }
         if let Some(fl) = flushed.get() {
@@ -564,6 +644,9 @@ pub fn measure<A, B, Snap, Flush, Emit>(
     let extf_s = opt(&mut extf, 4);
     let flush_s = opt(&mut flushv, 1);
     let docc_s = opt(&mut docc, 1);
+    let intfr_s = opt(&mut intfr, 4);
+    let fragix_s = opt(&mut fragix, 4);
+    let seqf_s = opt(&mut seqf, 0);
 
     let per_class: [ClassQ; N_CLASS] = core::array::from_fn(|c| {
         let run = &cls[c];
@@ -601,6 +684,9 @@ pub fn measure<A, B, Snap, Flush, Emit>(
             ext_frag: extf_s,
             flush: flush_s,
             depot_occ: docc_s,
+            int_frag_ratio: intfr_s,
+            frag_index: fragix_s,
+            seq_frames: seqf_s,
         };
         emit(cell, alloc, wrapper, &agg);
     }

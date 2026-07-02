@@ -25,6 +25,14 @@ harness = false
 name = "depot_sweep"
 harness = false
 
+[[bench]]
+name = "footprint"
+harness = false
+
+[[bench]]
+name = "fragmentation"
+harness = false
+
 [dependencies]
 
 [lints.rust]

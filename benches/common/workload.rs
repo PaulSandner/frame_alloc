@@ -13,6 +13,9 @@ pub const BASE_BYTES: usize = 1 << 12;
 pub const ORDERS: usize = 10; // order 9 = 4 KiB << 9 = 2 MiB (one huge page)
 pub const HUGE_FRAMES: usize = 1 << (ORDERS - 1); // 512 base frames per 2 MiB page
 
+/// Buddy order (in base-frame units) of the largest *requestable* page.
+pub const HUGE_ORDER: usize = (LARGE.log2() - BASE.log2()) as usize;
+
 pub const UTIL_FLOOR_PCT: usize = 50;
 pub const UTIL_PEAK_PCT: usize = 99;
 pub const UTIL_CYCLES: usize = 4;
@@ -156,17 +159,26 @@ impl Samples {
 /// Snapshot of allocator occupancy taken at the quiescent "done issuing" barrier,
 /// with all allocations still live and no thread mutating. The caller fills this
 /// from `AllocatorStats` (which is non-linearizable, hence the quiescence
-/// requirement); `live_frames` is the workload's own count of outstanding base
-/// frames, so `internal_frag = (total - free) - live_frames * BASE_BYTES`.
+/// requirement).
 #[derive(Clone, Copy, Default)]
 pub struct FragSnapshot {
     pub total_bytes: usize,
     pub free_bytes: usize,
     pub largest_free_bytes: usize,
+    /// The workload's own count of outstanding base frames, so
+    /// `internal_frag = (total - free) - live_frames * BASE_BYTES`.
     pub live_frames: usize,
     /// Shared-depot fill as a percent of `DEPOT_CAP`, for the depot tiers only
     /// (`None` for every other candidate).
     pub depot_occ_pct: Option<f64>,
+    /// Base frames a wrapper is holding in its per-CPU magazines + shared depot at
+    /// the snapshot. `None` for bare backends.
+    pub sequestered_frames: Option<usize>,
+    /// External-fragmentation index: fraction of free bytes sitting in blocks *too
+    /// small* to satisfy a huge-page request. 0.0 = all free memory is huge-usable; 1.0 = none
+    /// is. Needs per-order free counts, so `Some` only for the buddy backends that
+    /// expose them (`None` otherwise).
+    pub frag_index: Option<f64>,
 }
 
 impl FragSnapshot {
@@ -174,6 +186,16 @@ impl FragSnapshot {
     pub fn internal_frag_bytes(&self) -> usize {
         let occupied = self.total_bytes.saturating_sub(self.free_bytes);
         occupied.saturating_sub(self.live_frames * BASE_BYTES)
+    }
+    /// Internal fragmentation as a fraction of *occupied* bytes: the share of what
+    /// the allocator considers handed-out that is rounding waste rather than
+    /// requested payload. 0.0 when nothing is occupied.
+    pub fn internal_frag_ratio(&self) -> f64 {
+        let occupied = self.total_bytes.saturating_sub(self.free_bytes);
+        if occupied == 0 {
+            return 0.0;
+        }
+        self.internal_frag_bytes() as f64 / occupied as f64
     }
     /// External fragmentation: fraction of free memory *not* in the largest run.
     /// 0.0 = one contiguous free block; 1.0 = free memory shattered into fragments.
@@ -183,6 +205,26 @@ impl FragSnapshot {
         }
         1.0 - self.largest_free_bytes as f64 / self.free_bytes as f64
     }
+}
+
+/// External-fragmentation index from a buddy's per-order free-block counts:
+/// `free_by_order[k]` free blocks of `base_bytes << k` bytes each. Returns the
+/// fraction of total free bytes held in blocks *below* `huge_order`. 0.0 when no free
+/// memory sits below `huge_order`; 0.0 too when nothing is free.
+pub fn frag_index_from_free(free_by_order: &[usize], base_bytes: usize, huge_order: usize) -> f64 {
+    let mut free = 0u128;
+    let mut unusable = 0u128;
+    for (k, &count) in free_by_order.iter().enumerate() {
+        let bytes = (count as u128) * ((base_bytes as u128) << k);
+        free += bytes;
+        if k < huge_order {
+            unusable += bytes;
+        }
+    }
+    if free == 0 {
+        return 0.0;
+    }
+    unusable as f64 / free as f64
 }
 
 /// Triangle-wave (or fixed) occupancy target in frames. `cycles == 0` => hold at
