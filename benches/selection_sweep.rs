@@ -278,12 +278,14 @@ fn main() {
                             }};
                         }
 
-                        // In-crate backends × bare/depot. Buddies run at every pool and
-                        // pass `snap_in_frag` (per-order free counts → `frag_index`);
-                        // intrusive backends run only within SLOW_POOL_CAP.
+                        // In-crate backends × bare/depot. All three buddies pass
+                        // `snap_in_frag` (per-order free counts → `frag_index`); the
+                        // bitmap/summary buddies run at every pool, while the
+                        // intrusive-metadata backends (list buddy, freelist) run only
+                        // within SLOW_POOL_CAP.
                         sweep_backend!("bitmap", Bitmap, true, snap_in_frag, true);
                         sweep_backend!("summary", Summary, true, snap_in_frag, true);
-                        sweep_backend!("list", List, false, snap_in, slow_ok);
+                        sweep_backend!("list", List, false, snap_in_frag, slow_ok);
                         sweep_backend!("freelist", Flist, false, snap_in, slow_ok);
 
                         // External anchors.

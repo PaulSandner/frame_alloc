@@ -11,20 +11,7 @@ are present we median-fold them. Pure matplotlib + stdlib csv (no pandas):
     python3 scripts/selection_sweep/frag_plot.py \
         benches/data/selection_frag/ figures/selection_frag/
 
-Each figure traces a fragmentation column against achieved occupancy
-(`peak_fill_pct`), one line per allocator, faceted by size-mix (rows) and pool
-(cols):
-
-    external   ext_frag_ratio   — free memory not in the largest run (buddies
-                                   shatter it; the exact freelist stays contiguous)
-    internal   int_frag_ratio   — buddy rounding waste (0 for the exact freelist
-                                   and for the base-only mix)
-    huge_index frag_index       — free bytes stranded below the huge order
-                                   (buddies that expose a per-order histogram:
-                                   bitmap/summary, bare)
-    huge_ok    hp_success_pct   — 2 MiB request success rate (kernel/huge mixes)
-    sequester  seq_frames       — frames the depot holds out of circulation
-                                   (depot-lazy wrapper), as % of the pool
+Figures: external, internal, huge_index, sequester
 """
 import csv
 import statistics
@@ -42,7 +29,7 @@ import matplotlib.pyplot as plt
 NUM = (
     "pool_frames", "threads", "util_peak_pct", "peak_fill_pct",
     "int_frag_bytes", "int_frag_ratio", "ext_frag_ratio", "frag_index",
-    "hp_success_pct", "seq_frames",
+    "seq_frames",
 )
 
 ALLOC_ORDER = ["bitmap", "summary", "list", "freelist"]
@@ -185,11 +172,17 @@ def main():
     outdir.mkdir(parents=True, exist_ok=True)
     rows = load(src)
 
+    # freelist only: it is the one allocator whose largest_free_run is uncapped,
+    # so its ext_frag_ratio is a true contiguity measure. The buddies clamp
+    # largest_free at the max order (2 MiB), pinning their ratio near 1
+    # regardless of fill — an artifact, not fragmentation. Their honest
+    # fragmentation metric is frag_index (see the huge_index figure).
     fig_metric(rows, outdir / "external", "ext_frag_ratio",
                "external fragmentation",
                "External fragmentation vs fill — free memory outside the "
-               "largest contiguous run", "bare", "bare allocator",
-               ylim=(0, 1.02))
+               "largest contiguous run", "bare",
+               "freelist only",
+               allocs=["freelist"], ylim=(0, 1.02))
     fig_metric(rows, outdir / "internal", "int_frag_ratio",
                "internal frag (share of occupied)",
                "Internal fragmentation vs fill — buddy rounding waste as a "
@@ -199,12 +192,7 @@ def main():
                "Huge-order fragmentation index vs fill — free bytes stranded "
                "below the huge order", "bare",
                "bare buddies with a per-order histogram",
-               allocs=["bitmap", "summary"])
-    fig_metric(rows, outdir / "huge_ok", "hp_success_pct",
-               "2 MiB success rate (%)",
-               "Huge-page success rate vs fill — served 2 MiB requests",
-               "bare", "bare allocator", mixes=["kernel", "huge"],
-               ylim=(0, 102))
+               allocs=["bitmap", "summary", "list"])
     fig_metric(rows, outdir / "sequester", "seq_frames",
                "sequestered frames (% of pool)",
                "Depot sequestration vs fill — frames held out of circulation",

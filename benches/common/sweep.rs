@@ -377,7 +377,7 @@ pub fn snap_in<A>(_a: &A, _live: usize) -> Option<FragSnapshot> {
 }
 
 /// Bench-local: buddy backends that can report their free-block count per order,
-/// so the external-fragmentation index can be computed. Implemented for the two
+/// so the external-fragmentation index can be computed. Implemented for the
 /// in-crate buddies that expose `free_stats`.
 #[cfg(feature = "stats")]
 pub trait FreeByOrder {
@@ -394,6 +394,15 @@ impl<const ORDERS: usize> FreeByOrder for frame_alloc::BitmapBuddyAllocator<ORDE
 #[cfg(feature = "stats")]
 impl<const ORDERS: usize, G: frame_alloc::GateConfig> FreeByOrder
     for frame_alloc::SummaryBuddyAllocator<ORDERS, G>
+{
+    fn free_by_order(&self) -> Vec<usize> {
+        self.free_stats().to_vec()
+    }
+}
+
+#[cfg(feature = "stats")]
+impl<const ORDERS: usize, P: frame_alloc::Provenance, I: frame_alloc::InterruptControl> FreeByOrder
+    for frame_alloc::ListBuddyAllocator<ORDERS, P, I>
 {
     fn free_by_order(&self) -> Vec<usize> {
         self.free_stats().to_vec()

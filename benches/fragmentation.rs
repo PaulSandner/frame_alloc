@@ -24,7 +24,7 @@
 //! FRAG_FORMAT=csv cargo bench --features stats --bench fragmentation > frag.csv
 //! ```
 //! Env knobs: `FRAG_FORMAT` (`csv` on stdout, else stderr summary only), `FRAG_POOLS`
-//! (base-frame pool sizes; default `4096,65536`), `FRAG_PACK` (block sizes in frames;
+//! (base-frame pool sizes; default `4096,65536,262144`), `FRAG_PACK` (block sizes in frames;
 //! default `4,5,16,24,64,96,256`), `FRAG_FILL` (target occupancy percents; default
 //! `25,50,75,90`). Requires `--features stats`.
 
@@ -39,7 +39,8 @@ mod workload;
 
 use sweep::parse_list;
 
-const DEFAULT_POOLS: [usize; 2] = [1 << 12, 1 << 16];
+/// Default pool sizes in 4 KiB base frames: 16 MiB, 256 MiB, 1 GiB.
+const DEFAULT_POOLS: [usize; 3] = [1 << 12, 1 << 16, 1 << 18];
 /// Default block sizes (base frames): po2 anchors (4/16/64/256) paired with nearby
 /// non-po2 sizes (5/24/96) so the buddy rounding penalty is directly visible.
 const DEFAULT_PACK: [usize; 7] = [4, 5, 16, 24, 64, 96, 256];
