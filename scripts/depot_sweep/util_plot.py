@@ -9,8 +9,10 @@ stdlib csv (no pandas):
 
     python3 scripts/depot_sweep/util_plot.py benches/data/depot_util/ figures/depot_util/
 
-Figures: backend_crossover/dep_crossover_alloc, backend_crossover/dep_crossover_throughput,
-        backend_crossover/mag_crossover_alloc, backend_crossover/mag_crossover_throughput,
+Figures: dep_crossover/dep_crossover_alloc, dep_crossover/dep_crossover_free,
+        dep_crossover/dep_crossover_throughput,
+        mag_crossover/mag_crossover_alloc, mag_crossover/mag_crossover_free,
+        mag_crossover/mag_crossover_throughput,
         contention_control
 """
 import sys
@@ -158,8 +160,12 @@ def main():
     src = sys.argv[1] if len(sys.argv) > 1 else "benches/data/depot_util"
     outdir = Path(sys.argv[2] if len(sys.argv) > 2 else "figures/depot_util")
     outdir.mkdir(parents=True, exist_ok=True)
-    crossdir = outdir / "backend_crossover"
-    crossdir.mkdir(exist_ok=True)
+    crossdirs = {
+        "dep": outdir / "dep_crossover",
+        "mag": outdir / "mag_crossover",
+    }
+    for d in crossdirs.values():
+        d.mkdir(exist_ok=True)
     rows = load(src)
     machines = distinct(rows, "machine")
     style = {m: STYLES[i % len(STYLES)] for i, m in enumerate(machines)}
@@ -168,14 +174,21 @@ def main():
 
     alloc_classes = [("base alloc", "base alloc"), ("multi alloc", "multi alloc"),
                      ("huge alloc", "huge alloc")]
+    free_classes = [("base free", "base free"), ("multi free", "multi free"),
+                    ("huge free", "huge free")]
     thr_classes = [("throughput", "multi alloc")]
     for m in machines:
         sfx = "" if len(machines) == 1 else f"_{m}"
         for tier, wlabel in [(depot, "depot-lazy"), (mag, "mag")]:
             tag = "dep" if wlabel == "depot-lazy" else "mag"
+            crossdir = crossdirs[tag]
             fig_crossover_heatmap(rows, crossdir / f"{tag}_crossover_alloc{sfx}",
                                   tier, wlabel, alloc_classes, "p99_ns", False,
                                   "alloc", m, 100.0)
+            fig_crossover_heatmap(rows,
+                                  crossdir / f"{tag}_crossover_free{sfx}",
+                                  tier, wlabel, free_classes, "p99_ns", False,
+                                  "free", m, 100.0)
             fig_crossover_heatmap(rows,
                                   crossdir / f"{tag}_crossover_throughput{sfx}",
                                   tier, wlabel, thr_classes, "thrpt_mops", True,
