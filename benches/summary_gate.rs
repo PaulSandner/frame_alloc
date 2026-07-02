@@ -42,7 +42,8 @@
 //!
 //! Caveat: ops are bracketed by `Instant::now()` (~20–40 ns floor); every scan under
 //! test sits above it once `W`/`S` pass the crossover, the only region that decides
-//! the gate. `clflush`-based cold timing is x86-64 only; on other arches the cold
+//! the gate. The exact floor is measured once per run and emitted as `instant_floor_ns=<n>`
+//! on stderr. `clflush`-based cold timing is x86-64 only; on other arches the cold
 //! groups degrade to warm (documented at `flush_bitmap`).
 
 use criterion::measurement::WallTime;
@@ -50,12 +51,25 @@ use criterion::{
     BenchmarkGroup, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main,
 };
 use frame_alloc::{GateConfig, PageSize, PhysicalAllocator, RegionInit, SummaryBuddyAllocator};
-use std::sync::Barrier;
+use std::sync::{Barrier, Once};
 use std::time::{Duration, Instant};
 
 #[path = "common/harness.rs"]
 mod harness;
+#[path = "common/stats.rs"]
+mod stats;
 use harness::{Region, n};
+
+/// Announce the per-sample `Instant` floor once per process (whichever Criterion
+/// group runs first), so it lands on stderr for `capture_meta.py` to record. The
+/// gate crossover this bench measures sits right on this floor, so the recorded
+/// value is what the small-`W` points should be read against.
+fn report_floor() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        stats::report_floor_ns();
+    });
+}
 
 const BASE: PageSize = PageSize::from_log2(12); // 4 KiB base frame
 const BASE_BYTES: usize = 1 << 12;
@@ -264,6 +278,7 @@ const FILLS: [usize; 3] = [50, 90, 99];
 /// The crossover read here is the hot-loop (best) case; `summary_scan_cold` is the
 /// decision signal.
 fn summary_scan(c: &mut Criterion) {
+    report_floor();
     let mut g = c.benchmark_group("summary_scan");
     for place in Placement::ALL {
         let p = place.tag();
@@ -290,6 +305,7 @@ fn summary_scan(c: &mut Criterion) {
 /// Summary gate — **cold** single-threaded scan.  The `End`-placement points are the
 /// worst-case (tail) latency the gate exists to cap.
 fn summary_scan_cold(c: &mut Criterion) {
+    report_floor();
     let mut g = c.benchmark_group("summary_scan_cold");
     g.sample_size(30);
     for place in Placement::ALL {
@@ -318,6 +334,7 @@ fn summary_scan_cold(c: &mut Criterion) {
 /// start-hint, so this mostly confirms it adds no overhead and shows whether the hint
 /// begins to help at large `S`.
 fn cursor_scan(c: &mut Criterion) {
+    report_floor();
     let mut g = c.benchmark_group("cursor_scan");
     for place in Placement::ALL {
         let p = place.tag();
@@ -427,6 +444,7 @@ const SUMMARY_CONTENTION_POOL: usize = 70_000;
 /// summary words become a hotspot, against the deeper scan summary-off pays. Swept
 /// over fill × threads at a fixed representative width.
 fn summary_contention(c: &mut Criterion) {
+    report_floor();
     let mut g = c.benchmark_group("summary_contention");
     g.measurement_time(Duration::from_secs(5));
     for &fill_pct in &FILLS {
@@ -455,6 +473,7 @@ fn summary_contention(c: &mut Criterion) {
 /// Cursor under contention: Swept over `S` (via pool size) × threads at the high
 /// fill levels (90/99%) where the frontier actually converges.
 fn cursor_contention(c: &mut Criterion) {
+    report_floor();
     let mut g = c.benchmark_group("cursor_contention");
     g.measurement_time(Duration::from_secs(5));
     for &fill_pct in &[90usize, 99] {

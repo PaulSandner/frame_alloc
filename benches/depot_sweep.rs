@@ -28,7 +28,8 @@
 //!
 //! Build with `--features stats` to populate the fragmentation, `flush_per_huge`
 //! and `depot_occ_pct` columns. Each op is bracketed by two `Instant::now()` calls
-//! (~20–40 ns floor) — read p99/p99.9, not p50.
+//! (~20–40 ns floor) — read p99/p99.9, not p50. The exact floor is measured at
+//! startup and emitted as `instant_floor_ns=<n>` on stderr.
 
 use frame_alloc::{
     BitmapBuddyAllocator, DepotAllocator, FreeListAllocator, FullFlush, LazyFlush,
@@ -208,11 +209,12 @@ fn main() {
         std::env::var("DEP_BACKENDS").unwrap_or_else(|_| default_backends.to_string());
     let want = |b: &str| backend_sel.split(',').map(str::trim).any(|x| x == b);
 
+    let floor_ns = stats::report_floor_ns();
     eprintln!(
         "depot-sweep [{profile}] — pools={pools:?} threads={threads_list:?} \
          caps={caps:?} dcaps={dcaps:?} flows={flow_cells:?} util={util_peaks:?} \
          mix={mix_sel} backends={backend_sel} producers={producers}‰ reps={reps} \
-         ops/frame={ops_per_frame} max_ops={max_ops}"
+         ops/frame={ops_per_frame} max_ops={max_ops} floor={floor_ns}ns"
     );
     if csv {
         println!("{DEP_CSV_HEADER}");

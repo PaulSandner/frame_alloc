@@ -46,7 +46,8 @@
 //!
 //! Build with `--features stats` to populate the fragmentation and
 //! `flush_per_huge` columns. Each op is bracketed by two `Instant::now()` calls
-//! (~20–40 ns floor) — read p99/p99.9, not p50.
+//! (~20–40 ns floor) — read p99/p99.9, not p50. The exact floor is measured at
+//! startup and emitted as `instant_floor_ns=<n>` on stderr.
 
 use frame_alloc::{
     BitmapBuddyAllocator, DepotAllocator, FreeListAllocator, ListBuddyAllocator,
@@ -125,6 +126,7 @@ fn main() {
     let ram_cap = env_usize("SEL_RAM_CAP", DEFAULT_RAM_CAP_FRAMES);
     let anchors = std::env::var("SEL_NO_ANCHORS").is_err();
     let depot_wrapper = format!("depot-lazy-d{DEPOT_CAP}");
+    let floor_ns = stats::report_floor_ns();
 
     let pools = parse_list("SEL_POOLS", &DEFAULT_POOLS, false);
     let host = thread::available_parallelism()
@@ -153,7 +155,7 @@ fn main() {
     eprintln!(
         "selection sweep — pools={pools:?} threads={threads_list:?} cross={cross_list:?} \
          util={util_peaks:?} (host {host}) ops/frame={ops_per_frame} max_ops={max_ops} \
-         reps={reps} ram_cap={ram_cap} anchors={anchors}"
+         reps={reps} ram_cap={ram_cap} anchors={anchors} floor={floor_ns}ns"
     );
     if csv {
         println!("{CSV_HEADER}");

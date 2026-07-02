@@ -18,6 +18,18 @@ pub fn calibrate_floor_ns(iters: usize) -> u64 {
     s[s.len() / 2]
 }
 
+/// Default sample count for [`report_floor_ns`] - enough for a stable median, cheap
+/// (sub-millisecond) at startup.
+pub const FLOOR_ITERS: usize = 200_000;
+
+/// Measure the per-sample `Instant` floor once and announce it on stderr as a
+/// machine-scrapeable `instant_floor_ns=<n>` line.
+pub fn report_floor_ns() -> u64 {
+    let floor = calibrate_floor_ns(FLOOR_ITERS);
+    eprintln!("instant_floor_ns={floor}");
+    floor
+}
+
 /// Nearest-rank `q`-quantile (`q` in `[0, 1]`) of a pre-sorted slice.
 pub fn quantile(sorted: &[u64], q: f64) -> u64 {
     if sorted.is_empty() {

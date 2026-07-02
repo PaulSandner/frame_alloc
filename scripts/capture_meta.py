@@ -81,6 +81,9 @@ def main():
     ap.add_argument("--env-prefix", action="append", default=[],
                     help="capture every os.environ key with this prefix into bench_env "
                          "(repeatable, e.g. --env-prefix SEL_)")
+    ap.add_argument("--instant-floor-ns", type=int, default=None,
+                    help="measured per-sample Instant() floor (ns) this run's bench "
+                         "scraped from its `instant_floor_ns=` stderr line")
     args = ap.parse_args()
 
     cpu = lscpu()
@@ -122,6 +125,11 @@ def main():
         },
         "cpu_freq": cpu_freq(),
         "bench_env": bench_env,
+        "measurement": {
+            # Absolute per-op timing floor (two `Instant::now()` calls) on this
+            # machine's bench binary; percentiles should be read against it.
+            "instant_floor_ns": args.instant_floor_ns,
+        },
         "harness_versions": {k: v for k, v in deps.items() if v},
     }
     json.dump(meta, sys.stdout, indent=2)

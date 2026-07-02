@@ -30,10 +30,27 @@ DATA=benches/data/summary_gate
 MACHINE="${MACHINE:-$(hostname | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-//;s/-$//')}"
 CSV="$DATA/$MACHINE.csv"
 META="$DATA/$MACHINE.meta.json"
+FLOOR=""
+
+# Read a prior instant_floor_ns from an existing meta.json, so a standalone `meta`
+# re-derive doesn't drop a floor a previous bench run already measured.
+prior_floor() {
+    [ -f "$1" ] || return 0
+    python3 -c 'import json,sys
+try:
+    v=json.load(open(sys.argv[1])).get("measurement",{}).get("instant_floor_ns")
+    print(v if v is not None else "")
+except Exception:
+    pass' "$1" 2>/dev/null || true
+}
 
 run_bench() {
     echo "== criterion sweep (cargo bench --bench summary_gate) =="
-    cargo bench --bench summary_gate
+    local log; log="$(mktemp)"
+    cargo bench --bench summary_gate 2> >(tee "$log" >&2)
+    FLOOR="$(grep -oP 'instant_floor_ns=\K[0-9]+' "$log" | head -1 || true)"
+    rm -f "$log"
+    echo "   floor=${FLOOR:-?}ns  [machine: $MACHINE]"
 }
 
 run_csv() {
@@ -46,7 +63,10 @@ run_csv() {
 run_meta() {
     echo "== capture provenance -> $META =="
     mkdir -p "$DATA"
-    python3 scripts/capture_meta.py --name summary_gate --machine "$MACHINE" > "$META"
+    local floor="${FLOOR:-$(prior_floor "$META")}"
+    local args=(--name summary_gate --machine "$MACHINE")
+    [ -n "$floor" ] && args+=(--instant-floor-ns "$floor")
+    python3 scripts/capture_meta.py "${args[@]}" > "$META"
 }
 
 run_plot() {

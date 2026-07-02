@@ -31,6 +31,19 @@ DATA=benches/data/depot_util
 MACHINE="${MACHINE:-$(hostname | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-//;s/-$//')}"
 CSV="$DATA/$MACHINE.csv"
 META="$DATA/$MACHINE.meta.json"
+FLOOR=""
+
+# Read a prior instant_floor_ns from an existing meta.json, so a standalone `meta`
+# re-derive doesn't drop a floor a previous bench run already measured.
+prior_floor() {
+    [ -f "$1" ] || return 0
+    python3 -c 'import json,sys
+try:
+    v=json.load(open(sys.argv[1])).get("measurement",{}).get("instant_floor_ns")
+    print(v if v is not None else "")
+except Exception:
+    pass' "$1" 2>/dev/null || true
+}
 
 # Targeted grid — every value overridable from the environment.
 export DEP_BACKENDS="${DEP_BACKENDS:-summary,freelist,bitmap}"
@@ -47,14 +60,20 @@ run_bench() {
     echo "== depot_sweep util-sweep -> $CSV =="
     echo "   backends=$DEP_BACKENDS pools=$DEP_POOLS util=$DEP_UTIL_PEAK"
     mkdir -p "$DATA"
-    DEP_FORMAT=csv cargo bench --features stats --bench depot_sweep > "$CSV"
-    echo "   $(($(wc -l < "$CSV") - 1)) rows  [machine: $MACHINE]"
+    local log; log="$(mktemp)"
+    DEP_FORMAT=csv cargo bench --features stats --bench depot_sweep > "$CSV" 2> >(tee "$log" >&2)
+    FLOOR="$(grep -oP 'instant_floor_ns=\K[0-9]+' "$log" | head -1 || true)"
+    rm -f "$log"
+    echo "   $(($(wc -l < "$CSV") - 1)) rows  [machine: $MACHINE]  floor=${FLOOR:-?}ns"
 }
 
 run_meta() {
     echo "== capture provenance -> $META =="
     mkdir -p "$DATA"
-    python3 scripts/capture_meta.py --name depot_util --env-prefix DEP_ --machine "$MACHINE" > "$META"
+    local floor="${FLOOR:-$(prior_floor "$META")}"
+    local args=(--name depot_util --env-prefix DEP_ --machine "$MACHINE")
+    [ -n "$floor" ] && args+=(--instant-floor-ns "$floor")
+    python3 scripts/capture_meta.py "${args[@]}" > "$META"
 }
 
 run_plot() {
