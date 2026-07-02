@@ -56,7 +56,7 @@ pub type RegionedMagazine<
     A,
     S,
     const SLOTS: usize,
-    const CAP: usize,
+    const CAP: usize = 128,
     I = NoInterruptControl,
 > = RegionedAllocator<REGIONS, MagazineAllocator<A, S, SLOTS, CAP, I>, S>;
 
@@ -65,8 +65,8 @@ pub type RegionedDepot<
     A,
     S,
     const SLOTS: usize,
-    const CAP: usize,
-    const DEPOT_CAP: usize,
+    const CAP: usize = 128,
+    const DEPOT_CAP: usize = 2048,
     I = NoInterruptControl,
     P = LazyFlush,
 > = RegionedAllocator<REGIONS, DepotAllocator<A, S, SLOTS, CAP, DEPOT_CAP, I, P>, S>;

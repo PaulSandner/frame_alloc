@@ -39,7 +39,7 @@ impl FlushPolicy for LazyFlush {
 ///
 /// `SLOTS` is the number of per-CPU magazines, `CAP` each magazine's depth, and
 /// `DEPOT_CAP` the shared depot's capacity in frames. [`CpuId::current_cpu`] is taken
-/// modulo `SLOTS`.
+/// modulo `SLOTS`. `CAP` defaults to 128, `DEPOT_CAP` to 2048.
 /// `I` is the [`InterruptControl`] strategy for the magazine and depot locks; it
 /// defaults to [`NoInterruptControl`].
 /// `P` is the flush policy for the contiguous path — [`FullFlush`] or
@@ -48,8 +48,8 @@ pub struct DepotAllocator<
     A,
     S,
     const SLOTS: usize,
-    const CAP: usize,
-    const DEPOT_CAP: usize,
+    const CAP: usize = 128,
+    const DEPOT_CAP: usize = 2048,
     I: InterruptControl = NoInterruptControl,
     P: FlushPolicy = LazyFlush,
 > {

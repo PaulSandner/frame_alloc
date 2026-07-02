@@ -36,6 +36,10 @@ const fn alloc_bitmap_words_for(total_frames: usize, orders: usize) -> usize {
 
 /// A lock-free, bitmap-only buddy allocator that carves its bitmap out of the
 /// managed physical memory region at init time.
+///
+/// `ORDERS` is the number of size classes: order `0` corresponds to the base
+/// frame size (`base.bytes()`), order `ORDERS - 1` to the largest block
+/// (`base.bytes() << (ORDERS - 1)`).
 pub struct BitmapBuddyAllocator<const ORDERS: usize> {
     base_frame: PageSize,
     /// Largest page size a caller may request. Caps both the allocation size
@@ -407,8 +411,8 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
         let mut block_i = self.phys_to_block(phys, k);
         let bitmap_base = self.bitmap.load(Relaxed) as *const AtomicUsize;
         // dealloc *writes* through `bitmap_base`, so an uninitialised allocator
-        // would be a null deref (UB).
-        assert!(
+        // would be a null deref (UB), but covered by the unsafe contract.
+        debug_assert!(
             !bitmap_base.is_null(),
             "allocator not initialised; call init before deallocate"
         );

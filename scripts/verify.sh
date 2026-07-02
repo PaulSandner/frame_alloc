@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
 #
-# Layered concurrency-correctness verification for frame-alloc.
-#
-# Each layer covers what the others structurally cannot:
+# Layered concurrency-correctness verification for frame-alloc:
 #
 #   1. unit + doc tests (stable)   — functional correctness, sequential + a few
 #                                    threaded stress tests.
-#   2. ThreadSanitizer (real code) — runs the allocators over real pool memory and flags data
+#   2. ThreadSanitizer             — runs the allocators over real pool memory and flags data
 #                                    races on the schedules that actually execute.
 #   3. Miri (UB / provenance)      — the only layer that checks the crate's core
 #                                    unsafe contract: reinterpreting pool bytes as
@@ -19,9 +17,9 @@
 #                                    physical memory via exposed provenance.
 #   4. audit (structural invariants) — compiles with --cfg audit, which enables
 #                                    per-op assertions after every alloc/free,
-#                                    across the unit tests AND the external
-#                                    randomised occupancy oracle (the heaviest
-#                                    sequence generator). Concurrent tests are skipped.
+#                                    across the unit tests and the external
+#                                    randomised occupancy oracle. Concurrent
+#                                    tests are skipped.
 #
 # Run all layers:   ./scripts/verify.sh
 # Run one layer:    ./scripts/verify.sh tsan   (or: tests | miri | audit)
@@ -37,18 +35,15 @@ run_tsan() {
     echo "== ThreadSanitizer — data-race check on the real allocators =="
     local target
     target=$(rustc -vV | sed -n 's/host: //p')
-    # The allocator concurrency tests live in the external `conformance` suite
-    # (one set, run against all allocators incl. Regioned); the substring
-    # `concurrent` restricts both the lib and that binary to the threaded tests.
-    # `mutual_exclusion_under_contention` (lib) is the Lock primitive's own race
-    # test.
+    # The allocator concurrency tests live in the external `conformance` suite; the substring
+    # concurrent` restricts both the lib and that binary to the threaded tests.
+    # `mutual_exclusion_under_contention` (lib) is the Lock primitive's own race test.
     RUSTFLAGS="-Zsanitizer=thread" \
         cargo +nightly test -Zbuild-std --target "$target" --features stats \
         --lib --test conformance -- concurrent mutual_exclusion_under_contention
 }
 
-# Curated white-box unit tests (in src/tests, so reachable via --lib) that
-# exercise the crate's core unsafe.
+# Curated white-box unit tests that exercise the crate's core unsafe.
 MIRI_TESTS=(
     coalesce_left_right_both
     hhdm_round_trip
@@ -66,8 +61,6 @@ run_miri() {
 
 run_audit() {
     echo "== audit — per-op structural invariant check (sequential tests) =="
-    # No --lib: the heaviest per-op exerciser is the external `property` oracle,
-    # so audit spans the unit tests and the integration suites.
     RUSTFLAGS="--cfg audit" cargo test --features stats -- --skip concurrent \
         --skip cursor_active_drain_refill --skip summary_multiword_scan
 }
