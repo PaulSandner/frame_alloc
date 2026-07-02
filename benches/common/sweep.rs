@@ -22,7 +22,7 @@ pub const BASE_SEED: u64 = 0x2948_00D2_C991_ED32;
 /// Auto-scaled ops-per-run bounds. These size the **work** (op count) of every
 /// measurement — hence its sample count (quantile stability), its reproducible
 /// paired-seed realisation, and the occupancy a pool reaches — independently of
-/// wall-time. 
+/// wall-time.
 pub const MIN_OPS_TOTAL: usize = 200_000;
 pub const MAX_OPS_TOTAL: usize = 4_000_000;
 
