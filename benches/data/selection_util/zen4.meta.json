@@ -1,0 +1,54 @@
+{
+  "benchmark": "selection_util",
+  "machine": "zen4",
+  "hostname": "zen4-students",
+  "timestamp_utc": "2026-07-02T18:47:55+00:00",
+  "git": {
+    "commit": "431599235825dee3e6c3b7672f2ddb5e9a328518",
+    "branch": "master",
+    "dirty": true,
+    "describe": "4315992"
+  },
+  "toolchain": {
+    "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+    "cargo": "cargo 1.96.0 (30a34c682 2026-05-25)",
+    "bench_profile": "release (cargo bench)"
+  },
+  "os": {
+    "uname": "Linux 6.8.0-100-generic x86_64 GNU/Linux",
+    "distro": "Ubuntu 24.04.3 LTS"
+  },
+  "cpu": {
+    "model": "AMD Ryzen 9 7950X 16-Core Processor",
+    "sockets": "1",
+    "cores_per_socket": "16",
+    "threads_per_core": "2",
+    "logical_cpus": 32,
+    "l1d": "512 KiB (16 instances)",
+    "l1i": "512 KiB (16 instances)",
+    "l2": "16 MiB (16 instances)",
+    "l3": "64 MiB (2 instances)",
+    "cache_line_bytes": "64"
+  },
+  "cpu_freq": {
+    "governor": "powersave",
+    "turbo_enabled": null,
+    "scaling_max_mhz": 5881,
+    "scaling_min_mhz": 400,
+    "cpuinfo_max_mhz": 5881
+  },
+  "bench_env": {
+    "BENCH_MAX_THREADS": null,
+    "SEL_UTIL_CYCLES": "0",
+    "SEL_CROSS": "20",
+    "SEL_MIX": "kernel",
+    "SEL_POOLS": "16384,32768,65536",
+    "SEL_UTIL_PEAK": "40,60,80,99"
+  },
+  "measurement": {
+    "instant_floor_ns": 30
+  },
+  "harness_versions": {
+    "criterion": "0.8.2"
+  }
+}
