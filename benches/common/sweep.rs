@@ -168,6 +168,9 @@ pub struct Cell<'a> {
     pub k: Knobs,
     pub reps: usize,
     pub csv: bool,
+    /// Run one untimed, fixed-operation workload and snapshot instead of the
+    /// usual separate throughput and latency workloads.
+    pub fragmentation_only: bool,
 }
 
 /// Canonical CSV column order. Emitted once as the header ([`CSV_HEADER`]) and once
@@ -685,6 +688,7 @@ pub fn measure<A, B, Snap, Flush, Emit>(
         k,
         reps,
         csv,
+        fragmentation_only,
         ..
     } = *cell;
     let budget = cell_budget();
@@ -706,67 +710,79 @@ pub fn measure<A, B, Snap, Flush, Emit>(
             continue;
         }
 
-        // Throughput: no per-call clock reads. This is the only run whose wall
-        // time contributes operation rates and attempt/success counts.
-        let (ta, tregion) = build();
-        let tp_options = RunOptions {
-            kind: MeasureKind::Throughput,
-            min_runtime,
-            reservoir_cap: 0,
-        };
-        let (tp, tp_wall, _tp_fill, tp_prefill, tp_aborted) =
-            run_config_with(&ta, threads, k, pool, seed, tp_options, budget, |_, _| {});
-        drop(ta);
-        drop(tregion);
-        if tp_aborted {
-            note_impractical(alloc, wrapper, pool);
-            report_impractical(alloc, wrapper, budget);
-            if csv {
-                emit(
-                    cell,
-                    alloc,
-                    wrapper,
-                    &Agg::impractical(rep, seed, "throughput-timeout"),
-                );
+        // Full sweeps first run an uninstrumented throughput workload. A
+        // fragmentation-only sweep does not consume any data from that pass, so
+        // it skips the extra allocator build, prefill, workload, and cleanup.
+        let throughput = if fragmentation_only {
+            None
+        } else {
+            let (ta, tregion) = build();
+            let tp_options = RunOptions {
+                kind: MeasureKind::Throughput,
+                min_runtime,
+                reservoir_cap: 0,
+            };
+            let (tp, tp_wall, _tp_fill, tp_prefill, tp_aborted) =
+                run_config_with(&ta, threads, k, pool, seed, tp_options, budget, |_, _| {});
+            drop(ta);
+            drop(tregion);
+            if tp_aborted {
+                note_impractical(alloc, wrapper, pool);
+                report_impractical(alloc, wrapper, budget);
+                if csv {
+                    emit(
+                        cell,
+                        alloc,
+                        wrapper,
+                        &Agg::impractical(rep, seed, "throughput-timeout"),
+                    );
+                }
+                continue;
             }
-            continue;
-        }
+            Some((tp, tp_wall, tp_prefill))
+        };
 
-        // Latency: fresh allocator, same seed and prefill policy, full per-call
-        // timing. Throughput from this observer-perturbed run is discarded.
-        let (la, lregion) = build();
+        // The snapshot pass always uses the same fixed operation count. Full
+        // sweeps time every call for latency quantiles; fragmentation-only sweeps
+        // run the identical state-building workload without those clock reads.
+        let (ma, mregion) = build();
         let frag: StdCell<Option<FragSnapshot>> = StdCell::new(None);
         let flushed: StdCell<Option<usize>> = StdCell::new(None);
-        let lat_options = RunOptions {
-            kind: MeasureKind::Latency,
-            min_runtime: std::time::Duration::ZERO,
-            reservoir_cap,
-        };
-        let (mut lat, _lat_wall, fill, lat_prefill, lat_aborted) = run_config_with(
-            &la,
-            threads,
-            k,
-            pool,
-            seed,
-            lat_options,
-            budget,
-            |al, live| {
-                frag.set(snap(al, live));
-                flushed.set(flush(al));
+        let measured_options = RunOptions {
+            kind: if fragmentation_only {
+                MeasureKind::Fragmentation
+            } else {
+                MeasureKind::Latency
             },
-        );
-        drop(la);
-        drop(lregion);
-        if lat_aborted {
+            min_runtime: std::time::Duration::ZERO,
+            reservoir_cap: if fragmentation_only { 0 } else { reservoir_cap },
+        };
+        let (mut measured, _measured_wall, fill, measured_prefill, measured_aborted) =
+            run_config_with(
+                &ma,
+                threads,
+                k,
+                pool,
+                seed,
+                measured_options,
+                budget,
+                |al, live| {
+                    frag.set(snap(al, live));
+                    flushed.set(flush(al));
+                },
+            );
+        drop(ma);
+        drop(mregion);
+        if measured_aborted {
             note_impractical(alloc, wrapper, pool);
             report_impractical(alloc, wrapper, budget);
             if csv {
-                emit(
-                    cell,
-                    alloc,
-                    wrapper,
-                    &Agg::impractical(rep, seed, "latency-timeout"),
-                );
+                let timeout = if fragmentation_only {
+                    "fragmentation-timeout"
+                } else {
+                    "latency-timeout"
+                };
+                emit(cell, alloc, wrapper, &Agg::impractical(rep, seed, timeout));
             }
             continue;
         }
@@ -776,43 +792,65 @@ pub fn measure<A, B, Snap, Flush, Emit>(
         } else {
             k.util_floor_pct
         } as f64;
-        let prefill_fill = 100.0 * lat_prefill as f64 / pool as f64;
-        let tp_prefill_fill = 100.0 * tp_prefill as f64 / pool as f64;
-        let prefill_ok = prefill_fill + 1.0 >= start_pct && tp_prefill_fill + 1.0 >= start_pct;
+        let prefill_fill = 100.0 * measured_prefill as f64 / pool as f64;
+        let throughput_prefill_ok = throughput
+            .as_ref()
+            .map(|(_, _, frames)| 100.0 * *frames as f64 / pool as f64 + 1.0 >= start_pct)
+            .unwrap_or(true);
+        let prefill_ok = prefill_fill + 1.0 >= start_pct && throughput_prefill_ok;
         let status = if prefill_ok { "ok" } else { "prefill-failed" };
 
-        let per_class: [ClassQ; N_CLASS] = core::array::from_fn(|c| {
-            lat.lat[c].sort_unstable();
-            let samples = lat.lat[c].len();
-            let observed = lat.seen[c];
-            let p50 = (samples >= P50_MIN_SAMPLES).then(|| quantile(&lat.lat[c], 0.5));
-            let p99 = (samples >= P99_MIN_SAMPLES).then(|| quantile(&lat.lat[c], 0.99));
-            let p999 = (samples >= P999_MIN_SAMPLES).then(|| quantile(&lat.lat[c], 0.999));
-            ClassQ {
-                p50,
-                p99,
-                p99_min: p99,
-                p99_max: p99,
-                p999,
-                p999_min: p999,
-                p999_max: p999,
-                max: (observed > 0).then_some(lat.max_ns[c]),
-                observed,
-                samples,
-            }
-        });
+        let per_class: [ClassQ; N_CLASS] = if fragmentation_only {
+            core::array::from_fn(|_| ClassQ {
+                p50: None,
+                p99: None,
+                p99_min: None,
+                p99_max: None,
+                p999: None,
+                p999_min: None,
+                p999_max: None,
+                max: None,
+                observed: 0,
+                samples: 0,
+            })
+        } else {
+            core::array::from_fn(|c| {
+                measured.lat[c].sort_unstable();
+                let samples = measured.lat[c].len();
+                let observed = measured.seen[c];
+                let p50 = (samples >= P50_MIN_SAMPLES).then(|| quantile(&measured.lat[c], 0.5));
+                let p99 = (samples >= P99_MIN_SAMPLES).then(|| quantile(&measured.lat[c], 0.99));
+                let p999 = (samples >= P999_MIN_SAMPLES).then(|| quantile(&measured.lat[c], 0.999));
+                ClassQ {
+                    p50,
+                    p99,
+                    p99_min: p99,
+                    p99_max: p99,
+                    p999,
+                    p999_min: p999,
+                    p999_max: p999,
+                    max: (observed > 0).then_some(measured.max_ns[c]),
+                    observed,
+                    samples,
+                }
+            })
+        };
 
         let frag = frag.get();
         let fmt = |v: Option<f64>, precision: usize| {
             v.map_or_else(String::new, |x| format!("{x:.precision$}"))
         };
-        let huge_attempts = lat.alloc_attempts[2];
-        let hp = if tp.alloc_attempts[2] == 0 {
+        let counts = throughput
+            .as_ref()
+            .map(|(samples, _, _)| samples)
+            .unwrap_or(&measured);
+        let huge_attempts = measured.alloc_attempts[2];
+        let hp = if counts.alloc_attempts[2] == 0 {
             String::new()
         } else {
             format!(
                 "{:.1}",
-                100.0 * tp.alloc_successes[2] as f64 / tp.alloc_attempts[2] as f64
+                100.0 * counts.alloc_successes[2] as f64 / counts.alloc_attempts[2] as f64
             )
         };
         let flush = flushed.get().map(|n| {
@@ -822,9 +860,16 @@ pub fn measure<A, B, Snap, Flush, Emit>(
                 format!("{:.1}", n as f64 / huge_attempts as f64)
             }
         });
-        let attempt = tp.attempted_ops() as f64 / tp_wall / 1e6;
-        let success = tp.successful_ops() as f64 / tp_wall / 1e6;
-        let workload_iter = tp.workload_iterations as f64 / tp_wall / 1e6;
+        let (attempt, success, workload_iter) = throughput
+            .as_ref()
+            .map(|(tp, wall, _)| {
+                (
+                    tp.attempted_ops() as f64 / wall / 1e6,
+                    tp.successful_ops() as f64 / wall / 1e6,
+                    tp.workload_iterations as f64 / wall / 1e6,
+                )
+            })
+            .unwrap_or((0.0, 0.0, 0.0));
         let agg = Agg {
             per_class,
             rep,
@@ -839,8 +884,8 @@ pub fn measure<A, B, Snap, Flush, Emit>(
             workload_iter,
             workload_iter_min: workload_iter,
             workload_iter_max: workload_iter,
-            alloc_attempts: tp.alloc_attempts,
-            alloc_successes: tp.alloc_successes,
+            alloc_attempts: counts.alloc_attempts,
+            alloc_successes: counts.alloc_successes,
             peak_fill: 100.0 * fill.max_frames as f64 / pool as f64,
             prefill_fill,
             mean_fill: 100.0 * fill.mean_frames / pool as f64,
@@ -848,7 +893,7 @@ pub fn measure<A, B, Snap, Flush, Emit>(
             p95_fill: 100.0 * fill.p95_frames as f64 / pool as f64,
             final_fill: 100.0 * fill.final_frames as f64 / pool as f64,
             hp,
-            afail: tp.non_huge_alloc_failures(),
+            afail: counts.non_huge_alloc_failures(),
             int_frag: frag
                 .map(|f| f.internal_frag_bytes().to_string())
                 .unwrap_or_default(),
@@ -863,21 +908,24 @@ pub fn measure<A, B, Snap, Flush, Emit>(
                 .unwrap_or_default(),
         };
 
-        eprintln!(
-            "    {alloc:>9}/{wrapper:<20} rep={rep} status={status:<14} \
-             ops={attempt:>7.2}M ok={success:>7.2}M fill={fill:>5.1}% \
-             alloc-ok/try[b/m/h]={}/{} {}/{} {}/{} samples[b/m/h]={}/{}/{}",
-            agg.alloc_successes[0],
-            agg.alloc_attempts[0],
-            agg.alloc_successes[1],
-            agg.alloc_attempts[1],
-            agg.alloc_successes[2],
-            agg.alloc_attempts[2],
-            agg.per_class[0].samples,
-            agg.per_class[1].samples,
-            agg.per_class[2].samples,
-            fill = agg.peak_fill,
-        );
+        if fragmentation_only {
+            eprintln!(
+                "    {alloc:>9}/{wrapper:<20} r{rep} {status:<14} \
+                 calls={calls:<8} fill={fill:>5.1}% hp={hp}",
+                calls = counts.attempted_ops(),
+                fill = agg.peak_fill,
+                hp = if agg.hp.is_empty() { "-" } else { &agg.hp },
+            );
+        } else {
+            eprintln!(
+                "    {alloc:>9}/{wrapper:<20} r{rep} {status:<14} \
+                 Mops try/ok={attempt:.2}/{success:.2} fill={fill:>5.1}% n[b/m/h]={}/{}/{}",
+                agg.per_class[0].samples,
+                agg.per_class[1].samples,
+                agg.per_class[2].samples,
+                fill = agg.peak_fill,
+            );
+        }
         if csv {
             emit(cell, alloc, wrapper, &agg);
         }

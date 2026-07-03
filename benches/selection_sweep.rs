@@ -37,6 +37,7 @@
 //! (actual global-pool fill, default `90`), `SEL_UTIL_FLOOR` (triangle floor,
 //! default `50`), `SEL_UTIL_CYCLES` (default `0`, fixed target), `SEL_DEATH`,
 //! `SEL_RAM_CAP`, `SEL_MIX`, `SEL_INCLUDE_BARE`, `SEL_NO_ANCHORS`,
+//! `SEL_FRAG_ONLY` (single untimed fixed-operation pass with a final snapshot).
 //! Latency uses the same fixed per-cell iteration count as the paired workload;
 //! `BENCH_LATENCY_SAMPLES` only caps the retained reservoir per class and worker.
 //! `BENCH_CELL_BUDGET_S` (shared, default 90s; `0` disables):
@@ -126,8 +127,13 @@ fn main() {
     let ram_cap = env_usize("SEL_RAM_CAP", DEFAULT_RAM_CAP_FRAMES);
     let anchors = std::env::var("SEL_NO_ANCHORS").is_err();
     let include_bare = std::env::var("SEL_INCLUDE_BARE").as_deref() == Ok("1");
+    let fragmentation_only = std::env::var("SEL_FRAG_ONLY").as_deref() == Ok("1");
     let depot_wrapper = format!("depot-lazy-c{CAP}-d{DEPOT_CAP}");
-    let floor_ns = stats::report_floor_ns();
+    let floor = if fragmentation_only {
+        "disabled".to_string()
+    } else {
+        format!("{}ns", stats::report_floor_ns())
+    };
 
     let mut pools = parse_list("SEL_POOLS", &DEFAULT_POOLS, false);
     let host = thread::available_parallelism()
@@ -155,7 +161,8 @@ fn main() {
     eprintln!(
         "selection sweep — pools={pools:?} threads={threads_list:?} cross={cross_list:?} \
          util={util_peaks:?} (host {host}) ops/frame={ops_per_frame} max_ops={max_ops} \
-         reps={reps} ram_cap={ram_cap} bare={include_bare} anchors={anchors} floor={floor_ns}ns"
+         reps={reps} ram_cap={ram_cap} bare={include_bare} anchors={anchors} \
+         frag_only={fragmentation_only} floor={floor}"
     );
     if csv {
         println!("{CSV_HEADER}");
@@ -204,6 +211,7 @@ fn main() {
                             k,
                             reps,
                             csv,
+                            fragmentation_only,
                         };
                         cell_idx += 1;
                         let el = t0.elapsed().as_secs_f64();

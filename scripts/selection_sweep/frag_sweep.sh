@@ -3,22 +3,20 @@
 # Expected-fragmentation run (a focused selection_sweep invocation).
 #
 # selection_sweep already snapshots the fragmentation columns, but its default grid
-# is shaped for *latency*: it pays quantile-stable op counts, 5 reps, and the
-# thread x cross-CPU axes. Fragmentation is a single quiescent snapshot and needs
-# none of that. This run therefore:
-#   * drops the thread axis (SEL_THREADS=1) and cross-CPU (SEL_CROSS=0) — a shared
-#     buddy's fragmentation is thread-independent; wrapper sequestration vs.
-#     concurrency is depot_sweep's job;
-#   * cuts reps and op count for a lightweight pass (it needs steady state, not
-#     tail-latency stability);
+# is shaped for throughput and latency. This run:
+#   * selects the single-pass, untimed fragmentation mode: fixed operation count,
+#     occupancy samples and allocator counters, but no throughput repetition or
+#     per-call clocks;
+#   * drops the thread axis (SEL_THREADS=1) and cross-CPU (SEL_CROSS=0);
+#   * cuts reps and op count for a lightweight pass;
 #   * controls around a fixed occupancy target (SEL_UTIL_CYCLES=0) and sweeps SEL_UTIL_PEAK,
-#     so the output traces fragmentation as a function of fill — the curve the broad
-#     sweep's triangle-wave default does not produce;
+#     so the output traces fragmentation as a function of fill;
 #   * sweeps the size-mix (base/kernel/huge), the other axis that drives frag;
-#   * skips the external anchors (SEL_NO_ANCHORS=1) — they carry no frag columns.
+#   * skips the external anchors (SEL_NO_ANCHORS=1).
 #
 # It reuses the selection_sweep bench and writes to its own data dir:
-#   bench -> benches/data/selection_frag/<machine>.csv        (full selection CSV)
+#   bench -> benches/data/selection_frag/<machine>.csv        (full-schema CSV;
+#                                                               timing fields blank)
 #         -> benches/data/selection_frag/<machine>.frag.csv   (frag-only, 1 row/candidate)
 #   meta  -> benches/data/selection_frag/<machine>.meta.json
 #   plot  -> figures/selection_frag/                          (frag_plot.py)
@@ -53,7 +51,7 @@ META="$DATA/$MACHINE.meta.json"
 
 # Frag-focused grid — every value overridable from the environment. util_cycles=0
 # controls each run around a fixed target, so SEL_UTIL_PEAK becomes the fill axis.
-export SEL_POOLS="${SEL_POOLS:-16384,65536}"
+export SEL_POOLS="${SEL_POOLS:-4096,8192,16384,32768,65536}"
 export SEL_UTIL_PEAK="${SEL_UTIL_PEAK:-50,70,80,90,95,99}"
 export SEL_UTIL_CYCLES="${SEL_UTIL_CYCLES:-0}"
 export SEL_MIX="${SEL_MIX:-base,kernel,huge}"
@@ -64,6 +62,7 @@ export SEL_OPS_PER_FRAME="${SEL_OPS_PER_FRAME:-3}"
 export SEL_MAX_OPS="${SEL_MAX_OPS:-500000}"
 export SEL_NO_ANCHORS="${SEL_NO_ANCHORS:-1}"
 export SEL_INCLUDE_BARE="${SEL_INCLUDE_BARE:-1}"
+export SEL_FRAG_ONLY="${SEL_FRAG_ONLY:-1}"
 
 # Project the full selection CSV to a frag-only, one-row-per-candidate table.
 project_frag() {
@@ -81,7 +80,7 @@ project_frag() {
 
 run_bench() {
     echo "== selection_sweep fragmentation run -> $CSV =="
-    echo "   pools=$SEL_POOLS util=$SEL_UTIL_PEAK cycles=$SEL_UTIL_CYCLES mix=$SEL_MIX threads=$SEL_THREADS reps=$SEL_REPS"
+    echo "   pools=$SEL_POOLS util=$SEL_UTIL_PEAK cycles=$SEL_UTIL_CYCLES mix=$SEL_MIX threads=$SEL_THREADS reps=$SEL_REPS frag_only=$SEL_FRAG_ONLY"
     mkdir -p "$DATA"
     # Fragmentation is a quiescent snapshot and its timing numbers are neglected, so an
     # unstable CPU is tolerated; preflight still guards worktree cleanliness / CPU order.

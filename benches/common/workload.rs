@@ -118,6 +118,26 @@ pub const CLASS_NAMES: [&str; N_CLASS] = [
 pub enum MeasureKind {
     Throughput,
     Latency,
+    /// Fixed-operation workload with occupancy sampling and a final snapshot,
+    /// but without per-call clocks. Used by fragmentation-only sweeps.
+    Fragmentation,
+}
+
+impl MeasureKind {
+    #[inline]
+    fn records_latency(self) -> bool {
+        self == Self::Latency
+    }
+
+    #[inline]
+    fn fixed_ops(self) -> bool {
+        self != Self::Throughput
+    }
+
+    #[inline]
+    fn records_fill(self) -> bool {
+        self != Self::Throughput
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -300,8 +320,8 @@ pub fn frag_index_from_free(free_by_order: &[usize], base_bytes: usize, huge_ord
 }
 
 /// Achieved live-frame occupancy sampled from the exact per-worker ownership
-/// counters during the latency pass. These diagnostics are deliberately kept out
-/// of the throughput pass.
+/// counters during latency and fragmentation passes. These diagnostics are
+/// deliberately kept out of the throughput pass.
 #[derive(Clone, Copy, Default)]
 pub struct FillStats {
     pub mean_frames: f64,
@@ -544,7 +564,7 @@ fn worker<A: PhysicalAllocator + Sync>(
                 None => {
                     occ[tid].fetch_sub(al.frames, Relaxed);
                     occ_acc.discharge(al.frames);
-                    let elapsed = if options.kind == MeasureKind::Latency {
+                    let elapsed = if options.kind.records_latency() {
                         let t0 = Instant::now();
                         unsafe { a.deallocate_physical(al.ps, n(al.count), al.addr) };
                         Some(t0.elapsed().as_nanos() as u64)
@@ -568,16 +588,13 @@ fn worker<A: PhysicalAllocator + Sync>(
     let mut op = 0usize;
     loop {
         // Sample actual successful live allocations at low frequency in the
-        // observer-instrumented latency pass only. `occ` never includes pending
-        // reservations, unlike the batched controller counter.
-        if options.kind == MeasureKind::Latency
-            && tid == 0
-            && op.is_multiple_of(FILL_SAMPLE_INTERVAL)
-        {
+        // fixed-operation latency/fragmentation passes. `occ` never includes
+        // pending reservations, unlike the batched controller counter.
+        if options.kind.records_fill() && tid == 0 && op.is_multiple_of(FILL_SAMPLE_INTERVAL) {
             let live = occ.iter().map(|v| v.load(Relaxed)).sum();
             fill_samples.lock().unwrap().push(live);
         }
-        if options.kind == MeasureKind::Latency && op >= k.ops {
+        if options.kind.fixed_ops() && op >= k.ops {
             break;
         }
         if options.kind == MeasureKind::Throughput
@@ -604,7 +621,7 @@ fn worker<A: PhysicalAllocator + Sync>(
         if let Some(al) = inbound {
             occ[tid].fetch_sub(al.frames, Relaxed);
             occ_acc.discharge(al.frames);
-            let elapsed = if options.kind == MeasureKind::Latency {
+            let elapsed = if options.kind.records_latency() {
                 let t0 = Instant::now();
                 unsafe { a.deallocate_physical(al.ps, n(al.count), al.addr) };
                 Some(t0.elapsed().as_nanos() as u64)
@@ -632,7 +649,7 @@ fn worker<A: PhysicalAllocator + Sync>(
             let r = xorshift(&mut rng) as usize % 1000;
             if r < k.huge_per_mille {
                 occ_acc.charge(HUGE_FRAMES);
-                let (res, elapsed) = if options.kind == MeasureKind::Latency {
+                let (res, elapsed) = if options.kind.records_latency() {
                     let t0 = Instant::now();
                     let res = a.allocate_physical(LARGE, n(1));
                     (res, Some(t0.elapsed().as_nanos() as u64))
@@ -666,7 +683,7 @@ fn worker<A: PhysicalAllocator + Sync>(
                 let lo = 1usize << o.saturating_sub(1);
                 let cnt = lo + 1 + (xorshift(&mut rng) as usize % lo);
                 occ_acc.charge(cnt);
-                let (res, elapsed) = if options.kind == MeasureKind::Latency {
+                let (res, elapsed) = if options.kind.records_latency() {
                     let t0 = Instant::now();
                     let res = a.allocate_physical(BASE, n(cnt));
                     (res, Some(t0.elapsed().as_nanos() as u64))
@@ -696,7 +713,7 @@ fn worker<A: PhysicalAllocator + Sync>(
                 }
             } else {
                 occ_acc.charge(1);
-                let (res, elapsed) = if options.kind == MeasureKind::Latency {
+                let (res, elapsed) = if options.kind.records_latency() {
                     let t0 = Instant::now();
                     let res = a.allocate_physical(BASE, n(1));
                     (res, Some(t0.elapsed().as_nanos() as u64))
@@ -861,7 +878,7 @@ where
         let wall = t0.elapsed().as_secs_f64();
 
         let live_frames = occ.iter().map(|v| v.load(Relaxed)).sum();
-        if options.kind == MeasureKind::Latency {
+        if options.kind.records_fill() {
             fill_samples.lock().unwrap().push(live_frames);
         }
         snapshot(a, live_frames);

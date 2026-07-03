@@ -313,6 +313,7 @@ fn main() {
                             k,
                             reps,
                             csv,
+                            fragmentation_only: false,
                         };
                         cell_idx += 1;
                         let el = t0.elapsed().as_secs_f64();
