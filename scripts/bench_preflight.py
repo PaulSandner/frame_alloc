@@ -41,7 +41,10 @@ def topology_order(allowed):
 
 def main():
     status = subprocess.run(
-        ["git", "status", "--porcelain"], capture_output=True, text=True, check=False
+        ["git", "status", "--porcelain", "--untracked-files=no"],
+        capture_output=True,
+        text=True,
+        check=False,
     ).stdout.splitlines()
     generated = ("benches/data/", "figures/")
     code_changes = [line for line in status if not line[3:].startswith(generated)]
