@@ -22,14 +22,14 @@
 //! ({directional,symmetric}), `DEP_HANDOFF` (directional hand-off %),
 //! `DEP_SYM` (symmetric cross %), `DEP_UTIL_PEAK`, `DEP_UTIL_FLOOR` (triangle floor,
 //! default 50; must not exceed any swept peak), `DEP_UTIL_CYCLES` (occupancy cycles,
-//! default 4; `0` holds a fixed fill at the peak), `DEP_PRODUCERS` (producer
+//! default 0, fixed global fill), `DEP_PRODUCERS` (producer
 //! per-mille, default 500), `DEP_BACKENDS`. Shared: `BENCH_MAX_THREADS`,
 //! `BENCH_CELL_BUDGET_S`, `BENCH_IMPRACTICAL_SKIP`.
 //!
 //! Build with `--features stats` to populate the fragmentation, `flush_per_huge`
-//! and `depot_occ_pct` columns. Each op is bracketed by two `Instant::now()` calls
-//! (~20–40 ns floor) — read p99/p99.9, not p50. The exact floor is measured at
-//! startup and emitted as `instant_floor_ns=<n>` on stderr.
+//! and `depot_occ_pct` columns. Throughput runs are uninstrumented; fresh latency
+//! runs bracket each call with `Instant::now()` (~20–40 ns floor), so read
+//! p99/p99.9 rather than p50. The floor is emitted as `instant_floor_ns=<n>`.
 
 use frame_alloc::{
     BitmapBuddyAllocator, DepotAllocator, FreeListAllocator, FullFlush, LazyFlush,
@@ -50,7 +50,8 @@ use harness::{BenchCpuId, IdentityProv};
 use stats::env_usize;
 use sweep::{
     Agg, Cell, DEFAULT_RAM_CAP_FRAMES, MAX_OPS_TOTAL, MIN_OPS_TOTAL, SLOTS, SLOW_POOL_CAP,
-    build_in_pool, max_threads, measure, no_flush, parse_list, parse_threads, snap_in,
+    build_in_pool, deterministic_shuffle, max_threads, measure, no_flush, order_seed, parse_list,
+    parse_threads, snap_in,
 };
 use workload::{BASE, BASE_BYTES, CLASS_NAMES, Knobs, ORDERS};
 
@@ -69,8 +70,13 @@ type DepotT<A, const C: usize, const D: usize, P> =
 /// `cross_cpu` column with `flow` + `handoff_pct`, and appends `depot_occ_pct`
 /// and `util_peak_pct`.
 const DEP_CSV_HEADER: &str = "alloc,wrapper,pool_frames,threads,mix,flow,handoff_pct,class,\
-                              p50_ns,p99_ns,p99_min_ns,p99_max_ns,p999_ns,p999_min_ns,p999_max_ns,max_ns,\
-                              thrpt_mops,thrpt_min_mops,thrpt_max_mops,hp_success_pct,alloc_fail,peak_fill_pct,\
+                              rep,seed,status,samples,p50_ns,p99_ns,p99_min_ns,p99_max_ns,p999_ns,p999_min_ns,p999_max_ns,max_ns,\
+                              attempt_mops,attempt_min_mops,attempt_max_mops,\
+                              success_mops,success_min_mops,success_max_mops,\
+                              workload_iter_mops,workload_iter_min_mops,workload_iter_max_mops,\
+                              base_alloc_attempts,base_alloc_successes,multi_alloc_attempts,multi_alloc_successes,\
+                              huge_alloc_attempts,huge_alloc_successes,\
+                              hp_success_pct,alloc_fail,prefill_fill_pct,peak_fill_pct,\
                               int_frag_bytes,ext_frag_ratio,flush_per_huge,depot_occ_pct,\
                               util_peak_pct,int_frag_ratio,frag_index,seq_frames";
 
@@ -86,14 +92,21 @@ fn depot_emit(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
     for (c, q) in agg.per_class.iter().enumerate() {
         println!(
             "{alloc},{wrapper},{pool},{threads},{mix},{flow},{handoff},{class},\
-             {p50},{p99},{p99min},{p99max},{p999},{p999min},{p999max},{max},\
-             {thr:.3},{thrmin:.3},{thrmax:.3},{hp},{afail},{fill:.1},{intf},{extf},{flush},{docc},{upk},\
+             {rep},{seed},{status},{samples},{p50},{p99},{p99min},{p99max},{p999},{p999min},{p999max},{max},\
+             {attempt:.3},{attempt_min:.3},{attempt_max:.3},\
+             {success:.3},{success_min:.3},{success_max:.3},\
+             {workload_iter:.3},{workload_iter_min:.3},{workload_iter_max:.3},\
+             {ba},{bs},{ma},{ms},{ha},{hs},{hp},{afail},{prefill:.1},{fill:.1},{intf},{extf},{flush},{docc},{upk},\
              {intfr},{fragix},{seq}",
             pool = cell.pool,
             threads = cell.threads,
             mix = cell.mix,
             handoff = cell.cross,
             class = CLASS_NAMES[c],
+            rep = agg.rep,
+            seed = agg.seed,
+            status = agg.status,
+            samples = q.samples,
             p50 = q.p50,
             p99 = q.p99,
             p99min = q.p99_min,
@@ -102,11 +115,24 @@ fn depot_emit(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
             p999min = q.p999_min,
             p999max = q.p999_max,
             max = q.max,
-            thr = agg.thr,
-            thrmin = agg.thr_min,
-            thrmax = agg.thr_max,
+            attempt = agg.attempt,
+            attempt_min = agg.attempt_min,
+            attempt_max = agg.attempt_max,
+            success = agg.success,
+            success_min = agg.success_min,
+            success_max = agg.success_max,
+            workload_iter = agg.workload_iter,
+            workload_iter_min = agg.workload_iter_min,
+            workload_iter_max = agg.workload_iter_max,
+            ba = agg.alloc_attempts[0],
+            bs = agg.alloc_successes[0],
+            ma = agg.alloc_attempts[1],
+            ms = agg.alloc_successes[1],
+            ha = agg.alloc_attempts[2],
+            hs = agg.alloc_successes[2],
             hp = agg.hp,
             afail = agg.afail,
+            prefill = agg.prefill_fill,
             fill = agg.peak_fill,
             intf = agg.int_frag,
             extf = agg.ext_frag,
@@ -132,21 +158,22 @@ fn main() {
         .filter(|&v| v > 0);
     let ops_per_frame = env_usize("DEP_OPS_PER_FRAME", 2);
     let max_ops = env_usize("DEP_MAX_OPS", MAX_OPS_TOTAL);
-    let reps = env_usize("DEP_REPS", if smoke { 1 } else { 5 });
+    let reps = env_usize("DEP_REPS", if smoke { 1 } else { 7 });
     let death = env_usize("DEP_DEATH", 30);
     let ram_cap = env_usize("DEP_RAM_CAP", DEFAULT_RAM_CAP_FRAMES);
     let producers = env_usize("DEP_PRODUCERS", 500);
     let util_floor = env_usize("DEP_UTIL_FLOOR", 50);
-    let util_cycles = env_usize("DEP_UTIL_CYCLES", 4);
+    let util_cycles = env_usize("DEP_UTIL_CYCLES", 0);
+    let latency_max_ops = env_usize("DEP_LATENCY_MAX_OPS", 20_000_000);
 
     let default_pools: Vec<usize> = if smoke {
         vec![SLOW_POOL_CAP]
     } else {
         vec![SLOW_POOL_CAP / 4, SLOW_POOL_CAP, SLOW_POOL_CAP * 4]
     };
-    let pools = parse_list("DEP_POOLS", &default_pools, false);
+    let mut pools = parse_list("DEP_POOLS", &default_pools, false);
 
-    let threads_list = match std::env::var("DEP_THREADS") {
+    let mut threads_list = match std::env::var("DEP_THREADS") {
         Ok(_) => parse_threads("DEP_THREADS"),
         Err(_) if smoke => [1usize, 4]
             .into_iter()
@@ -158,8 +185,10 @@ fn main() {
     // Per-CPU magazine depth and shared depot depth.
     let default_caps: Vec<usize> = if smoke {
         vec![64]
-    } else {
+    } else if full {
         vec![32, 64, 128, 256]
+    } else {
+        vec![64, 128, 256]
     };
     let caps = parse_list("DEP_CAPS", &default_caps, false);
     let default_dcaps: Vec<usize> = if smoke {
@@ -171,7 +200,7 @@ fn main() {
 
     // (label, multi_per_mille, huge_per_mille). Both carry huge traffic so the
     // contiguous flush path the depot pays for is exercised.
-    let mixes: [(&str, usize, usize); 2] = [("kernel", 150, 20), ("huge", 150, 100)];
+    let mut mixes: [(&str, usize, usize); 2] = [("kernel", 150, 20), ("huge", 150, 100)];
     let default_mix = if smoke { "kernel" } else { "kernel,huge" };
     let mix_sel = std::env::var("DEP_MIX").unwrap_or_else(|_| default_mix.to_string());
     let mix_active = |m: &str| mix_sel.split(',').map(str::trim).any(|x| x == m);
@@ -182,11 +211,14 @@ fn main() {
     let flow_active = |f: &str| flow_sel.split(',').map(str::trim).any(|x| x == f);
     let default_handoff: Vec<usize> = if smoke {
         vec![50, 100]
-    } else {
+    } else if full {
         vec![25, 50, 100]
+    } else {
+        vec![50]
     };
     let dir_handoff = parse_list("DEP_HANDOFF", &default_handoff, true);
-    let sym_handoff = parse_list("DEP_SYM", &[0, 50], true);
+    let default_sym: &[usize] = if full { &[0, 20, 50] } else { &[20] };
+    let sym_handoff = parse_list("DEP_SYM", default_sym, true);
 
     // (directional, handoff%, flow label) cells, in run order.
     let mut flow_cells: Vec<(bool, usize, &str)> = Vec::new();
@@ -201,8 +233,8 @@ fn main() {
         }
     }
 
-    let default_util: Vec<usize> = if full { vec![80, 99] } else { vec![99] };
-    let util_peaks = parse_list("DEP_UTIL_PEAK", &default_util, false);
+    let default_util: Vec<usize> = if full { vec![80, 90] } else { vec![90] };
+    let mut util_peaks = parse_list("DEP_UTIL_PEAK", &default_util, false);
 
     let default_backends = if full {
         "summary,freelist,bitmap"
@@ -213,12 +245,20 @@ fn main() {
         std::env::var("DEP_BACKENDS").unwrap_or_else(|_| default_backends.to_string());
     let want = |b: &str| backend_sel.split(',').map(str::trim).any(|x| x == b);
 
+    let schedule_seed = order_seed();
+    deterministic_shuffle(&mut pools, schedule_seed ^ 0x11);
+    deterministic_shuffle(&mut threads_list, schedule_seed ^ 0x12);
+    deterministic_shuffle(&mut mixes, schedule_seed ^ 0x13);
+    deterministic_shuffle(&mut flow_cells, schedule_seed ^ 0x14);
+    deterministic_shuffle(&mut util_peaks, schedule_seed ^ 0x15);
+
     let floor_ns = stats::report_floor_ns();
     eprintln!(
         "depot-sweep [{profile}] — pools={pools:?} threads={threads_list:?} \
          caps={caps:?} dcaps={dcaps:?} flows={flow_cells:?} util={util_peaks:?} \
          mix={mix_sel} backends={backend_sel} producers={producers}‰ reps={reps} \
-         ops/frame={ops_per_frame} max_ops={max_ops} floor={floor_ns}ns"
+         ops/frame={ops_per_frame} max_ops={max_ops} latency_max_ops={latency_max_ops} \
+         floor={floor_ns}ns"
     );
     if csv {
         println!("{DEP_CSV_HEADER}");
@@ -250,6 +290,7 @@ fn main() {
                     for &(directional, handoff, flow) in &flow_cells {
                         let k = Knobs {
                             ops,
+                            max_ops: (latency_max_ops / threads).max(ops),
                             cross_cpu_pct: handoff,
                             directional,
                             producer_per_mille: producers,
@@ -343,9 +384,22 @@ fn main() {
 
                         // Both flush policies over one (cap, dcap).
                         macro_rules! depot_pair {
-                            ($alloc:literal, $bty:ty, $buddy:literal, $cap:literal, $dcap:literal) => {{
-                                depot_one!($alloc, $bty, $buddy, $cap, $dcap, LazyFlush, "lazy");
-                                depot_one!($alloc, $bty, $buddy, $cap, $dcap, FullFlush, "full");
+                            ($alloc:literal, $bty:ty, $buddy:literal, $cap:literal, $dcap:literal, $reverse:expr) => {{
+                                if $reverse {
+                                    depot_one!(
+                                        $alloc, $bty, $buddy, $cap, $dcap, FullFlush, "full"
+                                    );
+                                    depot_one!(
+                                        $alloc, $bty, $buddy, $cap, $dcap, LazyFlush, "lazy"
+                                    );
+                                } else {
+                                    depot_one!(
+                                        $alloc, $bty, $buddy, $cap, $dcap, LazyFlush, "lazy"
+                                    );
+                                    depot_one!(
+                                        $alloc, $bty, $buddy, $cap, $dcap, FullFlush, "full"
+                                    );
+                                }
                             }};
                         }
 
@@ -353,46 +407,70 @@ fn main() {
                         // depot cap under both flush policies. Caps/dcaps are
                         // compile-time literals gated by the runtime lists.
                         macro_rules! per_cap {
-                            ($alloc:literal, $bty:ty, $buddy:literal, $cap:literal) => {{
+                            ($alloc:literal, $bty:ty, $buddy:literal, $cap:literal, $reverse:expr) => {{
                                 if caps.contains(&$cap) {
-                                    measure(
-                                        &ctx,
-                                        $alloc,
-                                        concat!("mag-c", stringify!($cap)),
-                                        || {
-                                            build_in_pool::<MagT<$bty, $cap>>(
-                                                pool,
-                                                region_bytes,
-                                                committed,
-                                                $buddy,
-                                                || MagazineAllocator::new(BASE, <$bty>::new(BASE)),
+                                    macro_rules! mag {
+                                        () => {
+                                            measure(
+                                                &ctx,
+                                                $alloc,
+                                                concat!("mag-c", stringify!($cap)),
+                                                || {
+                                                    build_in_pool::<MagT<$bty, $cap>>(
+                                                        pool,
+                                                        region_bytes,
+                                                        committed,
+                                                        $buddy,
+                                                        || {
+                                                            MagazineAllocator::new(
+                                                                BASE,
+                                                                <$bty>::new(BASE),
+                                                            )
+                                                        },
+                                                    )
+                                                },
+                                                |_a: &MagT<$bty, $cap>, _live: usize| {
+                                                    #[cfg(feature = "stats")]
+                                                    {
+                                                        snap_in(_a, _live).map(|mut f| {
+                                                            f.sequestered_frames =
+                                                                Some(_a.cached_frames());
+                                                            f
+                                                        })
+                                                    }
+                                                    #[cfg(not(feature = "stats"))]
+                                                    {
+                                                        let _ = (_a, _live);
+                                                        None
+                                                    }
+                                                },
+                                                no_flush,
+                                                depot_emit,
                                             )
-                                        },
-                                        |_a: &MagT<$bty, $cap>, _live: usize| {
-                                            #[cfg(feature = "stats")]
-                                            {
-                                                snap_in(_a, _live).map(|mut f| {
-                                                    f.sequestered_frames = Some(_a.cached_frames());
-                                                    f
-                                                })
-                                            }
-                                            #[cfg(not(feature = "stats"))]
-                                            {
-                                                let _ = (_a, _live);
-                                                None
-                                            }
-                                        },
-                                        no_flush,
-                                        depot_emit,
-                                    );
-                                    if dcaps.contains(&512) {
-                                        depot_pair!($alloc, $bty, $buddy, $cap, 512);
+                                        };
                                     }
-                                    if dcaps.contains(&2048) {
-                                        depot_pair!($alloc, $bty, $buddy, $cap, 2048);
-                                    }
-                                    if dcaps.contains(&8192) {
-                                        depot_pair!($alloc, $bty, $buddy, $cap, 8192);
+                                    if $reverse {
+                                        if dcaps.contains(&8192) {
+                                            depot_pair!($alloc, $bty, $buddy, $cap, 8192, $reverse);
+                                        }
+                                        if dcaps.contains(&2048) {
+                                            depot_pair!($alloc, $bty, $buddy, $cap, 2048, $reverse);
+                                        }
+                                        if dcaps.contains(&512) {
+                                            depot_pair!($alloc, $bty, $buddy, $cap, 512, $reverse);
+                                        }
+                                        mag!();
+                                    } else {
+                                        mag!();
+                                        if dcaps.contains(&512) {
+                                            depot_pair!($alloc, $bty, $buddy, $cap, 512, $reverse);
+                                        }
+                                        if dcaps.contains(&2048) {
+                                            depot_pair!($alloc, $bty, $buddy, $cap, 2048, $reverse);
+                                        }
+                                        if dcaps.contains(&8192) {
+                                            depot_pair!($alloc, $bty, $buddy, $cap, 8192, $reverse);
+                                        }
                                     }
                                 }
                             }};
@@ -400,36 +478,79 @@ fn main() {
 
                         // One backend: `bare`, then the cap × dcap × flush factorial.
                         macro_rules! sweep_backend {
-                            ($alloc:literal, $bty:ty, $buddy:literal, $run:expr) => {{
+                            ($alloc:literal, $bty:ty, $buddy:literal, $run:expr, $reverse:expr) => {{
                                 if $run {
-                                    measure(
-                                        &ctx,
-                                        $alloc,
-                                        "bare",
-                                        || {
-                                            build_in_pool::<$bty>(
-                                                pool,
-                                                region_bytes,
-                                                committed,
-                                                $buddy,
-                                                || <$bty>::new(BASE),
+                                    macro_rules! bare {
+                                        () => {
+                                            measure(
+                                                &ctx,
+                                                $alloc,
+                                                "bare",
+                                                || {
+                                                    build_in_pool::<$bty>(
+                                                        pool,
+                                                        region_bytes,
+                                                        committed,
+                                                        $buddy,
+                                                        || <$bty>::new(BASE),
+                                                    )
+                                                },
+                                                snap_in,
+                                                no_flush,
+                                                depot_emit,
                                             )
-                                        },
-                                        snap_in,
-                                        no_flush,
-                                        depot_emit,
-                                    );
-                                    per_cap!($alloc, $bty, $buddy, 32);
-                                    per_cap!($alloc, $bty, $buddy, 64);
-                                    per_cap!($alloc, $bty, $buddy, 128);
-                                    per_cap!($alloc, $bty, $buddy, 256);
+                                        };
+                                    }
+                                    if $reverse {
+                                        per_cap!($alloc, $bty, $buddy, 256, $reverse);
+                                        per_cap!($alloc, $bty, $buddy, 128, $reverse);
+                                        per_cap!($alloc, $bty, $buddy, 64, $reverse);
+                                        per_cap!($alloc, $bty, $buddy, 32, $reverse);
+                                        bare!();
+                                    } else {
+                                        bare!();
+                                        per_cap!($alloc, $bty, $buddy, 32, $reverse);
+                                        per_cap!($alloc, $bty, $buddy, 64, $reverse);
+                                        per_cap!($alloc, $bty, $buddy, 128, $reverse);
+                                        per_cap!($alloc, $bty, $buddy, 256, $reverse);
+                                    }
                                 }
                             }};
                         }
 
-                        sweep_backend!("summary", Summary, true, want("summary"));
-                        sweep_backend!("bitmap", Bitmap, true, want("bitmap"));
-                        sweep_backend!("freelist", Flist, false, want("freelist") && slow_ok);
+                        let reverse_order = cell_idx.is_multiple_of(2);
+                        let mut backend_order = [0usize, 1, 2];
+                        let blen = backend_order.len();
+                        backend_order.rotate_left(cell_idx % blen);
+                        if reverse_order {
+                            backend_order.reverse();
+                        }
+                        for backend in backend_order {
+                            match backend {
+                                0 => sweep_backend!(
+                                    "summary",
+                                    Summary,
+                                    true,
+                                    want("summary"),
+                                    reverse_order
+                                ),
+                                1 => sweep_backend!(
+                                    "bitmap",
+                                    Bitmap,
+                                    true,
+                                    want("bitmap"),
+                                    reverse_order
+                                ),
+                                2 => sweep_backend!(
+                                    "freelist",
+                                    Flist,
+                                    false,
+                                    want("freelist") && slow_ok,
+                                    reverse_order
+                                ),
+                                _ => unreachable!(),
+                            }
+                        }
                     }
                 }
             }

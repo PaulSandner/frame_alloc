@@ -39,6 +39,12 @@ ALLOC_COLOR = {
     "list": "#ff7f0e",
     "freelist": "#d62728",
 }
+ALLOC_MARKER = {
+    "bitmap": "o",
+    "summary": "s",
+    "list": "^",
+    "freelist": "D",
+}
 
 STYLES = ["-", "--", ":", "-."]  # one per machine
 
@@ -122,7 +128,8 @@ def fig_packing(rows, out):
                               target_fill_pct=fill, block_frames=str(s),
                               machine=m) for s in sizes]
                     lbl = a + (f" · {m}" if len(machines) > 1 else "")
-                    ax.plot(xs, ys, marker="o", ms=4, color=ALLOC_COLOR[a],
+                    ax.plot(xs, ys, marker=ALLOC_MARKER[a], ms=4,
+                            markerfacecolor="none", color=ALLOC_COLOR[a],
                             ls=style[m],
                             label=lbl if (ri == 0 and ci == 0) else None)
             ax.axhline(100, color="#888", lw=1, ls="--", zorder=1)

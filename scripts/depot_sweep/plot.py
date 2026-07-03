@@ -8,7 +8,8 @@ straight in. Pure matplotlib + numpy + stdlib csv (no pandas):
 
     python3 scripts/depot_sweep/plot.py benches/data/depot_sweep/ figures/depot_sweep/
 
-Figures: alloc_comparison, free_comparison, throughput_comparison, scaling/speedup_heatmap,
+Figures: alloc_comparison, free_comparison, alloc_fail_comparison,
+        throughput_comparison, scaling/speedup_heatmap,
         scaling/speedup_free_heatmap, scaling/throughput_heatmap, tuning/cap_sweep,
         tuning/cap_sweep_mag, tuning/dcap_sweep,
         tuning/cap_sweep_throughput, tuning/dcap_sweep_throughput
@@ -26,9 +27,18 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 NUM = (
-    "pool_frames", "threads", "handoff_pct", "p50_ns", "p99_ns",
+    "pool_frames", "threads", "handoff_pct", "rep", "seed", "samples",
+    "p50_ns", "p99_ns",
     "p99_min_ns", "p99_max_ns", "p999_ns", "p999_min_ns", "p999_max_ns",
-    "max_ns", "thrpt_mops", "hp_success_pct", "alloc_fail", "peak_fill_pct",
+    "max_ns", "attempt_mops", "attempt_min_mops", "attempt_max_mops",
+    "success_mops", "success_min_mops", "success_max_mops",
+    "workload_iter_mops", "workload_iter_min_mops", "workload_iter_max_mops",
+    "base_alloc_attempts", "base_alloc_successes",
+    "multi_alloc_attempts", "multi_alloc_successes",
+    "huge_alloc_attempts", "huge_alloc_successes",
+    # Legacy schema: workload-loop iterations/s, not allocator operations/s.
+    "thrpt_mops", "thrpt_min_mops", "thrpt_max_mops",
+    "hp_success_pct", "alloc_fail", "prefill_fill_pct", "peak_fill_pct",
     "int_frag_bytes", "ext_frag_ratio", "flush_per_huge", "depot_occ_pct",
 )
 
@@ -42,11 +52,12 @@ MIX = "kernel"
 FLOW = "directional"
 HANDOFF = 50.0
 POOL_MID = 65536.0
-CAP_VALS = ["32", "64", "128"]
+CAP_VALS = ["64", "128", "256"]
 DCAP_VALS = ["512", "2048", "8192"]
 
-FLOW_VARIANTS = [("directional", 100.0), ("directional", HANDOFF),
-                 ("symmetric", HANDOFF), ("symmetric", 0.0)]
+FLOW_VARIANTS = [("directional", HANDOFF), ("symmetric", 20.0),
+                 ("directional", 100.0), ("symmetric", HANDOFF),
+                 ("symmetric", 0.0)]
 
 
 def parse_wrapper(w):
@@ -70,17 +81,47 @@ def load(path):
     if not files:
         sys.exit(f"no CSV found at {path}")
     rows = []
+    legacy_throughput = False
+    invalid_fill = undersampled = 0
     for fp in files:
         with open(fp, newline="") as f:
             for r in csv.DictReader(f):
                 for k in NUM:
                     v = r.get(k)
                     r[k] = float(v) if v not in (None, "") else None
+                r["_throughput_kind"] = "successful allocator ops"
+                if r["success_mops"] is None and r["thrpt_mops"] is not None:
+                    r["success_mops"] = r["thrpt_mops"]
+                    r["success_min_mops"] = r["thrpt_min_mops"]
+                    r["success_max_mops"] = r["thrpt_max_mops"]
+                    r["_throughput_kind"] = "legacy workload iterations"
+                    legacy_throughput = True
+                if r.get("status") == "prefill-failed":
+                    invalid_fill += 1
+                    continue
+                if r.get("status") == "undersampled":
+                    undersampled += 1
+                    for k in ("p50_ns", "p99_ns", "p99_min_ns", "p99_max_ns",
+                              "p999_ns", "p999_min_ns", "p999_max_ns", "max_ns"):
+                        r[k] = None
+                if r.get("samples") == 0:
+                    for k in ("p50_ns", "p99_ns", "p99_min_ns", "p99_max_ns",
+                              "p999_ns", "p999_min_ns", "p999_max_ns", "max_ns"):
+                        r[k] = None
                 r.setdefault("machine", fp.stem)
                 tl, tier, flush, cap, dcap = parse_wrapper(r["wrapper"])
                 r["tier_label"], r["tier"], r["flush"] = tl, tier, flush
                 r["cap"], r["dcap"] = cap, dcap
                 rows.append(r)
+    if legacy_throughput:
+        print("warning: legacy CSV: throughput panels show workload iterations/s, "
+              "not successful allocator operations/s", file=sys.stderr)
+    if invalid_fill:
+        print(f"warning: dropped {invalid_fill} rows whose prefill target was not reached",
+              file=sys.stderr)
+    if undersampled:
+        print(f"warning: suppressed latency for {undersampled} undersampled rows",
+              file=sys.stderr)
     return rows
 
 
@@ -94,6 +135,15 @@ def distinct(rows, key, order=None):
         return sorted(vals)
 
 
+def throughput_name(rows):
+    kinds = {r["_throughput_kind"] for r in rows}
+    if kinds == {"legacy workload iterations"}:
+        return "workload iterations (legacy)"
+    if len(kinds) > 1:
+        return "throughput (mixed schemas)"
+    return "successful allocator operations"
+
+
 def cellval(rows, yfield, **eq):
     """Median of `yfield` over rows matching all equality constraints (one cell
     + one class is normally a single row per machine; median folds machines and
@@ -102,6 +152,13 @@ def cellval(rows, yfield, **eq):
           if r.get(yfield) is not None
           and all(r.get(k) == v for k, v in eq.items())]
     return statistics.median(vs) if vs else nan
+
+
+def cellrange(rows, yfield, **eq):
+    vs = [r[yfield] for r in rows
+          if r.get(yfield) is not None
+          and all(r.get(k) == v for k, v in eq.items())]
+    return (min(vs), max(vs)) if vs else (nan, nan)
 
 
 def flow_variants(rows):
@@ -180,13 +237,14 @@ def fig_class_comparison(rows, machines, style, out, classes, op):
 
 
 def fig_throughput_comparison(rows, machines, style, out):
-    """Throughput (Mops/s) vs threads, one line per tier (bare / mag /
+    """Successful allocator calls/s vs threads, one line per tier (bare / mag /
     depot-lazy), faceted by pool (cols) and flow variant (rows)."""
     pools = distinct(rows, "pool_frames")
     variants = flow_variants(rows)
     threads = distinct(rows, "threads")
     tiers = [("bare", "bare"), ("mag", f"mag-c{CAP}"),
              ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}")]
+    tp_name = throughput_name(rows)
     fig, axes = plt.subplots(len(variants), len(pools),
                              figsize=(3.4 * len(pools), 2.7 * len(variants)),
                              squeeze=False, sharex=True)
@@ -198,7 +256,7 @@ def fig_throughput_comparison(rows, machines, style, out):
                         "handoff_pct": handoff, "pool_frames": pool,
                         "machine": m}
                 for label, wrapper in tiers:
-                    ys = [cellval(rows, "thrpt_mops", wrapper=wrapper, threads=t,
+                    ys = [cellval(rows, "success_mops", wrapper=wrapper, threads=t,
                                   **base) for t in threads]
                     lbl = label + (f" · {m}" if len(machines) > 1 else "")
                     ax.plot(range(len(threads)), ys, marker="o", ms=4,
@@ -209,9 +267,9 @@ def fig_throughput_comparison(rows, machines, style, out):
             if ri == len(variants) - 1:
                 ax.set_xlabel("threads")
             if ci == 0:
-                ax.set_ylabel(f"{flow} {handoff:g}%\nthroughput (Mops/s)")
+                ax.set_ylabel(f"{flow} {handoff:g}%\n{tp_name} (million/s)")
     axes[0][0].legend(fontsize=8, frameon=False)
-    fig.suptitle(f"Tier comparison (throughput): Mops/s per tier across threads, "
+    fig.suptitle(f"Tier comparison: {tp_name} per tier across threads, "
                  f"pool and flow variant (cap={CAP}, dcap={DCAP}, {MIX})",
                  fontsize=11)
     finish(fig, out)
@@ -269,7 +327,7 @@ def fig_speedup_heatmap(rows, out, classes, op, machine):
 
 
 def fig_throughput_heatmap(rows, out, machine):
-    """Throughput (Mops/s) speed-up vs bare on the pool x threads plane, rows =
+    """Successful-call throughput speed-up vs bare on the pool x threads plane, rows =
     flow variant (directional / symmetric at the shipping handoff, plus the
     symmetric 0%-handoff baseline), cols = cached tier. One figure per machine."""
     pools = distinct(rows, "pool_frames")
@@ -279,6 +337,7 @@ def fig_throughput_heatmap(rows, out, machine):
     tiers = [("mag", f"mag-c{CAP}"),
              ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}")]
     clamp = 150.0
+    tp_name = throughput_name(rows)
     fig, axes = plt.subplots(len(variants), len(tiers),
                              figsize=(4.2 * len(tiers), 3.4 * len(variants)),
                              squeeze=False)
@@ -290,9 +349,9 @@ def fig_throughput_heatmap(rows, out, machine):
             g = np.full((len(pools), len(threads)), nan)
             for pi, pool in enumerate(pools):
                 for ti, t in enumerate(threads):
-                    b = cellval(rows, "thrpt_mops", wrapper="bare",
+                    b = cellval(rows, "success_mops", wrapper="bare",
                                 pool_frames=pool, threads=t, **base)
-                    v = cellval(rows, "thrpt_mops", wrapper=wrapper,
+                    v = cellval(rows, "success_mops", wrapper=wrapper,
                                 pool_frames=pool, threads=t, **base)
                     if b and v == v and b == b:
                         g[pi][ti] = 100.0 * (v - b) / b
@@ -315,8 +374,8 @@ def fig_throughput_heatmap(rows, out, machine):
                                 fontsize=7,
                                 color="white" if abs(val) > 80 else "black")
             fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04,
-                         label="throughput vs bare (%)")
-    fig.suptitle(f"Throughput speed-up vs bare on the pool x threads plane "
+                         label=f"{tp_name} vs bare (%)")
+    fig.suptitle(f"{tp_name.capitalize()} vs bare on the pool x threads plane "
                  f"(cap={CAP}, dcap={DCAP}, {MIX}, {machine}); "
                  f"rows = flow variant; colour clamped to +/-{clamp:.0f}%",
                  fontsize=11)
@@ -363,11 +422,24 @@ def fig_tuning(rows, machines, style, out, vary, values, fixed,
                     return [cellval(rows, field, threads=t, **pin)
                             for t in threads]
 
+                def col_range(v, field, cls=cls, pool=pool, mach=mach):
+                    pin = dict(mix=MIX, flow=FLOW,
+                               handoff_pct=HANDOFF, pool_frames=pool,
+                               machine=mach, **tier_pin, **{vary: v}, **fixed)
+                    pin["class"] = cls
+                    return [cellrange(rows, field, threads=t, **pin)
+                            for t in threads]
+
                 base = col(ref, metric)
                 for v in values:
                     med = col(v, metric)
-                    lo = col(v, err_fields[0]) if has_err else [nan] * len(threads)
-                    hi = col(v, err_fields[1]) if has_err else [nan] * len(threads)
+                    if has_err and any(r.get("rep") is not None for r in rows):
+                        ranges = col_range(v, metric)
+                        lo = [x[0] for x in ranges]
+                        hi = [x[1] for x in ranges]
+                    else:
+                        lo = col(v, err_fields[0]) if has_err else [nan] * len(threads)
+                        hi = col(v, err_fields[1]) if has_err else [nan] * len(threads)
                     xs, ys, elo, ehi = [], [], [], []
                     for i, (b, mv, l, h) in enumerate(zip(base, med, lo, hi)):
                         if not (b and mv == mv and b == b):
@@ -398,7 +470,7 @@ def fig_tuning(rows, machines, style, out, vary, values, fixed,
             if ri == len(classes) - 1:
                 ax.set_xlabel("threads")
             if ci == 0:
-                prefix = "" if metric == "thrpt_mops" else f"{cls}\n"
+                prefix = "" if metric == "success_mops" else f"{cls}\n"
                 ax.set_ylabel(f"{prefix}{metric_label} vs {vary}={ref} (%)",
                               fontsize=9)
     axes[0][0].legend(fontsize=7, frameon=False)
@@ -424,10 +496,13 @@ def main():
 
     alloc_classes = ["base alloc", "multi alloc", "huge alloc"]
     free_classes = ["base free", "multi free", "huge free"]
+    fail_classes = ["base alloc fail", "multi alloc fail", "huge alloc fail"]
     fig_class_comparison(rows, machines, style, outdir / "alloc_comparison",
                          alloc_classes, "alloc")
     fig_class_comparison(rows, machines, style, outdir / "free_comparison",
                          free_classes, "free")
+    fig_class_comparison(rows, machines, style, outdir / "alloc_fail_comparison",
+                         fail_classes, "failed alloc")
     fig_throughput_comparison(rows, machines, style,
                               outdir / "throughput_comparison")
     for m in machines:
@@ -445,15 +520,17 @@ def main():
                CAP_VALS, {}, tier_pin={"tier": "mag"}, tier_desc="mag")
     fig_tuning(rows, machines, style, outdir / "tuning" / "dcap_sweep", "dcap",
                DCAP_VALS, {"cap": CAP})
-    # thrpt_mops is a whole-run metric (same for every class), so
+    # success_mops is a whole-run metric (same for every class), so
     # the `classes` pin only picks one row to plot.
     fig_tuning(rows, machines, style,
                outdir / "tuning" / "cap_sweep_throughput", "cap", CAP_VALS,
-               {"dcap": DCAP}, metric="thrpt_mops", metric_label="throughput",
+               {"dcap": DCAP}, metric="success_mops",
+               metric_label=throughput_name(rows),
                err_fields=None, classes=["multi alloc"])
     fig_tuning(rows, machines, style,
                outdir / "tuning" / "dcap_sweep_throughput", "dcap", DCAP_VALS,
-               {"cap": CAP}, metric="thrpt_mops", metric_label="throughput",
+               {"cap": CAP}, metric="success_mops",
+               metric_label=throughput_name(rows),
                err_fields=None, classes=["multi alloc"])
 
 

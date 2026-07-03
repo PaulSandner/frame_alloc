@@ -63,6 +63,7 @@ export SEL_REPS="${SEL_REPS:-3}"
 export SEL_OPS_PER_FRAME="${SEL_OPS_PER_FRAME:-3}"
 export SEL_MAX_OPS="${SEL_MAX_OPS:-500000}"
 export SEL_NO_ANCHORS="${SEL_NO_ANCHORS:-1}"
+export SEL_INCLUDE_BARE="${SEL_INCLUDE_BARE:-1}"
 
 # Project the full selection CSV to a frag-only, one-row-per-candidate table.
 project_frag() {
@@ -82,16 +83,36 @@ run_bench() {
     echo "== selection_sweep fragmentation run -> $CSV =="
     echo "   pools=$SEL_POOLS util=$SEL_UTIL_PEAK cycles=$SEL_UTIL_CYCLES mix=$SEL_MIX threads=$SEL_THREADS reps=$SEL_REPS"
     mkdir -p "$DATA"
-    SEL_FORMAT=csv cargo bench --features stats --bench selection_sweep > "$CSV"
-    project_frag "$CSV" > "$FRAG"
+    # Fragmentation is a quiescent snapshot and its timing numbers are neglected, so an
+    # unstable CPU is tolerated; preflight still guards worktree cleanliness / CPU order.
+    export BENCH_ALLOW_UNSTABLE_CPU="${BENCH_ALLOW_UNSTABLE_CPU:-1}"
+    export BENCH_CPU_LIST="${BENCH_CPU_LIST:-}"
+    BENCH_CPU_LIST="$(python3 scripts/bench_preflight.py)"
+    export BENCH_CPU_LIST
+    export BENCH_RUN_STARTED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    local tmp_csv tmp_frag
+    tmp_csv="$(mktemp "$DATA/.${MACHINE}.csv.XXXXXX")"
+    tmp_frag="$(mktemp "$DATA/.${MACHINE}.frag.csv.XXXXXX")"
+    trap 'rm -f "$tmp_csv" "$tmp_frag"' RETURN
+    SEL_FORMAT=csv cargo bench --features stats --bench selection_sweep > "$tmp_csv"
+    python3 scripts/validate_sweep_csv.py "$tmp_csv"
+    project_frag "$tmp_csv" > "$tmp_frag"
+    export BENCH_RUN_FINISHED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    mv "$tmp_csv" "$CSV"
+    mv "$tmp_frag" "$FRAG"
+    trap - RETURN
     echo "   $(($(wc -l < "$CSV") - 1)) full rows, $(($(wc -l < "$FRAG") - 1)) frag rows  [machine: $MACHINE]"
 }
 
 run_meta() {
     echo "== capture provenance -> $META =="
     mkdir -p "$DATA"
+    local tmp_meta
+    tmp_meta="$(mktemp "$DATA/.${MACHINE}.meta.XXXXXX")"
     python3 scripts/capture_meta.py \
-        --name selection_frag --env-prefix SEL_ --machine "$MACHINE" > "$META"
+        --name selection_frag --env-prefix SEL_ --env-prefix BENCH_ --machine "$MACHINE" > "$tmp_meta"
+    python3 -m json.tool "$tmp_meta" >/dev/null
+    mv "$tmp_meta" "$META"
 }
 
 run_plot() {

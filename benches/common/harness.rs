@@ -5,6 +5,8 @@ use core::num::NonZeroUsize;
 use core::ptr::{self, NonNull};
 use frame_alloc::{CpuId, Provenance};
 use std::alloc::{Layout, alloc, dealloc};
+#[cfg(target_os = "linux")]
+use std::sync::OnceLock;
 
 /// The "physical" pool is a heap allocation whose provenance is exposed in
 /// `Region::addr`, so `with_exposed_provenance_mut` can recover it.
@@ -136,22 +138,57 @@ unsafe extern "C" {
         cpusetsize: usize,
         mask: *const u64,
     ) -> core::ffi::c_int;
+    fn sched_getaffinity(
+        pid: core::ffi::c_int,
+        cpusetsize: usize,
+        mask: *mut u64,
+    ) -> core::ffi::c_int;
 }
 
-/// Pin the **calling thread** to a single physical core, so scaling and tail-latency
-/// runs are not perturbed by OS migration. Pass `core % available_parallelism`.
 #[cfg(target_os = "linux")]
-pub fn pin_to_core(core: usize) {
+fn benchmark_cpus() -> &'static [usize] {
+    static CPUS: OnceLock<Vec<usize>> = OnceLock::new();
+    CPUS.get_or_init(|| {
+        if let Ok(spec) = std::env::var("BENCH_CPU_LIST") {
+            let cpus: Vec<usize> = spec
+                .split(',')
+                .filter_map(|s| s.trim().parse().ok())
+                .collect();
+            assert!(!cpus.is_empty(), "BENCH_CPU_LIST contains no CPU ids");
+            return cpus;
+        }
+        let mut set = [0u64; 16];
+        // SAFETY: `set` is a writable 128-byte cpu mask; pid 0 is this thread.
+        let rc = unsafe { sched_getaffinity(0, size_of_val(&set), set.as_mut_ptr()) };
+        assert_eq!(rc, 0, "sched_getaffinity failed");
+        let cpus: Vec<usize> = set
+            .iter()
+            .enumerate()
+            .flat_map(|(word, &bits)| {
+                (0..64)
+                    .filter_map(move |bit| ((bits & (1u64 << bit)) != 0).then_some(word * 64 + bit))
+            })
+            .collect();
+        assert!(!cpus.is_empty(), "process affinity mask contains no CPUs");
+        cpus
+    })
+}
+
+/// Pin the **calling thread** to a configured benchmark CPU. `slot` indexes
+/// `BENCH_CPU_LIST` (topology-ordered by the runner) or the process's allowed
+/// affinity mask. Affinity failures are fatal rather than silently unpinning a run.
+#[cfg(target_os = "linux")]
+pub fn pin_to_core(slot: usize) {
+    let cpus = benchmark_cpus();
+    let cpu = cpus[slot % cpus.len()];
     // 1024-CPU mask (16 × u64 = 128 bytes), the glibc `cpu_set_t` default size.
     let mut set = [0u64; 16];
-    let (idx, bit) = (core / 64, core % 64);
-    if idx < set.len() {
-        set[idx] = 1u64 << bit;
-    }
+    let (idx, bit) = (cpu / 64, cpu % 64);
+    assert!(idx < set.len(), "CPU id {cpu} exceeds 1024-CPU mask");
+    set[idx] = 1u64 << bit;
     // SAFETY: `set` is 128 valid, initialised bytes; pid 0 = calling thread.
-    unsafe {
-        sched_setaffinity(0, core::mem::size_of_val(&set), set.as_ptr());
-    }
+    let rc = unsafe { sched_setaffinity(0, size_of_val(&set), set.as_ptr()) };
+    assert_eq!(rc, 0, "sched_setaffinity failed for CPU {cpu}");
 }
 
 #[cfg(not(target_os = "linux"))]

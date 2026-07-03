@@ -10,8 +10,8 @@
 //! (`ListBuddy`), `freelist` (`FreeList`), each measured with:
 //!
 //! * `bare` — the raw backend.
-//! * `depot-lazy-d<N>` — magazine + shared depot tier at the fixed grid capacity
-//!   `DEPOT_CAP`, under the depot's default `LazyFlush` policy.
+//! * `depot-lazy-c<C>-d<N>` — magazine + shared depot tier at the fixed grid
+//!   capacities `CAP`/`DEPOT_CAP`, under the default `LazyFlush` policy.
 //!
 //! External anchors: `LockedExternBuddy` (heap-metadata buddy) and
 //! `LockedExternTlsf` (O(1) TLSF).
@@ -34,10 +34,10 @@
 //! ```
 //! Env knobs: `SEL_FORMAT`, `SEL_OPS`, `SEL_OPS_PER_FRAME`, `SEL_MAX_OPS`,
 //! `SEL_REPS`, `SEL_POOLS`, `SEL_THREADS`, `SEL_CROSS`, `SEL_UTIL_PEAK`
-//! (fill-level triangle peaks, default `99`; e.g. `80,99`), `SEL_UTIL_FLOOR`
-//! (triangle floor, default `50`), `SEL_UTIL_CYCLES` (occupancy cycles, default
-//! `4`; `0` holds each peak fixed for the fill follow-up), `SEL_DEATH`,
-//! `SEL_RAM_CAP`, `SEL_MIX`, `SEL_NO_ANCHORS`.
+//! (actual global-pool fill, default `90`), `SEL_UTIL_FLOOR` (triangle floor,
+//! default `50`), `SEL_UTIL_CYCLES` (default `0`, fixed occupancy), `SEL_DEATH`,
+//! `SEL_RAM_CAP`, `SEL_MIX`, `SEL_INCLUDE_BARE`, `SEL_NO_ANCHORS`,
+//! `SEL_LATENCY_MAX_OPS`.
 //! `BENCH_CELL_BUDGET_S` (shared, default 90s; `0` disables):
 //! per-rep wall-time cap; a candidate that exceeds it is recorded as impractical.
 //! `BENCH_IMPRACTICAL_SKIP` (shared, default disabled): after a curve is ruled
@@ -45,9 +45,10 @@
 //! short-circuited to the sentinel without running.
 //!
 //! Build with `--features stats` to populate the fragmentation and
-//! `flush_per_huge` columns. Each op is bracketed by two `Instant::now()` calls
-//! (~20–40 ns floor) — read p99/p99.9, not p50. The exact floor is measured at
-//! startup and emitted as `instant_floor_ns=<n>` on stderr.
+//! `flush_per_huge` columns. Throughput runs contain no per-call clock reads;
+//! separate latency runs bracket each call with `Instant::now()` (~20–40 ns
+//! floor), so read p99/p99.9 rather than p50. The floor is emitted as
+//! `instant_floor_ns=<n>` on stderr.
 
 use frame_alloc::{
     BitmapBuddyAllocator, DepotAllocator, FreeListAllocator, ListBuddyAllocator,
@@ -75,8 +76,8 @@ use harness::{BenchCpuId, IdentityProv};
 use stats::env_usize;
 use sweep::{
     CAP, CSV_HEADER, Cell, DEFAULT_RAM_CAP_FRAMES, DEPOT_CAP, MAX_OPS_TOTAL, MIN_OPS_TOTAL, SLOTS,
-    SLOW_POOL_CAP, build_in_pool, emit_rows, measure, mk_region, no_flush, parse_list,
-    parse_threads, snap_in, snap_in_frag, snap_none,
+    SLOW_POOL_CAP, build_in_pool, deterministic_shuffle, emit_rows, measure, mk_region, no_flush,
+    order_seed, parse_list, parse_threads, snap_in, snap_in_frag, snap_none,
 };
 use workload::{BASE, BASE_BYTES, Knobs, ORDERS};
 
@@ -110,6 +111,7 @@ fn run_tlsf<const FLLEN: usize>(cell: &Cell) {
 /// Default pool sizes in 4 KiB base frames: 16 MiB, 256 MiB, 1 GiB, 4 GiB, 64 GiB.
 const DEFAULT_POOLS: [usize; 5] = [1 << 12, 1 << 16, 1 << 18, 1 << 20, 1 << 24];
 
+#[allow(clippy::collapsible_match)]
 fn main() {
     let csv = std::env::var("SEL_FORMAT").as_deref() == Ok("csv");
     let fixed_ops = std::env::var("SEL_OPS")
@@ -118,38 +120,43 @@ fn main() {
         .filter(|&v| v > 0);
     let ops_per_frame = env_usize("SEL_OPS_PER_FRAME", 2);
     let max_ops = env_usize("SEL_MAX_OPS", MAX_OPS_TOTAL);
-    let reps = env_usize("SEL_REPS", 5);
+    let reps = env_usize("SEL_REPS", 7);
     let death = env_usize("SEL_DEATH", 30);
     let ram_cap = env_usize("SEL_RAM_CAP", DEFAULT_RAM_CAP_FRAMES);
     let anchors = std::env::var("SEL_NO_ANCHORS").is_err();
-    let depot_wrapper = format!("depot-lazy-d{DEPOT_CAP}");
+    let include_bare = std::env::var("SEL_INCLUDE_BARE").as_deref() == Ok("1");
+    let latency_max_ops = env_usize("SEL_LATENCY_MAX_OPS", 20_000_000);
+    let depot_wrapper = format!("depot-lazy-c{CAP}-d{DEPOT_CAP}");
     let floor_ns = stats::report_floor_ns();
 
-    let pools = parse_list("SEL_POOLS", &DEFAULT_POOLS, false);
+    let mut pools = parse_list("SEL_POOLS", &DEFAULT_POOLS, false);
     let host = thread::available_parallelism()
         .map(|x| x.get())
         .unwrap_or(8);
-    let threads_list = parse_threads("SEL_THREADS");
-    let cross_list = parse_list("SEL_CROSS", &[20], true);
-    let util_peaks = parse_list("SEL_UTIL_PEAK", &[99], false);
+    let mut threads_list = parse_threads("SEL_THREADS");
+    let mut cross_list = parse_list("SEL_CROSS", &[20], true);
+    let mut util_peaks = parse_list("SEL_UTIL_PEAK", &[90], false);
     let util_floor = env_usize("SEL_UTIL_FLOOR", 50);
-    let util_cycles = env_usize("SEL_UTIL_CYCLES", 4);
+    let util_cycles = env_usize("SEL_UTIL_CYCLES", 0);
 
     // (label, multi_per_mille, huge_per_mille)
-    let mixes: [(&str, usize, usize); 3] =
+    let mut mixes: [(&str, usize, usize); 3] =
         [("base", 0, 0), ("kernel", 150, 20), ("huge", 150, 100)];
     // Optional comma-list filter; compared by slice.
-    let mix_filter = std::env::var("SEL_MIX").ok();
-    let active = |m: &str| {
-        mix_filter
-            .as_deref()
-            .is_none_or(|s| s.split(',').map(str::trim).any(|x| x == m))
-    };
+    let mix_filter = std::env::var("SEL_MIX").unwrap_or_else(|_| "kernel,huge".to_string());
+    let active = |m: &str| mix_filter.split(',').map(str::trim).any(|x| x == m);
+    let schedule_seed = order_seed();
+    deterministic_shuffle(&mut pools, schedule_seed ^ 0x01);
+    deterministic_shuffle(&mut threads_list, schedule_seed ^ 0x02);
+    deterministic_shuffle(&mut mixes, schedule_seed ^ 0x03);
+    deterministic_shuffle(&mut cross_list, schedule_seed ^ 0x04);
+    deterministic_shuffle(&mut util_peaks, schedule_seed ^ 0x05);
 
     eprintln!(
         "selection sweep — pools={pools:?} threads={threads_list:?} cross={cross_list:?} \
          util={util_peaks:?} (host {host}) ops/frame={ops_per_frame} max_ops={max_ops} \
-         reps={reps} ram_cap={ram_cap} anchors={anchors} floor={floor_ns}ns"
+         reps={reps} ram_cap={ram_cap} bare={include_bare} anchors={anchors} \
+         latency_max_ops={latency_max_ops} floor={floor_ns}ns"
     );
     if csv {
         println!("{CSV_HEADER}");
@@ -181,6 +188,7 @@ fn main() {
                     for &cross in &cross_list {
                         let k = Knobs {
                             ops,
+                            max_ops: (latency_max_ops / threads).max(ops),
                             cross_cpu_pct: cross,
                             multi_per_mille: multi,
                             huge_per_mille: huge,
@@ -218,23 +226,25 @@ fn main() {
                         macro_rules! sweep_backend {
                             ($alloc:literal, $bty:ty, $buddy:literal, $bare_snap:path, $run:expr) => {{
                                 if $run {
-                                    measure(
-                                        &ctx,
-                                        $alloc,
-                                        "bare",
-                                        || {
-                                            build_in_pool::<$bty>(
-                                                pool,
-                                                region_bytes,
-                                                committed,
-                                                $buddy,
-                                                || <$bty>::new(BASE),
-                                            )
-                                        },
-                                        $bare_snap,
-                                        no_flush,
-                                        emit_rows,
-                                    );
+                                    if include_bare {
+                                        measure(
+                                            &ctx,
+                                            $alloc,
+                                            "bare",
+                                            || {
+                                                build_in_pool::<$bty>(
+                                                    pool,
+                                                    region_bytes,
+                                                    committed,
+                                                    $buddy,
+                                                    || <$bty>::new(BASE),
+                                                )
+                                            },
+                                            $bare_snap,
+                                            no_flush,
+                                            emit_rows,
+                                        );
+                                    }
                                     measure(
                                         &ctx,
                                         $alloc,
@@ -283,35 +293,41 @@ fn main() {
                         // bitmap/summary buddies run at every pool, while the
                         // intrusive-metadata backends (list buddy, freelist) run only
                         // within SLOW_POOL_CAP.
-                        sweep_backend!("bitmap", Bitmap, true, snap_in_frag, true);
-                        sweep_backend!("summary", Summary, true, snap_in_frag, true);
-                        sweep_backend!("list", List, false, snap_in_frag, slow_ok);
-                        sweep_backend!("freelist", Flist, false, snap_in, slow_ok);
-
-                        // External anchors.
-                        if anchors {
-                            measure(
-                                &ctx,
-                                "ext-buddy",
-                                "lk",
-                                || {
-                                    // Heap-side metadata: frames untouched, so sparse needs no prefault.
-                                    let r = mk_region(region_bytes, committed);
-                                    let a = LockedExternBuddy::<ORDERS>::new(r.addr(), BASE);
-                                    a.add_frames(pool);
-                                    (a, r)
-                                },
-                                snap_none,
-                                no_flush,
-                                emit_rows,
-                            );
-                            if slow_ok {
-                                // FLLEN sized so the pool fits in one TLSF first-level span.
-                                if pool <= 4096 {
-                                    run_tlsf::<20>(&ctx);
-                                } else {
-                                    run_tlsf::<24>(&ctx);
+                        // Rotate and reverse candidate blocks by cell.
+                        let mut order = [0usize, 1, 2, 3, 4, 5];
+                        let olen = order.len();
+                        order.rotate_left(cell_idx % olen);
+                        if cell_idx.is_multiple_of(2) {
+                            order.reverse();
+                        }
+                        for id in order {
+                            match id {
+                                0 => sweep_backend!("bitmap", Bitmap, true, snap_in_frag, true),
+                                1 => sweep_backend!("summary", Summary, true, snap_in_frag, true),
+                                2 => sweep_backend!("list", List, false, snap_in_frag, slow_ok),
+                                3 => sweep_backend!("freelist", Flist, false, snap_in, slow_ok),
+                                4 if anchors => measure(
+                                    &ctx,
+                                    "ext-buddy",
+                                    "lk",
+                                    || {
+                                        let r = mk_region(region_bytes, committed);
+                                        let a = LockedExternBuddy::<ORDERS>::new(r.addr(), BASE);
+                                        a.add_frames(pool);
+                                        (a, r)
+                                    },
+                                    snap_none,
+                                    no_flush,
+                                    emit_rows,
+                                ),
+                                5 if anchors && slow_ok => {
+                                    if pool <= 4096 {
+                                        run_tlsf::<20>(&ctx);
+                                    } else {
+                                        run_tlsf::<24>(&ctx);
+                                    }
                                 }
+                                _ => {}
                             }
                         }
                     }

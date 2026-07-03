@@ -29,7 +29,49 @@ DATA=benches/data/depot_sweep
 MACHINE="${MACHINE:-$(hostname | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-//;s/-$//')}"
 CSV="$DATA/$MACHINE.csv"
 META="$DATA/$MACHINE.meta.json"
+LOG="$DATA/$MACHINE.log"
 FLOOR=""
+
+export DEP_PROFILE="${DEP_PROFILE:-default}"
+if [ "$DEP_PROFILE" = smoke ]; then
+    export DEP_REPS="${DEP_REPS:-1}"
+    export DEP_POOLS="${DEP_POOLS:-65536}"
+    export DEP_CAPS="${DEP_CAPS:-64}"
+    export DEP_DCAPS="${DEP_DCAPS:-512,8192}"
+    export DEP_HANDOFF="${DEP_HANDOFF:-50,100}"
+    export DEP_SYM="${DEP_SYM:-20}"
+    export DEP_BACKENDS="${DEP_BACKENDS:-summary}"
+else
+    export DEP_REPS="${DEP_REPS:-7}"
+    export DEP_POOLS="${DEP_POOLS:-16384,65536,262144}"
+    if [ "$DEP_PROFILE" = full ]; then
+        export DEP_CAPS="${DEP_CAPS:-32,64,128,256}"
+        export DEP_HANDOFF="${DEP_HANDOFF:-25,50,100}"
+        export DEP_SYM="${DEP_SYM:-0,20,50}"
+        export DEP_BACKENDS="${DEP_BACKENDS:-summary,freelist,bitmap}"
+    else
+        export DEP_CAPS="${DEP_CAPS:-64,128,256}"
+        export DEP_HANDOFF="${DEP_HANDOFF:-50}"
+        export DEP_SYM="${DEP_SYM:-20}"
+        export DEP_BACKENDS="${DEP_BACKENDS:-summary}"
+    fi
+    export DEP_DCAPS="${DEP_DCAPS:-512,2048,8192}"
+fi
+export DEP_MIX="${DEP_MIX:-kernel,huge}"
+export DEP_FLOWS="${DEP_FLOWS:-directional,symmetric}"
+export DEP_UTIL_PEAK="${DEP_UTIL_PEAK:-90}"
+export DEP_UTIL_CYCLES="${DEP_UTIL_CYCLES:-0}"
+export DEP_LATENCY_MAX_OPS="${DEP_LATENCY_MAX_OPS:-20000000}"
+export DEP_OPS_PER_FRAME="${DEP_OPS_PER_FRAME:-2}"
+export DEP_MAX_OPS="${DEP_MAX_OPS:-4000000}"
+export DEP_DEATH="${DEP_DEATH:-30}"
+export DEP_RAM_CAP="${DEP_RAM_CAP:-1048576}"
+export DEP_UTIL_FLOOR="${DEP_UTIL_FLOOR:-50}"
+export BENCH_MIN_RUNTIME_MS="${BENCH_MIN_RUNTIME_MS:-500}"
+export BENCH_LATENCY_SAMPLES="${BENCH_LATENCY_SAMPLES:-10000}"
+export BENCH_CELL_BUDGET_S="${BENCH_CELL_BUDGET_S:-90}"
+export BENCH_IMPRACTICAL_SKIP="${BENCH_IMPRACTICAL_SKIP:-0}"
+export BENCH_ORDER_SEED="${BENCH_ORDER_SEED:-2974628459203128626}"
 
 # Read a prior instant_floor_ns from an existing meta.json, so a standalone `meta`
 # re-derive doesn't drop a floor a previous bench run already measured.
@@ -44,12 +86,35 @@ except Exception:
 }
 
 run_bench() {
-    echo "== depot_sweep [${DEP_PROFILE:-default}] -> $CSV =="
+    echo "== depot_sweep [$DEP_PROFILE] -> $CSV =="
     mkdir -p "$DATA"
-    local log; log="$(mktemp)"
-    DEP_FORMAT=csv cargo bench --features stats --bench depot_sweep > "$CSV" 2> >(tee "$log" >&2)
-    FLOOR="$(grep -oP 'instant_floor_ns=\K[0-9]+' "$log" | head -1 || true)"
-    rm -f "$log"
+    export BENCH_CPU_LIST="${BENCH_CPU_LIST:-}"
+    BENCH_CPU_LIST="$(python3 scripts/bench_preflight.py)"
+    export BENCH_CPU_LIST
+    if [ -z "${DEP_THREADS:-}" ]; then
+        if [ "$DEP_PROFILE" = smoke ]; then
+            DEP_THREADS="1,4"
+        else
+            DEP_THREADS="$(python3 -c 'import os
+n=len(os.environ["BENCH_CPU_LIST"].split(",")); v=[]; x=1
+while x <= n: v.append(str(x)); x *= 2
+print(",".join(v))')"
+        fi
+        export DEP_THREADS
+    fi
+    export BENCH_RUN_STARTED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    local tmp_csv tmp_log
+    tmp_csv="$(mktemp "$DATA/.${MACHINE}.csv.XXXXXX")"
+    tmp_log="$(mktemp "$DATA/.${MACHINE}.log.XXXXXX")"
+    trap 'rm -f "$tmp_csv" "$tmp_log"' RETURN
+    DEP_FORMAT=csv cargo bench --features stats --bench depot_sweep \
+        > "$tmp_csv" 2> >(tee "$tmp_log" >&2)
+    python3 scripts/validate_sweep_csv.py "$tmp_csv"
+    FLOOR="$(grep -oP 'instant_floor_ns=\K[0-9]+' "$tmp_log" | head -1 || true)"
+    export BENCH_RUN_FINISHED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    mv "$tmp_csv" "$CSV"
+    mv "$tmp_log" "$LOG"
+    trap - RETURN
     echo "   $(($(wc -l < "$CSV") - 1)) rows  [machine: $MACHINE]  floor=${FLOOR:-?}ns"
 }
 
@@ -57,9 +122,13 @@ run_meta() {
     echo "== capture provenance -> $META =="
     mkdir -p "$DATA"
     local floor="${FLOOR:-$(prior_floor "$META")}"
-    local args=(--name depot_sweep --env-prefix DEP_ --machine "$MACHINE")
+    local args=(--name depot_sweep --env-prefix DEP_ --env-prefix BENCH_ --machine "$MACHINE")
     [ -n "$floor" ] && args+=(--instant-floor-ns "$floor")
-    python3 scripts/capture_meta.py "${args[@]}" > "$META"
+    local tmp_meta
+    tmp_meta="$(mktemp "$DATA/.${MACHINE}.meta.XXXXXX")"
+    python3 scripts/capture_meta.py "${args[@]}" > "$tmp_meta"
+    python3 -m json.tool "$tmp_meta" >/dev/null
+    mv "$tmp_meta" "$META"
 }
 
 run_plot() {

@@ -19,7 +19,7 @@
 # Quick smoke:       FRAG_PROFILE=smoke ./scripts/fragmentation/measure.sh bench
 #
 # Honors every FRAG_* knob (see benches/fragmentation.rs): FRAG_POOLS,
-# FRAG_ORDERS.
+# FRAG_PACK, FRAG_FILL.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -38,15 +38,26 @@ fi
 run_bench() {
     echo "== fragmentation [${FRAG_PROFILE:-default}] -> $CSV =="
     mkdir -p "$DATA"
-    FRAG_FORMAT=csv cargo bench --features stats --bench fragmentation > "$CSV"
+    export BENCH_RUN_STARTED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    local tmp_csv
+    tmp_csv="$(mktemp "$DATA/.${MACHINE}.csv.XXXXXX")"
+    trap 'rm -f "$tmp_csv"' RETURN
+    FRAG_FORMAT=csv cargo bench --features stats --bench fragmentation > "$tmp_csv"
+    export BENCH_RUN_FINISHED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    mv "$tmp_csv" "$CSV"
+    trap - RETURN
     echo "   $(($(wc -l < "$CSV") - 1)) rows  [machine: $MACHINE]"
 }
 
 run_meta() {
     echo "== capture provenance -> $META =="
     mkdir -p "$DATA"
+    local tmp_meta
+    tmp_meta="$(mktemp "$DATA/.${MACHINE}.meta.XXXXXX")"
     python3 scripts/capture_meta.py \
-        --name fragmentation --env-prefix FRAG_ --machine "$MACHINE" > "$META"
+        --name fragmentation --env-prefix FRAG_ --machine "$MACHINE" > "$tmp_meta"
+    python3 -m json.tool "$tmp_meta" >/dev/null
+    mv "$tmp_meta" "$META"
 }
 
 run_plot() {

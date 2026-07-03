@@ -2,7 +2,7 @@
 #
 # Depot_sweep follow-up.
 #
-# The sweep.sh holds fill ~constant (util_peak=99) and only varies pool. This
+# The sweep.sh holds actual global fill at 90% and only varies pool. This
 # run collapses every second-order axis (one cap/dcap, kernel, directional,
 # handoff=50) and instead sweeps a 2-D (pool x util_peak) plane across all three
 # backends. Analysis then checks which x-axis (pool / fill% / free-frames)
@@ -31,6 +31,7 @@ DATA=benches/data/depot_util
 MACHINE="${MACHINE:-$(hostname | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-//;s/-$//')}"
 CSV="$DATA/$MACHINE.csv"
 META="$DATA/$MACHINE.meta.json"
+LOG="$DATA/$MACHINE.log"
 FLOOR=""
 
 # Read a prior instant_floor_ns from an existing meta.json, so a standalone `meta`
@@ -60,10 +61,22 @@ run_bench() {
     echo "== depot_sweep util-sweep -> $CSV =="
     echo "   backends=$DEP_BACKENDS pools=$DEP_POOLS util=$DEP_UTIL_PEAK"
     mkdir -p "$DATA"
-    local log; log="$(mktemp)"
-    DEP_FORMAT=csv cargo bench --features stats --bench depot_sweep > "$CSV" 2> >(tee "$log" >&2)
-    FLOOR="$(grep -oP 'instant_floor_ns=\K[0-9]+' "$log" | head -1 || true)"
-    rm -f "$log"
+    export BENCH_CPU_LIST="${BENCH_CPU_LIST:-}"
+    BENCH_CPU_LIST="$(python3 scripts/bench_preflight.py)"
+    export BENCH_CPU_LIST
+    export BENCH_RUN_STARTED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    local tmp_csv tmp_log
+    tmp_csv="$(mktemp "$DATA/.${MACHINE}.csv.XXXXXX")"
+    tmp_log="$(mktemp "$DATA/.${MACHINE}.log.XXXXXX")"
+    trap 'rm -f "$tmp_csv" "$tmp_log"' RETURN
+    DEP_FORMAT=csv cargo bench --features stats --bench depot_sweep \
+        > "$tmp_csv" 2> >(tee "$tmp_log" >&2)
+    python3 scripts/validate_sweep_csv.py "$tmp_csv"
+    FLOOR="$(grep -oP 'instant_floor_ns=\K[0-9]+' "$tmp_log" | head -1 || true)"
+    export BENCH_RUN_FINISHED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    mv "$tmp_csv" "$CSV"
+    mv "$tmp_log" "$LOG"
+    trap - RETURN
     echo "   $(($(wc -l < "$CSV") - 1)) rows  [machine: $MACHINE]  floor=${FLOOR:-?}ns"
 }
 
@@ -71,9 +84,13 @@ run_meta() {
     echo "== capture provenance -> $META =="
     mkdir -p "$DATA"
     local floor="${FLOOR:-$(prior_floor "$META")}"
-    local args=(--name depot_util --env-prefix DEP_ --machine "$MACHINE")
+    local args=(--name depot_util --env-prefix DEP_ --env-prefix BENCH_ --machine "$MACHINE")
     [ -n "$floor" ] && args+=(--instant-floor-ns "$floor")
-    python3 scripts/capture_meta.py "${args[@]}" > "$META"
+    local tmp_meta
+    tmp_meta="$(mktemp "$DATA/.${MACHINE}.meta.XXXXXX")"
+    python3 scripts/capture_meta.py "${args[@]}" > "$tmp_meta"
+    python3 -m json.tool "$tmp_meta" >/dev/null
+    mv "$tmp_meta" "$META"
 }
 
 run_plot() {

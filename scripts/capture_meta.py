@@ -4,7 +4,7 @@
     python3 scripts/capture_meta.py --name summary_gate --machine laptop \
         > benches/data/summary_gate/laptop.meta.json
 """
-import argparse, json, os, re, socket, subprocess, sys, datetime
+import argparse, datetime, glob, hashlib, json, os, re, socket, subprocess, sys
 
 
 def run(*cmd):
@@ -58,13 +58,29 @@ def cpu_freq():
         turbo = no_turbo == "0"
     elif boost in ("0", "1"):
         turbo = boost == "1"
+    governors = sorted({readf(p) for p in glob.glob(
+        "/sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_governor") if readf(p)})
     return {
         "governor": readf(f"{base}/scaling_governor"),
+        "governors_all_cpus": governors,
         "turbo_enabled": turbo,
         "scaling_max_mhz": khz_to_mhz(readf(f"{base}/scaling_max_freq")),
         "scaling_min_mhz": khz_to_mhz(readf(f"{base}/scaling_min_freq")),
         "cpuinfo_max_mhz": khz_to_mhz(readf(f"{base}/cpuinfo_max_freq")),
     }
+
+
+def meminfo():
+    out = {}
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                key, value = line.split(":", 1)
+                if key in {"MemTotal", "MemAvailable", "SwapTotal", "SwapFree"}:
+                    out[key] = value.strip()
+    except OSError:
+        pass
+    return out
 
 
 def cargo_dep_version(name):
@@ -96,11 +112,18 @@ def main():
         "machine": args.machine or slug(socket.gethostname()),
         "hostname": socket.gethostname(),
         "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "run_window_utc": {
+            "started": os.environ.get("BENCH_RUN_STARTED_UTC"),
+            "finished": os.environ.get("BENCH_RUN_FINISHED_UTC"),
+        },
         "git": {
             "commit": run("git", "rev-parse", "HEAD"),
             "branch": run("git", "rev-parse", "--abbrev-ref", "HEAD"),
-            "dirty": bool(run("git", "status", "--porcelain")),
+            "dirty": bool(run("git", "status", "--porcelain", "--untracked-files=no")),
             "describe": run("git", "describe", "--always", "--dirty", "--tags"),
+            "diff_sha256": hashlib.sha256(
+                (run("git", "diff", "--binary", "HEAD") or "").encode()
+            ).hexdigest(),
         },
         "toolchain": {
             "rustc": run("rustc", "--version"),
@@ -122,8 +145,12 @@ def main():
             "l2": cpu.get("L2 cache"),
             "l3": cpu.get("L3 cache"),
             "cache_line_bytes": run("getconf", "LEVEL1_DCACHE_LINESIZE"),
+            "process_affinity": sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
+            "benchmark_cpu_list": os.environ.get("BENCH_CPU_LIST"),
         },
         "cpu_freq": cpu_freq(),
+        "memory": meminfo(),
+        "kernel_cmdline": readf("/proc/cmdline"),
         "bench_env": bench_env,
         "measurement": {
             # Absolute per-op timing floor (two `Instant::now()` calls) on this

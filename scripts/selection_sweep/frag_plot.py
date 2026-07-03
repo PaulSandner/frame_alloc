@@ -24,8 +24,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-# Numeric columns (coerced to float on load). alloc/wrapper/mix stay strings —
-# they are sweep-axis keys matched by equality.
+# Numeric columns
 NUM = (
     "pool_frames", "threads", "util_peak_pct", "peak_fill_pct",
     "int_frag_bytes", "int_frag_ratio", "ext_frag_ratio", "frag_index",
@@ -38,6 +37,12 @@ ALLOC_COLOR = {
     "summary": "#2ca02c",
     "list": "#ff7f0e",
     "freelist": "#d62728",
+}
+ALLOC_MARKER = {
+    "bitmap": "o",
+    "summary": "s",
+    "list": "^",
+    "freelist": "D",
 }
 MIX_ORDER = ["base", "kernel", "huge"]
 
@@ -65,6 +70,8 @@ def load(path):
                 for k in NUM:
                     v = r.get(k)
                     r[k] = float(v) if v not in (None, "") else None
+                if r.get("wrapper") == "depot-lazy-d2048":
+                    r["wrapper"] = "depot-lazy-c128-d2048"
                 r.setdefault("machine", stem)
                 rows.append(r)
     return rows
@@ -148,7 +155,8 @@ def fig_metric(rows, out, metric, ylabel, title, wrapper, wrapper_desc,
                     if not xs:
                         continue
                     lbl = a + (f" · {m}" if len(machines) > 1 else "")
-                    ax.plot(xs, ys, marker="o", ms=4, color=ALLOC_COLOR[a],
+                    ax.plot(xs, ys, marker=ALLOC_MARKER[a], ms=4,
+                            markerfacecolor="none", color=ALLOC_COLOR[a],
                             ls=style[m],
                             label=lbl if (ri == 0 and ci == 0) else None)
             if ylim is not None:
@@ -172,11 +180,6 @@ def main():
     outdir.mkdir(parents=True, exist_ok=True)
     rows = load(src)
 
-    # freelist only: it is the one allocator whose largest_free_run is uncapped,
-    # so its ext_frag_ratio is a true contiguity measure. The buddies clamp
-    # largest_free at the max order (2 MiB), pinning their ratio near 1
-    # regardless of fill — an artifact, not fragmentation. Their honest
-    # fragmentation metric is frag_index (see the huge_index figure).
     fig_metric(rows, outdir / "external", "ext_frag_ratio",
                "external fragmentation",
                "External fragmentation vs fill — free memory outside the "
@@ -191,12 +194,12 @@ def main():
                "frag index (free below huge order)",
                "Huge-order fragmentation index vs fill — free bytes stranded "
                "below the huge order", "bare",
-               "bare buddies with a per-order histogram",
+               "buddy allocators only",
                allocs=["bitmap", "summary", "list"])
     fig_metric(rows, outdir / "sequester", "seq_frames",
                "sequestered frames (% of pool)",
                "Depot sequestration vs fill — frames held out of circulation",
-               "depot-lazy-d2048", "depot-lazy wrapper",
+               "depot-lazy-c128-d2048", "depot-lazy wrapper",
                per_pool=True, scale=100.0)
 
 

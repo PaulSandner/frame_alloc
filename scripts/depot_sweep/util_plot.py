@@ -191,13 +191,13 @@ def main():
                                   "free", m, 100.0)
             fig_crossover_heatmap(rows,
                                   crossdir / f"{tag}_crossover_throughput{sfx}",
-                                  tier, wlabel, thr_classes, "thrpt_mops", True,
+                                  tier, wlabel, thr_classes, "success_mops", True,
                                   "throughput", m, 150.0)
 
     cont_classes = [("base alloc", "base alloc", "p99_ns", False),
                     ("multi alloc", "multi alloc", "p99_ns", False),
                     ("huge alloc", "huge alloc", "p99_ns", False),
-                    ("throughput", "multi alloc", "thrpt_mops", True)]
+                    ("throughput", "multi alloc", "success_mops", True)]
     fig_contention_control(rows, machines, style, outdir / "contention_control",
                            depot, "depot-lazy", cont_classes)
 
