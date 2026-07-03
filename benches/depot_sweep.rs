@@ -70,13 +70,13 @@ type DepotT<A, const C: usize, const D: usize, P> =
 /// `cross_cpu` column with `flow` + `handoff_pct`, and appends `depot_occ_pct`
 /// and `util_peak_pct`.
 const DEP_CSV_HEADER: &str = "alloc,wrapper,pool_frames,threads,mix,flow,handoff_pct,class,\
-                              rep,seed,status,samples,p50_ns,p99_ns,p99_min_ns,p99_max_ns,p999_ns,p999_min_ns,p999_max_ns,max_ns,\
+                              rep,seed,status,observed,samples,p50_ns,p99_ns,p99_min_ns,p99_max_ns,p999_ns,p999_min_ns,p999_max_ns,max_ns,\
                               attempt_mops,attempt_min_mops,attempt_max_mops,\
                               success_mops,success_min_mops,success_max_mops,\
                               workload_iter_mops,workload_iter_min_mops,workload_iter_max_mops,\
                               base_alloc_attempts,base_alloc_successes,multi_alloc_attempts,multi_alloc_successes,\
                               huge_alloc_attempts,huge_alloc_successes,\
-                              hp_success_pct,alloc_fail,prefill_fill_pct,peak_fill_pct,\
+                              hp_success_pct,alloc_fail,prefill_fill_pct,mean_fill_pct,p50_fill_pct,p95_fill_pct,peak_fill_pct,final_fill_pct,\
                               int_frag_bytes,ext_frag_ratio,flush_per_huge,depot_occ_pct,\
                               util_peak_pct,int_frag_ratio,frag_index,seq_frames";
 
@@ -90,13 +90,14 @@ fn depot_emit(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
         "symmetric"
     };
     for (c, q) in agg.per_class.iter().enumerate() {
+        let csv_u64 = |v: Option<u64>| v.map(|n| n.to_string()).unwrap_or_default();
         println!(
             "{alloc},{wrapper},{pool},{threads},{mix},{flow},{handoff},{class},\
-             {rep},{seed},{status},{samples},{p50},{p99},{p99min},{p99max},{p999},{p999min},{p999max},{max},\
+             {rep},{seed},{status},{observed},{samples},{p50},{p99},{p99min},{p99max},{p999},{p999min},{p999max},{max},\
              {attempt:.3},{attempt_min:.3},{attempt_max:.3},\
              {success:.3},{success_min:.3},{success_max:.3},\
              {workload_iter:.3},{workload_iter_min:.3},{workload_iter_max:.3},\
-             {ba},{bs},{ma},{ms},{ha},{hs},{hp},{afail},{prefill:.1},{fill:.1},{intf},{extf},{flush},{docc},{upk},\
+             {ba},{bs},{ma},{ms},{ha},{hs},{hp},{afail},{prefill:.1},{mean_fill:.1},{p50_fill:.1},{p95_fill:.1},{fill:.1},{final_fill:.1},{intf},{extf},{flush},{docc},{upk},\
              {intfr},{fragix},{seq}",
             pool = cell.pool,
             threads = cell.threads,
@@ -106,15 +107,16 @@ fn depot_emit(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
             rep = agg.rep,
             seed = agg.seed,
             status = agg.status,
+            observed = q.observed,
             samples = q.samples,
-            p50 = q.p50,
-            p99 = q.p99,
-            p99min = q.p99_min,
-            p99max = q.p99_max,
-            p999 = q.p999,
-            p999min = q.p999_min,
-            p999max = q.p999_max,
-            max = q.max,
+            p50 = csv_u64(q.p50),
+            p99 = csv_u64(q.p99),
+            p99min = csv_u64(q.p99_min),
+            p99max = csv_u64(q.p99_max),
+            p999 = csv_u64(q.p999),
+            p999min = csv_u64(q.p999_min),
+            p999max = csv_u64(q.p999_max),
+            max = csv_u64(q.max),
             attempt = agg.attempt,
             attempt_min = agg.attempt_min,
             attempt_max = agg.attempt_max,
@@ -133,7 +135,11 @@ fn depot_emit(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
             hp = agg.hp,
             afail = agg.afail,
             prefill = agg.prefill_fill,
+            mean_fill = agg.mean_fill,
+            p50_fill = agg.p50_fill,
+            p95_fill = agg.p95_fill,
             fill = agg.peak_fill,
+            final_fill = agg.final_fill,
             intf = agg.int_frag,
             extf = agg.ext_frag,
             flush = agg.flush,
@@ -164,7 +170,6 @@ fn main() {
     let producers = env_usize("DEP_PRODUCERS", 500);
     let util_floor = env_usize("DEP_UTIL_FLOOR", 50);
     let util_cycles = env_usize("DEP_UTIL_CYCLES", 0);
-    let latency_max_ops = env_usize("DEP_LATENCY_MAX_OPS", 20_000_000);
 
     let default_pools: Vec<usize> = if smoke {
         vec![SLOW_POOL_CAP]
@@ -257,8 +262,7 @@ fn main() {
         "depot-sweep [{profile}] — pools={pools:?} threads={threads_list:?} \
          caps={caps:?} dcaps={dcaps:?} flows={flow_cells:?} util={util_peaks:?} \
          mix={mix_sel} backends={backend_sel} producers={producers}‰ reps={reps} \
-         ops/frame={ops_per_frame} max_ops={max_ops} latency_max_ops={latency_max_ops} \
-         floor={floor_ns}ns"
+         ops/frame={ops_per_frame} max_ops={max_ops} floor={floor_ns}ns"
     );
     if csv {
         println!("{DEP_CSV_HEADER}");
@@ -290,7 +294,6 @@ fn main() {
                     for &(directional, handoff, flow) in &flow_cells {
                         let k = Knobs {
                             ops,
-                            max_ops: (latency_max_ops / threads).max(ops),
                             cross_cpu_pct: handoff,
                             directional,
                             producer_per_mille: producers,

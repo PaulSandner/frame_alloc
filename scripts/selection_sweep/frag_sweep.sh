@@ -11,7 +11,7 @@
 #     concurrency is depot_sweep's job;
 #   * cuts reps and op count for a lightweight pass (it needs steady state, not
 #     tail-latency stability);
-#   * holds a *fixed* occupancy per run (SEL_UTIL_CYCLES=0) and sweeps SEL_UTIL_PEAK,
+#   * controls around a fixed occupancy target (SEL_UTIL_CYCLES=0) and sweeps SEL_UTIL_PEAK,
 #     so the output traces fragmentation as a function of fill — the curve the broad
 #     sweep's triangle-wave default does not produce;
 #   * sweeps the size-mix (base/kernel/huge), the other axis that drives frag;
@@ -52,7 +52,7 @@ FRAG="$DATA/$MACHINE.frag.csv"
 META="$DATA/$MACHINE.meta.json"
 
 # Frag-focused grid — every value overridable from the environment. util_cycles=0
-# holds each run at a fixed occupancy, so SEL_UTIL_PEAK becomes the fill axis.
+# controls each run around a fixed target, so SEL_UTIL_PEAK becomes the fill axis.
 export SEL_POOLS="${SEL_POOLS:-16384,65536}"
 export SEL_UTIL_PEAK="${SEL_UTIL_PEAK:-50,70,80,90,95,99}"
 export SEL_UTIL_CYCLES="${SEL_UTIL_CYCLES:-0}"
@@ -70,7 +70,7 @@ project_frag() {
     awk -F, '
     NR==1 {
         for (i = 1; i <= NF; i++) idx[$i] = i
-        n = split("alloc,wrapper,pool_frames,threads,mix,util_peak_pct,peak_fill_pct,int_frag_bytes,int_frag_ratio,ext_frag_ratio,frag_index,hp_success_pct,seq_frames", cols, ",")
+        n = split("alloc,wrapper,pool_frames,threads,mix,util_peak_pct,prefill_fill_pct,mean_fill_pct,p50_fill_pct,p95_fill_pct,peak_fill_pct,final_fill_pct,int_frag_bytes,int_frag_ratio,ext_frag_ratio,frag_index,hp_success_pct,seq_frames", cols, ",")
         for (j = 1; j <= n; j++) printf "%s%s", cols[j], (j < n ? "," : "\n")
         next
     }

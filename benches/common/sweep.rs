@@ -40,6 +40,11 @@ pub const DEFAULT_RAM_CAP_FRAMES: usize = 1 << 20;
 /// *impractical* by the per-rep time budget. Paired with zero operation rates.
 pub const IMPRACTICAL_NS: u64 = 9_999_999_999;
 
+/// Minimum retained observations required before emitting each percentile.
+pub const P50_MIN_SAMPLES: usize = 100;
+pub const P99_MIN_SAMPLES: usize = 1_000;
+pub const P999_MIN_SAMPLES: usize = 10_000;
+
 /// Per-rep wall-time budget for a single [`measure`] candidate. When a rep exceeds
 /// it the run aborts and the whole candidate is recorded as impractical ([`IMPRACTICAL_NS`]).
 ///
@@ -167,14 +172,14 @@ pub struct Cell<'a> {
 
 /// Canonical CSV column order. Emitted once as the header ([`CSV_HEADER`]) and once
 /// per data row by [`Row::write`].
-pub const CSV_HEADER: &str = "alloc,wrapper,pool_frames,threads,mix,cross_cpu,class,rep,seed,status,samples,\
+pub const CSV_HEADER: &str = "alloc,wrapper,pool_frames,threads,mix,cross_cpu,class,rep,seed,status,observed,samples,\
                               p50_ns,p99_ns,p99_min_ns,p99_max_ns,p999_ns,p999_min_ns,p999_max_ns,max_ns,\
                               attempt_mops,attempt_min_mops,attempt_max_mops,\
                               success_mops,success_min_mops,success_max_mops,\
                               workload_iter_mops,workload_iter_min_mops,workload_iter_max_mops,\
                               base_alloc_attempts,base_alloc_successes,multi_alloc_attempts,multi_alloc_successes,\
                               huge_alloc_attempts,huge_alloc_successes,\
-                              hp_success_pct,alloc_fail,prefill_fill_pct,peak_fill_pct,\
+                              hp_success_pct,alloc_fail,prefill_fill_pct,mean_fill_pct,p50_fill_pct,p95_fill_pct,peak_fill_pct,final_fill_pct,\
                               int_frag_bytes,ext_frag_ratio,flush_per_huge,util_peak_pct,\
                               int_frag_ratio,frag_index,seq_frames";
 
@@ -192,15 +197,16 @@ pub struct Row<'a> {
     pub rep: usize,
     pub seed: u64,
     pub status: &'a str,
+    pub observed: u64,
     pub samples: usize,
-    pub p50: u64,
-    pub p99: u64,
-    pub p99_min: u64,
-    pub p99_max: u64,
-    pub p999: u64,
-    pub p999_min: u64,
-    pub p999_max: u64,
-    pub max: u64,
+    pub p50: Option<u64>,
+    pub p99: Option<u64>,
+    pub p99_min: Option<u64>,
+    pub p99_max: Option<u64>,
+    pub p999: Option<u64>,
+    pub p999_min: Option<u64>,
+    pub p999_max: Option<u64>,
+    pub max: Option<u64>,
     pub attempt: f64,
     pub attempt_min: f64,
     pub attempt_max: f64,
@@ -215,7 +221,11 @@ pub struct Row<'a> {
     pub hp: &'a str,
     pub afail: u64,
     pub prefill_fill: f64,
+    pub mean_fill: f64,
+    pub p50_fill: f64,
+    pub p95_fill: f64,
     pub peak_fill: f64,
+    pub final_fill: f64,
     pub int_frag: &'a str,
     pub ext_frag: &'a str,
     pub flush: &'a str,
@@ -227,13 +237,14 @@ pub struct Row<'a> {
 
 impl Row<'_> {
     pub fn write(&self) {
+        let csv_u64 = |v: Option<u64>| v.map(|n| n.to_string()).unwrap_or_default();
         println!(
-            "{alloc},{wrapper},{pool},{threads},{mix},{cross},{class},{rep},{seed},{status},{samples},\
+            "{alloc},{wrapper},{pool},{threads},{mix},{cross},{class},{rep},{seed},{status},{observed},{samples},\
              {p50},{p99},{p99_min},{p99_max},{p999},{p999_min},{p999_max},{max},\
              {attempt:.3},{attempt_min:.3},{attempt_max:.3},\
              {success:.3},{success_min:.3},{success_max:.3},\
              {workload_iter:.3},{workload_iter_min:.3},{workload_iter_max:.3},\
-             {ba},{bs},{ma},{ms},{ha},{hs},{hp},{afail},{prefill_fill:.1},{fill:.1},\
+             {ba},{bs},{ma},{ms},{ha},{hs},{hp},{afail},{prefill_fill:.1},{mean_fill:.1},{p50_fill:.1},{p95_fill:.1},{fill:.1},{final_fill:.1},\
              {int_frag},{ext_frag},{flush},{util_peak},{int_frag_ratio},{frag_index},{seq_frames}",
             alloc = self.alloc,
             wrapper = self.wrapper,
@@ -245,15 +256,16 @@ impl Row<'_> {
             rep = self.rep,
             seed = self.seed,
             status = self.status,
+            observed = self.observed,
             samples = self.samples,
-            p50 = self.p50,
-            p99 = self.p99,
-            p99_min = self.p99_min,
-            p99_max = self.p99_max,
-            p999 = self.p999,
-            p999_min = self.p999_min,
-            p999_max = self.p999_max,
-            max = self.max,
+            p50 = csv_u64(self.p50),
+            p99 = csv_u64(self.p99),
+            p99_min = csv_u64(self.p99_min),
+            p99_max = csv_u64(self.p99_max),
+            p999 = csv_u64(self.p999),
+            p999_min = csv_u64(self.p999_min),
+            p999_max = csv_u64(self.p999_max),
+            max = csv_u64(self.max),
             attempt = self.attempt,
             attempt_min = self.attempt_min,
             attempt_max = self.attempt_max,
@@ -272,7 +284,11 @@ impl Row<'_> {
             hp = self.hp,
             afail = self.afail,
             prefill_fill = self.prefill_fill,
+            mean_fill = self.mean_fill,
+            p50_fill = self.p50_fill,
+            p95_fill = self.p95_fill,
             fill = self.peak_fill,
+            final_fill = self.final_fill,
             int_frag = self.int_frag,
             ext_frag = self.ext_frag,
             flush = self.flush,
@@ -287,14 +303,15 @@ impl Row<'_> {
 /// Per-class latency quantiles for one repetition.
 #[derive(Clone, Copy)]
 pub struct ClassQ {
-    pub p50: u64,
-    pub p99: u64,
-    pub p99_min: u64,
-    pub p99_max: u64,
-    pub p999: u64,
-    pub p999_min: u64,
-    pub p999_max: u64,
-    pub max: u64,
+    pub p50: Option<u64>,
+    pub p99: Option<u64>,
+    pub p99_min: Option<u64>,
+    pub p99_max: Option<u64>,
+    pub p999: Option<u64>,
+    pub p999_min: Option<u64>,
+    pub p999_max: Option<u64>,
+    pub max: Option<u64>,
+    pub observed: u64,
     pub samples: usize,
 }
 
@@ -325,20 +342,24 @@ pub struct Agg {
     pub alloc_successes: [u64; N_ALLOC_CLASS],
     pub peak_fill: f64,
     pub prefill_fill: f64,
+    pub mean_fill: f64,
+    pub p50_fill: f64,
+    pub p95_fill: f64,
+    pub final_fill: f64,
     pub hp: String,
     pub afail: u64,
     pub int_frag: String,
     pub ext_frag: String,
     pub flush: String,
-    /// Median shared-depot fill (% of `DEPOT_CAP`) over reps; empty for non-depot
-    /// candidates.
+    /// Shared-depot fill (% of `DEPOT_CAP`) at this repetition's snapshot; empty
+    /// for non-depot candidates.
     pub depot_occ: String,
-    /// Median internal fragmentation as a fraction of occupied bytes.
+    /// Internal fragmentation as a fraction of occupied bytes at the snapshot.
     pub int_frag_ratio: String,
-    /// Median external-fragmentation index (free bytes below huge order / free
+    /// External-fragmentation index (free bytes below huge order / free
     /// bytes); empty for candidates without per-order free counts.
     pub frag_index: String,
-    /// Median wrapper-sequestered base frames; empty for bare backends.
+    /// Wrapper-sequestered base frames at the snapshot; empty for bare backends.
     pub seq_frames: String,
 }
 
@@ -349,14 +370,15 @@ impl Agg {
         let s = IMPRACTICAL_NS;
         Agg {
             per_class: core::array::from_fn(|_| ClassQ {
-                p50: s,
-                p99: s,
-                p99_min: s,
-                p99_max: s,
-                p999: s,
-                p999_min: s,
-                p999_max: s,
-                max: s,
+                p50: Some(s),
+                p99: Some(s),
+                p99_min: Some(s),
+                p99_max: Some(s),
+                p999: Some(s),
+                p999_min: Some(s),
+                p999_max: Some(s),
+                max: Some(s),
+                observed: 0,
                 samples: 0,
             }),
             rep,
@@ -375,6 +397,10 @@ impl Agg {
             alloc_successes: [0; N_ALLOC_CLASS],
             peak_fill: 0.0,
             prefill_fill: 0.0,
+            mean_fill: 0.0,
+            p50_fill: 0.0,
+            p95_fill: 0.0,
+            final_fill: 0.0,
             hp: String::new(),
             afail: 0,
             int_frag: String::new(),
@@ -403,6 +429,7 @@ pub fn emit_rows(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
             rep: agg.rep,
             seed: agg.seed,
             status: agg.status,
+            observed: q.observed,
             samples: q.samples,
             p50: q.p50,
             p99: q.p99,
@@ -426,7 +453,11 @@ pub fn emit_rows(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
             hp: &agg.hp,
             afail: agg.afail,
             prefill_fill: agg.prefill_fill,
+            mean_fill: agg.mean_fill,
+            p50_fill: agg.p50_fill,
+            p95_fill: agg.p95_fill,
             peak_fill: agg.peak_fill,
+            final_fill: agg.final_fill,
             int_frag: &agg.int_frag,
             ext_frag: &agg.ext_frag,
             flush: &agg.flush,
@@ -658,7 +689,7 @@ pub fn measure<A, B, Snap, Flush, Emit>(
     } = *cell;
     let budget = cell_budget();
     let min_runtime = std::time::Duration::from_millis(env_u64("BENCH_MIN_RUNTIME_MS", 500));
-    let sample_target = env_usize_local("BENCH_LATENCY_SAMPLES", 10_000);
+    let reservoir_cap = env_usize_local("BENCH_LATENCY_SAMPLES", 10_000);
 
     for rep in 0..reps {
         let seed = splitmix64(BASE_SEED.wrapping_add(rep as u64));
@@ -681,9 +712,9 @@ pub fn measure<A, B, Snap, Flush, Emit>(
         let tp_options = RunOptions {
             kind: MeasureKind::Throughput,
             min_runtime,
-            sample_target: 0,
+            reservoir_cap: 0,
         };
-        let (tp, tp_wall, _tp_peak, tp_prefill, tp_aborted, _) =
+        let (tp, tp_wall, _tp_fill, tp_prefill, tp_aborted) =
             run_config_with(&ta, threads, k, pool, seed, tp_options, budget, |_, _| {});
         drop(ta);
         drop(tregion);
@@ -709,9 +740,9 @@ pub fn measure<A, B, Snap, Flush, Emit>(
         let lat_options = RunOptions {
             kind: MeasureKind::Latency,
             min_runtime: std::time::Duration::ZERO,
-            sample_target,
+            reservoir_cap,
         };
-        let (mut lat, _lat_wall, peak, lat_prefill, lat_aborted, samples_met) = run_config_with(
+        let (mut lat, _lat_wall, fill, lat_prefill, lat_aborted) = run_config_with(
             &la,
             threads,
             k,
@@ -748,20 +779,15 @@ pub fn measure<A, B, Snap, Flush, Emit>(
         let prefill_fill = 100.0 * lat_prefill as f64 / pool as f64;
         let tp_prefill_fill = 100.0 * tp_prefill as f64 / pool as f64;
         let prefill_ok = prefill_fill + 1.0 >= start_pct && tp_prefill_fill + 1.0 >= start_pct;
-        let status = if !prefill_ok {
-            "prefill-failed"
-        } else if !samples_met {
-            "undersampled"
-        } else {
-            "ok"
-        };
+        let status = if prefill_ok { "ok" } else { "prefill-failed" };
 
         let per_class: [ClassQ; N_CLASS] = core::array::from_fn(|c| {
             lat.lat[c].sort_unstable();
             let samples = lat.lat[c].len();
-            let p50 = quantile(&lat.lat[c], 0.5);
-            let p99 = quantile(&lat.lat[c], 0.99);
-            let p999 = quantile(&lat.lat[c], 0.999);
+            let observed = lat.seen[c];
+            let p50 = (samples >= P50_MIN_SAMPLES).then(|| quantile(&lat.lat[c], 0.5));
+            let p99 = (samples >= P99_MIN_SAMPLES).then(|| quantile(&lat.lat[c], 0.99));
+            let p999 = (samples >= P999_MIN_SAMPLES).then(|| quantile(&lat.lat[c], 0.999));
             ClassQ {
                 p50,
                 p99,
@@ -770,7 +796,8 @@ pub fn measure<A, B, Snap, Flush, Emit>(
                 p999,
                 p999_min: p999,
                 p999_max: p999,
-                max: quantile(&lat.lat[c], 1.0),
+                max: (observed > 0).then_some(lat.max_ns[c]),
+                observed,
                 samples,
             }
         });
@@ -814,8 +841,12 @@ pub fn measure<A, B, Snap, Flush, Emit>(
             workload_iter_max: workload_iter,
             alloc_attempts: tp.alloc_attempts,
             alloc_successes: tp.alloc_successes,
-            peak_fill: 100.0 * peak as f64 / pool as f64,
+            peak_fill: 100.0 * fill.max_frames as f64 / pool as f64,
             prefill_fill,
+            mean_fill: 100.0 * fill.mean_frames / pool as f64,
+            p50_fill: 100.0 * fill.p50_frames as f64 / pool as f64,
+            p95_fill: 100.0 * fill.p95_frames as f64 / pool as f64,
+            final_fill: 100.0 * fill.final_frames as f64 / pool as f64,
             hp,
             afail: tp.non_huge_alloc_failures(),
             int_frag: frag
@@ -835,16 +866,16 @@ pub fn measure<A, B, Snap, Flush, Emit>(
         eprintln!(
             "    {alloc:>9}/{wrapper:<20} rep={rep} status={status:<14} \
              ops={attempt:>7.2}M ok={success:>7.2}M fill={fill:>5.1}% \
-             alloc-ok/try[b/m/h]={}/{} {}/{} {}/{} p999[b/m/h]={}/{}/{}",
+             alloc-ok/try[b/m/h]={}/{} {}/{} {}/{} samples[b/m/h]={}/{}/{}",
             agg.alloc_successes[0],
             agg.alloc_attempts[0],
             agg.alloc_successes[1],
             agg.alloc_attempts[1],
             agg.alloc_successes[2],
             agg.alloc_attempts[2],
-            agg.per_class[0].p999,
-            agg.per_class[1].p999,
-            agg.per_class[2].p999,
+            agg.per_class[0].samples,
+            agg.per_class[1].samples,
+            agg.per_class[2].samples,
             fill = agg.peak_fill,
         );
         if csv {

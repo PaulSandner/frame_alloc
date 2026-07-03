@@ -26,7 +26,9 @@ import matplotlib.pyplot as plt
 
 # Numeric columns
 NUM = (
-    "pool_frames", "threads", "util_peak_pct", "peak_fill_pct",
+    "pool_frames", "threads", "util_peak_pct", "prefill_fill_pct",
+    "mean_fill_pct", "p50_fill_pct", "p95_fill_pct", "peak_fill_pct",
+    "final_fill_pct",
     "int_frag_bytes", "int_frag_ratio", "ext_frag_ratio", "frag_index",
     "seq_frames",
 )
@@ -70,6 +72,8 @@ def load(path):
                 for k in NUM:
                     v = r.get(k)
                     r[k] = float(v) if v not in (None, "") else None
+                if r["final_fill_pct"] is None:
+                    r["final_fill_pct"] = r["peak_fill_pct"]
                 if r.get("wrapper") == "depot-lazy-d2048":
                     r["wrapper"] = "depot-lazy-c128-d2048"
                 r.setdefault("machine", stem)
@@ -111,7 +115,7 @@ def finish(fig, out):
 
 def fig_metric(rows, out, metric, ylabel, title, wrapper, wrapper_desc,
                allocs=None, mixes=None, ylim=None, scale=1.0, per_pool=False):
-    """Trace `metric` vs achieved occupancy (`peak_fill_pct`), one line per
+    """Trace `metric` vs snapshot occupancy (`final_fill_pct`), one line per
     allocator, rows = size-mix, cols = pool. `wrapper` pins the tier; `scale`
     multiplies y (e.g. 100 for a ratio -> %); `per_pool` divides y by the pool
     frame count first (turning absolute frames into % of pool). Facets with no
@@ -127,7 +131,7 @@ def fig_metric(rows, out, metric, ylabel, title, wrapper, wrapper_desc,
         for u in utils:
             eq = dict(alloc=a, wrapper=wrapper, pool_frames=pool, mix=mix,
                       util_peak_pct=u, machine=m)
-            x = cellval(rows, "peak_fill_pct", **eq)
+            x = cellval(rows, "final_fill_pct", **eq)
             y = cellval(rows, metric, **eq)
             if x == x and y == y:
                 xs.append(x)

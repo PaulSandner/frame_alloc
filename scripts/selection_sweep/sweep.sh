@@ -8,7 +8,7 @@
 #
 # This is the primary decision grid: pool x threads x size-mix at one symmetric
 # cross-CPU point over the selected depot-wrapped backends + external anchors.
-# Actual global fill is prefaulted before measurement and held at 90%. The
+# Global fill is prefaulted before measurement and controlled around a 90% target. The
 # focused fill follow-up that instead sweeps a (pool x util_peak) plane lives in
 # util_sweep.sh.
 #
@@ -47,7 +47,6 @@ export SEL_MIX="${SEL_MIX:-kernel,huge}"
 export SEL_CROSS="${SEL_CROSS:-20}"
 export SEL_UTIL_PEAK="${SEL_UTIL_PEAK:-90}"
 export SEL_UTIL_CYCLES="${SEL_UTIL_CYCLES:-0}"
-export SEL_LATENCY_MAX_OPS="${SEL_LATENCY_MAX_OPS:-20000000}"
 export SEL_OPS_PER_FRAME="${SEL_OPS_PER_FRAME:-2}"
 export SEL_MAX_OPS="${SEL_MAX_OPS:-4000000}"
 export SEL_DEATH="${SEL_DEATH:-30}"

@@ -28,8 +28,6 @@ pub const DEFAULT_HUGE_PER_MILLE: usize = 20;
 pub struct Knobs {
     /// Minimum measurement-loop iterations issued per worker.
     pub ops: usize,
-    /// Hard per-worker ceiling used when collecting enough latency samples.
-    pub max_ops: usize,
     /// Fraction of frees routed to *another* CPU.
     pub cross_cpu_pct: usize,
     /// Cross-CPU flow shape. `false` (default) keeps the symmetric any->any
@@ -45,9 +43,9 @@ pub struct Knobs {
     /// order `o` in this range and a frame count in `(2^(o-1), 2^o]`.
     pub multi_min_order: usize,
     pub multi_max_order: usize,
-    /// Actual global-pool occupancy band and shape. The workload prefills to the
-    /// starting level before measurement. `util_cycles == 0` holds a fixed
-    /// occupancy at `util_peak_pct`; otherwise it runs a triangle wave
+    /// Target global-pool occupancy band and shape. The workload prefills to the
+    /// starting level before measurement. `util_cycles == 0` controls around
+    /// `util_peak_pct`; otherwise it runs a triangle wave
     /// `floor -> peak -> floor`, `util_cycles` times.
     pub util_floor_pct: usize,
     pub util_peak_pct: usize,
@@ -60,7 +58,6 @@ impl Default for Knobs {
     fn default() -> Self {
         Self {
             ops: 1 << 20,
-            max_ops: 1 << 24,
             cross_cpu_pct: 0,
             directional: false,
             producer_per_mille: 500,
@@ -104,6 +101,7 @@ pub enum Class {
 
 pub const N_CLASS: usize = 9;
 pub const N_ALLOC_CLASS: usize = 3;
+const FILL_SAMPLE_INTERVAL: usize = 256;
 pub const CLASS_NAMES: [&str; N_CLASS] = [
     "base alloc",
     "multi alloc",
@@ -128,9 +126,10 @@ pub struct RunOptions {
     /// Throughput runs continue until every worker has run for at least this
     /// long, even if `Knobs::ops` was reached sooner.
     pub min_runtime: Duration,
-    /// Latency runs continue (up to `Knobs::max_ops`) until each active success
-    /// and free class has this many samples in aggregate.
-    pub sample_target: usize,
+    /// Maximum retained latency samples per worker and operation class. The total
+    /// number observed is tracked separately and the workload duration is fixed by
+    /// `Knobs::ops`, so sparse successful classes cannot extend a run.
+    pub reservoir_cap: usize,
 }
 
 /// Free latency class for `al`, mirroring its allocation class.
@@ -152,6 +151,9 @@ pub struct Samples {
     /// Total samples observed per class, i.e. the reservoir's population size. May
     /// exceed `lat[c].len()` once a fast class fills its reservoir.
     pub seen: [u64; N_CLASS],
+    /// Exact maximum observed latency per class. Unlike the bounded reservoir this
+    /// remains an actual maximum even after sampling begins.
+    pub max_ns: [u64; N_CLASS],
     /// Allocation calls made during the full wall-time window, split into
     /// base/multi/huge classes. Unlike latency samples these include warmup.
     pub alloc_attempts: [u64; N_ALLOC_CLASS],
@@ -169,6 +171,7 @@ impl Samples {
     #[inline]
     fn record_sample(&mut self, c: Class, ns: u64, cap: usize, rng: &mut u64) {
         let i = c as usize;
+        self.max_ns[i] = self.max_ns[i].max(ns);
         let seen = self.seen[i];
         if self.lat[i].len() < cap {
             self.lat[i].push(ns);
@@ -185,6 +188,7 @@ impl Samples {
         for i in 0..N_CLASS {
             self.lat[i].extend_from_slice(&other.lat[i]);
             self.seen[i] += other.seen[i];
+            self.max_ns[i] = self.max_ns[i].max(other.max_ns[i]);
         }
         for i in 0..N_ALLOC_CLASS {
             self.alloc_attempts[i] += other.alloc_attempts[i];
@@ -295,7 +299,40 @@ pub fn frag_index_from_free(free_by_order: &[usize], base_bytes: usize, huge_ord
     unusable as f64 / free as f64
 }
 
-/// Triangle-wave (or fixed) occupancy target in frames. `cycles == 0` => hold at
+/// Achieved live-frame occupancy sampled from the exact per-worker ownership
+/// counters during the latency pass. These diagnostics are deliberately kept out
+/// of the throughput pass.
+#[derive(Clone, Copy, Default)]
+pub struct FillStats {
+    pub mean_frames: f64,
+    pub p50_frames: usize,
+    pub p95_frames: usize,
+    pub max_frames: usize,
+    pub final_frames: usize,
+}
+
+impl FillStats {
+    fn from_samples(mut samples: Vec<usize>) -> Self {
+        if samples.is_empty() {
+            return Self::default();
+        }
+        let final_frames = *samples.last().unwrap();
+        samples.sort_unstable();
+        let quantile = |q: f64| {
+            let i = ((samples.len() - 1) as f64 * q).round() as usize;
+            samples[i]
+        };
+        Self {
+            mean_frames: samples.iter().sum::<usize>() as f64 / samples.len() as f64,
+            p50_frames: quantile(0.50),
+            p95_frames: quantile(0.95),
+            max_frames: *samples.last().unwrap(),
+            final_frames,
+        }
+    }
+}
+
+/// Triangle-wave (or fixed) occupancy target in frames. `cycles == 0` => control around
 /// `peak`; otherwise sweep `floor -> peak -> floor`, `cycles` times across the run.
 #[inline]
 fn target_frames(
@@ -333,22 +370,18 @@ fn draw_working_set(rng: &mut u64) -> usize {
 
 /// Per-worker batched view of the shared occupancy counter. Frame charges and
 /// discharges accumulate in a thread-local `delta`; only when it crosses `batch`
-/// is the net folded into the shared `global`/`peak` atomics.
+/// is the net folded into the shared approximate controller counter.
 struct OccAcc<'a> {
     global: &'a AtomicUsize,
-    peak: &'a AtomicUsize,
     delta: isize,
-    peak_local: usize,
     batch: isize,
 }
 
 impl<'a> OccAcc<'a> {
-    fn new(global: &'a AtomicUsize, peak: &'a AtomicUsize, batch: isize) -> Self {
+    fn new(global: &'a AtomicUsize, batch: isize) -> Self {
         Self {
             global,
-            peak,
             delta: 0,
-            peak_local: 0,
             batch,
         }
     }
@@ -377,17 +410,7 @@ impl<'a> OccAcc<'a> {
         }
     }
 
-    /// Record the occupancy reached after a successful allocation, for the
-    /// peak-fill diagnostic. Kept thread-local and folded into `peak` at flush.
-    #[inline]
-    fn note_peak(&mut self) {
-        let est = self.estimate();
-        if est > self.peak_local {
-            self.peak_local = est;
-        }
-    }
-
-    /// Fold the accumulated delta and local peak into the shared atomics.
+    /// Fold the accumulated delta into the shared approximate controller state.
     fn flush(&mut self) {
         if self.delta > 0 {
             self.global.fetch_add(self.delta as usize, Relaxed);
@@ -395,9 +418,6 @@ impl<'a> OccAcc<'a> {
             self.global.fetch_sub((-self.delta) as usize, Relaxed);
         }
         self.delta = 0;
-        if self.peak_local > 0 {
-            self.peak.fetch_max(self.peak_local, Relaxed);
-        }
     }
 }
 
@@ -418,8 +438,7 @@ fn worker<A: PhysicalAllocator + Sync>(
     barrier: &Barrier,
     occ: &[CachePad<AtomicUsize>],
     global_occ: &AtomicUsize,
-    peak: &AtomicUsize,
-    sample_counts: &[AtomicUsize; N_CLASS],
+    fill_samples: &Mutex<Vec<usize>>,
     options: RunOptions,
     budget: Option<Duration>,
     aborted: &AtomicBool,
@@ -432,20 +451,10 @@ fn worker<A: PhysicalAllocator + Sync>(
         0x1357_9bdf_2468_ace0u64 ^ (tid as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ rep_seed;
     let mut sample_rng =
         rep_seed ^ (tid as u64 + 1).wrapping_mul(0xC2B2_AE3D_27D4_EB4F) ^ 0x9E37_79B9_7F4A_7C15;
-    let reservoir_cap = options.sample_target.max(1);
+    let reservoir_cap = options.reservoir_cap.max(1);
     let mut s = Samples::default();
     let occ_batch = (pool_frames / (128 * n_threads.max(1))).max(1) as isize;
-    let mut occ_acc = OccAcc::new(global_occ, peak, occ_batch);
-    let mut folded = [0u64; N_CLASS];
-    let fold_counts = |seen: &[u64; N_CLASS], folded: &mut [u64; N_CLASS]| {
-        for c in 0..N_CLASS {
-            let delta = seen[c] - folded[c];
-            if delta != 0 {
-                sample_counts[c].fetch_add(delta as usize, Relaxed);
-                folded[c] = seen[c];
-            }
-        }
-    };
+    let mut occ_acc = OccAcc::new(global_occ, occ_batch);
     let mut tasks: Vec<Vec<Alloc>> = vec![Vec::new()];
     let mut task_cap = draw_working_set(&mut rng);
 
@@ -493,7 +502,6 @@ fn worker<A: PhysicalAllocator + Sync>(
             });
             occ[tid].fetch_add(frames, Relaxed);
             occ_acc.charge(frames);
-            occ_acc.note_peak();
             if tasks.last().unwrap().len() >= task_cap {
                 tasks.push(Vec::new());
                 task_cap = draw_working_set(&mut rng);
@@ -557,34 +565,27 @@ fn worker<A: PhysicalAllocator + Sync>(
     barrier.wait(); // #3 release measured window
     let measured_start = Instant::now();
     let deadline = budget.map(|b| measured_start + b);
-    let required_samples_met = || {
-        let required = [
-            (Class::Base, true),
-            (Class::FreeBase, true),
-            (Class::Multi, k.multi_per_mille > 0),
-            (Class::FreeMulti, k.multi_per_mille > 0),
-            (Class::Huge, k.huge_per_mille > 0),
-            (Class::FreeHuge, k.huge_per_mille > 0),
-        ];
-        required.into_iter().all(|(c, active)| {
-            !active || sample_counts[c as usize].load(Relaxed) >= options.sample_target
-        })
-    };
-
     let mut op = 0usize;
     loop {
-        // Publish this worker's sample tallies to the shared counters every 1024 ops.
-        if options.kind == MeasureKind::Latency && op & 0x3FF == 0 {
-            fold_counts(&s.seen, &mut folded);
+        // Sample actual successful live allocations at low frequency in the
+        // observer-instrumented latency pass only. `occ` never includes pending
+        // reservations, unlike the batched controller counter.
+        if options.kind == MeasureKind::Latency
+            && tid == 0
+            && op.is_multiple_of(FILL_SAMPLE_INTERVAL)
+        {
+            let live = occ.iter().map(|v| v.load(Relaxed)).sum();
+            fill_samples.lock().unwrap().push(live);
         }
-        if op >= k.ops {
-            let done = match options.kind {
-                MeasureKind::Throughput => measured_start.elapsed() >= options.min_runtime,
-                MeasureKind::Latency => required_samples_met() || op >= k.max_ops,
-            };
-            if done {
-                break;
-            }
+        if options.kind == MeasureKind::Latency && op >= k.ops {
+            break;
+        }
+        if options.kind == MeasureKind::Throughput
+            && op >= k.ops
+            && op & 0x3FF == 0
+            && measured_start.elapsed() >= options.min_runtime
+        {
+            break;
         }
         if aborted.load(Relaxed) {
             break;
@@ -651,7 +652,6 @@ fn worker<A: PhysicalAllocator + Sync>(
                             frames: HUGE_FRAMES,
                         });
                         occ[tid].fetch_add(HUGE_FRAMES, Relaxed);
-                        occ_acc.note_peak();
                     }
                     Err(_) => {
                         occ_acc.discharge(HUGE_FRAMES);
@@ -686,7 +686,6 @@ fn worker<A: PhysicalAllocator + Sync>(
                             frames: cnt,
                         });
                         occ[tid].fetch_add(cnt, Relaxed);
-                        occ_acc.note_peak();
                     }
                     Err(_) => {
                         occ_acc.discharge(cnt);
@@ -717,7 +716,6 @@ fn worker<A: PhysicalAllocator + Sync>(
                             frames: 1,
                         });
                         occ[tid].fetch_add(1, Relaxed);
-                        occ_acc.note_peak();
                     }
                     Err(_) => {
                         occ_acc.discharge(1);
@@ -772,7 +770,6 @@ fn worker<A: PhysicalAllocator + Sync>(
         }
     }
 
-    fold_counts(&s.seen, &mut folded);
     occ_acc.flush(); // publish live occupancy before the snapshot reads it
     barrier.wait(); // #4 done issuing — allocations still live for the frag snapshot
     barrier.wait(); // #5 snapshot taken — proceed to cleanup
@@ -797,8 +794,8 @@ fn worker<A: PhysicalAllocator + Sync>(
 
 /// Run the workload and additionally invoke `snapshot` once, on the main thread, at
 /// the quiescent "done issuing" barrier passing the live base-frame count. Returns
-/// merged samples, wall time of the timed window, the peak global occupancy reached,
-/// and whether the run was aborted early by `budget`.
+/// merged samples, wall time of the timed window, sampled achieved occupancy,
+/// prefill occupancy, and whether the run was aborted early by `budget`.
 #[allow(clippy::too_many_arguments)]
 pub fn run_config_with<A, F>(
     a: &A,
@@ -809,7 +806,7 @@ pub fn run_config_with<A, F>(
     options: RunOptions,
     budget: Option<Duration>,
     snapshot: F,
-) -> (Samples, f64, usize, usize, bool, bool)
+) -> (Samples, f64, FillStats, usize, bool)
 where
     A: PhysicalAllocator + Sync,
     F: FnOnce(&A, usize),
@@ -822,8 +819,7 @@ where
         .collect();
     let barrier = Barrier::new(n_threads + 1);
     let global_occ = AtomicUsize::new(0);
-    let peak = AtomicUsize::new(0); // highest global occupancy reached
-    let sample_counts: [AtomicUsize; N_CLASS] = core::array::from_fn(|_| AtomicUsize::new(0));
+    let fill_samples = Mutex::new(Vec::new());
     let aborted = AtomicBool::new(false); // raised if any worker trips `budget`
 
     let (per_thread, wall, prefill_frames) = thread::scope(|scope| {
@@ -833,8 +829,7 @@ where
                 let barrier = &barrier;
                 let occ = &occ;
                 let global_occ = &global_occ;
-                let peak = &peak;
-                let sample_counts = &sample_counts;
+                let fill_samples = &fill_samples;
                 let aborted = &aborted;
                 scope.spawn(move || {
                     worker(
@@ -848,8 +843,7 @@ where
                         barrier,
                         occ,
                         global_occ,
-                        peak,
-                        sample_counts,
+                        fill_samples,
                         options,
                         budget,
                         aborted,
@@ -860,13 +854,16 @@ where
 
         barrier.wait(); // #1 release prefill
         barrier.wait(); // #2 prefill complete
-        let prefill_frames = global_occ.load(Relaxed);
+        let prefill_frames = occ.iter().map(|v| v.load(Relaxed)).sum();
         let t0 = Instant::now();
         barrier.wait(); // #3 release measured window
         barrier.wait(); // #4 workers done issuing
         let wall = t0.elapsed().as_secs_f64();
 
-        let live_frames = global_occ.load(Relaxed);
+        let live_frames = occ.iter().map(|v| v.load(Relaxed)).sum();
+        if options.kind == MeasureKind::Latency {
+            fill_samples.lock().unwrap().push(live_frames);
+        }
         snapshot(a, live_frames);
         barrier.wait(); // #5 release workers to clean up
 
@@ -878,26 +875,8 @@ where
     for ps in per_thread {
         s.merge(ps);
     }
-    let required = [
-        (Class::Base, true),
-        (Class::FreeBase, true),
-        (Class::Multi, k.multi_per_mille > 0),
-        (Class::FreeMulti, k.multi_per_mille > 0),
-        (Class::Huge, k.huge_per_mille > 0),
-        (Class::FreeHuge, k.huge_per_mille > 0),
-    ];
-    let sample_target_met = options.kind != MeasureKind::Latency
-        || required.into_iter().all(|(c, active)| {
-            !active || sample_counts[c as usize].load(Relaxed) >= options.sample_target
-        });
-    (
-        s,
-        wall,
-        peak.load(Relaxed),
-        prefill_frames,
-        aborted.load(Relaxed),
-        sample_target_met,
-    )
+    let fill = FillStats::from_samples(fill_samples.into_inner().unwrap());
+    (s, wall, fill, prefill_frames, aborted.load(Relaxed))
 }
 
 /// Run the workload against one allocator over a `pool_frames`-frame pool with
@@ -913,9 +892,9 @@ pub fn run_config<A: PhysicalAllocator + Sync>(
     let options = RunOptions {
         kind: MeasureKind::Latency,
         min_runtime: Duration::ZERO,
-        sample_target: 0,
+        reservoir_cap: 0,
     };
-    let (s, wall, peak, _prefill, _aborted, _samples_met) = run_config_with(
+    let (s, wall, fill, _prefill, _aborted) = run_config_with(
         a,
         n_threads,
         k,
@@ -925,5 +904,5 @@ pub fn run_config<A: PhysicalAllocator + Sync>(
         None,
         |_, _| {},
     );
-    (s, wall, peak)
+    (s, wall, fill.max_frames)
 }

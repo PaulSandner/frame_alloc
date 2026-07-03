@@ -8,7 +8,7 @@
 //! benchmark binaries. It never touches `src/`, which stays `no_std` +
 //! dependency-free + alloc-free.
 //!
-//! # Structural asymmetry (a result, not a footnote)
+//! # Structural asymmetry
 //!
 //! Their `FrameAllocator`:
 //!   * keeps its free lists in `BTreeSet`s, so it **requires `alloc`** (a global

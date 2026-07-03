@@ -35,9 +35,10 @@
 //! Env knobs: `SEL_FORMAT`, `SEL_OPS`, `SEL_OPS_PER_FRAME`, `SEL_MAX_OPS`,
 //! `SEL_REPS`, `SEL_POOLS`, `SEL_THREADS`, `SEL_CROSS`, `SEL_UTIL_PEAK`
 //! (actual global-pool fill, default `90`), `SEL_UTIL_FLOOR` (triangle floor,
-//! default `50`), `SEL_UTIL_CYCLES` (default `0`, fixed occupancy), `SEL_DEATH`,
+//! default `50`), `SEL_UTIL_CYCLES` (default `0`, fixed target), `SEL_DEATH`,
 //! `SEL_RAM_CAP`, `SEL_MIX`, `SEL_INCLUDE_BARE`, `SEL_NO_ANCHORS`,
-//! `SEL_LATENCY_MAX_OPS`.
+//! Latency uses the same fixed per-cell iteration count as the paired workload;
+//! `BENCH_LATENCY_SAMPLES` only caps the retained reservoir per class and worker.
 //! `BENCH_CELL_BUDGET_S` (shared, default 90s; `0` disables):
 //! per-rep wall-time cap; a candidate that exceeds it is recorded as impractical.
 //! `BENCH_IMPRACTICAL_SKIP` (shared, default disabled): after a curve is ruled
@@ -125,7 +126,6 @@ fn main() {
     let ram_cap = env_usize("SEL_RAM_CAP", DEFAULT_RAM_CAP_FRAMES);
     let anchors = std::env::var("SEL_NO_ANCHORS").is_err();
     let include_bare = std::env::var("SEL_INCLUDE_BARE").as_deref() == Ok("1");
-    let latency_max_ops = env_usize("SEL_LATENCY_MAX_OPS", 20_000_000);
     let depot_wrapper = format!("depot-lazy-c{CAP}-d{DEPOT_CAP}");
     let floor_ns = stats::report_floor_ns();
 
@@ -155,8 +155,7 @@ fn main() {
     eprintln!(
         "selection sweep — pools={pools:?} threads={threads_list:?} cross={cross_list:?} \
          util={util_peaks:?} (host {host}) ops/frame={ops_per_frame} max_ops={max_ops} \
-         reps={reps} ram_cap={ram_cap} bare={include_bare} anchors={anchors} \
-         latency_max_ops={latency_max_ops} floor={floor_ns}ns"
+         reps={reps} ram_cap={ram_cap} bare={include_bare} anchors={anchors} floor={floor_ns}ns"
     );
     if csv {
         println!("{CSV_HEADER}");
@@ -188,7 +187,6 @@ fn main() {
                     for &cross in &cross_list {
                         let k = Knobs {
                             ops,
-                            max_ops: (latency_max_ops / threads).max(ops),
                             cross_cpu_pct: cross,
                             multi_per_mille: multi,
                             huge_per_mille: huge,

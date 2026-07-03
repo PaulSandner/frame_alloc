@@ -2,10 +2,10 @@
 #
 # selection_sweep follow-up.
 #
-# The broad sweep.sh holds actual global fill at 90% and sweeps the full
+# The broad sweep.sh controls global fill around a 90% target and sweeps the full
 # pool x threads x mix x cross decision grid. This run collapses
 # second-order axes (kernel mix, one cross point) and instead
-# sweeps a 3-D (pool x util_peak x thread_count) space at *fixed* occupancy
+# sweeps a 3-D (pool x util_peak x thread_count) space around a fixed target
 # (SEL_UTIL_CYCLES=0) across every backend x {bare, depot}.
 #
 # It reuses the selection_sweep bench and writes to its own data dir.

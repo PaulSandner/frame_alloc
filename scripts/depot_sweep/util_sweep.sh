@@ -2,7 +2,7 @@
 #
 # Depot_sweep follow-up.
 #
-# The sweep.sh holds actual global fill at 90% and only varies pool. This
+# The sweep.sh controls global fill around a 90% target and only varies pool. This
 # run collapses every second-order axis (one cap/dcap, kernel, directional,
 # handoff=50) and instead sweeps a 2-D (pool x util_peak) plane across all three
 # backends. Analysis then checks which x-axis (pool / fill% / free-frames)

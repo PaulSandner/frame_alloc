@@ -27,7 +27,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 NUM = (
-    "pool_frames", "threads", "handoff_pct", "rep", "seed", "samples",
+    "pool_frames", "threads", "handoff_pct", "rep", "seed", "observed", "samples",
     "p50_ns", "p99_ns",
     "p99_min_ns", "p99_max_ns", "p999_ns", "p999_min_ns", "p999_max_ns",
     "max_ns", "attempt_mops", "attempt_min_mops", "attempt_max_mops",
@@ -38,7 +38,8 @@ NUM = (
     "huge_alloc_attempts", "huge_alloc_successes",
     # Legacy schema: workload-loop iterations/s, not allocator operations/s.
     "thrpt_mops", "thrpt_min_mops", "thrpt_max_mops",
-    "hp_success_pct", "alloc_fail", "prefill_fill_pct", "peak_fill_pct",
+    "hp_success_pct", "alloc_fail", "prefill_fill_pct", "mean_fill_pct",
+    "p50_fill_pct", "p95_fill_pct", "peak_fill_pct", "final_fill_pct",
     "int_frag_bytes", "ext_frag_ratio", "flush_per_huge", "depot_occ_pct",
 )
 
