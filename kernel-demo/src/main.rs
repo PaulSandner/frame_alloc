@@ -19,8 +19,8 @@ use core::num::NonZeroUsize;
 use bootloader::bootinfo::MemoryRegionType;
 use bootloader::{BootInfo, entry_point};
 use frame_alloc::{
-    AllocatorStats, SummaryBuddyAllocator, InterruptControl, DepotAllocator, PageSize, PhysRange,
-    PhysicalAllocator, RegionInit, CpuId,
+    AllocatorStats, CpuId, DepotAllocator, InterruptControl, PageSize, PhysRange,
+    PhysicalAllocator, RegionInit, SummaryBuddyAllocator,
 };
 
 // COM1 serial + `kprintln!` macro:
@@ -258,7 +258,11 @@ fn kmain(boot_info: &'static BootInfo) -> ! {
         .expect("4-frame contiguous alloc");
     kprintln!("\nallocate_physical(1 frame)  -> {:#x}", single);
     kprintln!("allocate_physical(4 frames) -> {:#x}", block);
-    assert_eq!(block & (4 * BASE.bytes() - 1), 0, "order-2 block is aligned");
+    assert_eq!(
+        block & (4 * BASE.bytes() - 1),
+        0,
+        "order-2 block is aligned"
+    );
     report("with 5 frames out", &PHYS);
 
     // Prove the frame is actually backed: write a pattern through the direct map

@@ -20,8 +20,8 @@
 //! `Provenance` / `RegionInit` docs describe.
 
 use frame_alloc::{
-    SummaryBuddyAllocator, DepotAllocator, PageSize, PhysRange, PhysicalAllocator, RegionInit,
-    CpuId,
+    CpuId, DepotAllocator, PageSize, PhysRange, PhysicalAllocator, RegionInit,
+    SummaryBuddyAllocator,
 };
 
 // `harness` is the shared benchmarking scaffolding; it lives with the
