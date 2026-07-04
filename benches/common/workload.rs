@@ -181,6 +181,11 @@ pub struct Samples {
     /// Deallocation calls cannot fail (on correct usage) -> they count as successful
     /// operations.
     free_ops: u64,
+    /// Free-routing decisions and those that became cross-CPU handoffs. Kept
+    /// separate from `free_ops`: the receiving worker performs the allocator
+    /// call later, while this records the workload's routing decision.
+    pub free_decisions: u64,
+    pub free_handoffs: u64,
     pub workload_iterations: u64,
 }
 
@@ -215,6 +220,8 @@ impl Samples {
             self.alloc_successes[i] += other.alloc_successes[i];
         }
         self.free_ops += other.free_ops;
+        self.free_decisions += other.free_decisions;
+        self.free_handoffs += other.free_handoffs;
         self.workload_iterations += other.workload_iterations;
     }
 
@@ -259,7 +266,7 @@ pub struct FragSnapshot {
     /// The workload's own count of outstanding base frames, so
     /// `internal_frag = (total - free) - live_frames * BASE_BYTES`.
     pub live_frames: usize,
-    /// Shared-depot fill as a percent of `DEPOT_CAP`, for the depot tiers only
+    /// Peak shared-depot fill as a percent of `DEPOT_CAP`, for the depot tiers only
     /// (`None` for every other candidate).
     pub depot_occ_pct: Option<f64>,
     /// Base frames a wrapper is holding in its per-CPU magazines + shared depot at
@@ -471,6 +478,8 @@ fn worker<A: PhysicalAllocator + Sync>(
         0x1357_9bdf_2468_ace0u64 ^ (tid as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ rep_seed;
     let mut sample_rng =
         rep_seed ^ (tid as u64 + 1).wrapping_mul(0xC2B2_AE3D_27D4_EB4F) ^ 0x9E37_79B9_7F4A_7C15;
+    let mut route_rng =
+        rep_seed ^ (tid as u64 + 1).wrapping_mul(0xD6E8_FEB8_6659_FD93) ^ 0xA076_1D64_78BD_642F;
     let reservoir_cap = options.reservoir_cap.max(1);
     let mut s = Samples::default();
     let occ_batch = (pool_frames / (128 * n_threads.max(1))).max(1) as isize;
@@ -535,50 +544,55 @@ fn worker<A: PhysicalAllocator + Sync>(
     // Routing depends on the flow shape. Symmetric: any worker routes `cross_cpu_pct`%
     // to a random *other* CPU. Directional: only producers route, and only to a random
     // *consumer* (so flow is one-way producer->consumer); consumers always free locally.
-    let free_alloc =
-        |al: Alloc, s: &mut Samples, rng: &mut u64, sample_rng: &mut u64, occ_acc: &mut OccAcc| {
-            let dst = if n_threads <= 1 {
-                None
-            } else if k.directional {
-                if is_producer && n_cons > 0 && (xorshift(rng) as usize % 100) < k.cross_cpu_pct {
-                    Some(n_prod + xorshift(rng) as usize % n_cons)
-                } else {
-                    None
-                }
-            } else if (xorshift(rng) as usize % 100) < k.cross_cpu_pct {
-                let mut d = xorshift(rng) as usize % n_threads;
-                if d == tid {
-                    d = (d + 1) % n_threads;
-                }
-                Some(d)
+    let free_alloc = |al: Alloc,
+                      s: &mut Samples,
+                      route_rng: &mut u64,
+                      sample_rng: &mut u64,
+                      occ_acc: &mut OccAcc| {
+        s.free_decisions += 1;
+        let dst = if n_threads <= 1 {
+            None
+        } else if k.directional {
+            if is_producer && n_cons > 0 && (xorshift(route_rng) as usize % 100) < k.cross_cpu_pct {
+                Some(n_prod + xorshift(route_rng) as usize % n_cons)
             } else {
                 None
-            };
+            }
+        } else if (xorshift(route_rng) as usize % 100) < k.cross_cpu_pct {
+            let mut d = xorshift(route_rng) as usize % n_threads;
+            if d == tid {
+                d = (d + 1) % n_threads;
+            }
+            Some(d)
+        } else {
+            None
+        };
 
-            match dst {
-                Some(dst) => {
-                    occ[tid].fetch_sub(al.frames, Relaxed);
-                    occ[dst].fetch_add(al.frames, Relaxed);
-                    inboxes[dst].lock().unwrap().push(al);
-                }
-                None => {
-                    occ[tid].fetch_sub(al.frames, Relaxed);
-                    occ_acc.discharge(al.frames);
-                    let elapsed = if options.kind.records_latency() {
-                        let t0 = Instant::now();
-                        unsafe { a.deallocate_physical(al.ps, n(al.count), al.addr) };
-                        Some(t0.elapsed().as_nanos() as u64)
-                    } else {
-                        unsafe { a.deallocate_physical(al.ps, n(al.count), al.addr) };
-                        None
-                    };
-                    s.record_free();
-                    if let Some(ns) = elapsed {
-                        s.record_sample(free_class(&al), ns, reservoir_cap, sample_rng);
-                    }
+        match dst {
+            Some(dst) => {
+                s.free_handoffs += 1;
+                occ[tid].fetch_sub(al.frames, Relaxed);
+                occ[dst].fetch_add(al.frames, Relaxed);
+                inboxes[dst].lock().unwrap().push(al);
+            }
+            None => {
+                occ[tid].fetch_sub(al.frames, Relaxed);
+                occ_acc.discharge(al.frames);
+                let elapsed = if options.kind.records_latency() {
+                    let t0 = Instant::now();
+                    unsafe { a.deallocate_physical(al.ps, n(al.count), al.addr) };
+                    Some(t0.elapsed().as_nanos() as u64)
+                } else {
+                    unsafe { a.deallocate_physical(al.ps, n(al.count), al.addr) };
+                    None
+                };
+                s.record_free();
+                if let Some(ns) = elapsed {
+                    s.record_sample(free_class(&al), ns, reservoir_cap, sample_rng);
                 }
             }
-        };
+        }
+    };
 
     occ_acc.flush(); // publish prefill occupancy before the main thread reads it
     barrier.wait(); // #2 prefill complete
@@ -763,7 +777,7 @@ fn worker<A: PhysicalAllocator + Sync>(
                 }
                 let task = std::mem::take(&mut tasks[ti]);
                 for al in task {
-                    free_alloc(al, &mut s, &mut rng, &mut sample_rng, &mut occ_acc);
+                    free_alloc(al, &mut s, &mut route_rng, &mut sample_rng, &mut occ_acc);
                 }
                 if tasks.len() > 1 {
                     tasks.swap_remove(ti);
@@ -781,7 +795,7 @@ fn worker<A: PhysicalAllocator + Sync>(
                     ti = (ti + 1) % tasks.len();
                 }
                 if let Some(al) = tasks[ti].pop() {
-                    free_alloc(al, &mut s, &mut rng, &mut sample_rng, &mut occ_acc);
+                    free_alloc(al, &mut s, &mut route_rng, &mut sample_rng, &mut occ_acc);
                 }
             }
         }

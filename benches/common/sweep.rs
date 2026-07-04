@@ -175,7 +175,7 @@ pub struct Cell<'a> {
 
 /// Canonical CSV column order. Emitted once as the header ([`CSV_HEADER`]) and once
 /// per data row by [`Row::write`].
-pub const CSV_HEADER: &str = "alloc,wrapper,pool_frames,threads,mix,cross_cpu,class,rep,seed,status,observed,samples,\
+pub const CSV_HEADER: &str = "alloc,wrapper,pool_frames,threads,mix,cross_cpu,handoff_actual_pct,free_handoffs,free_decisions,class,rep,seed,status,observed,samples,\
                               p50_ns,p99_ns,p99_min_ns,p99_max_ns,p999_ns,p999_min_ns,p999_max_ns,max_ns,\
                               attempt_mops,attempt_min_mops,attempt_max_mops,\
                               success_mops,success_min_mops,success_max_mops,\
@@ -196,6 +196,9 @@ pub struct Row<'a> {
     pub threads: usize,
     pub mix: &'a str,
     pub cross: usize,
+    pub handoff_actual: &'a str,
+    pub free_handoffs: u64,
+    pub free_decisions: u64,
     pub class: &'a str,
     pub rep: usize,
     pub seed: u64,
@@ -242,7 +245,7 @@ impl Row<'_> {
     pub fn write(&self) {
         let csv_u64 = |v: Option<u64>| v.map(|n| n.to_string()).unwrap_or_default();
         println!(
-            "{alloc},{wrapper},{pool},{threads},{mix},{cross},{class},{rep},{seed},{status},{observed},{samples},\
+            "{alloc},{wrapper},{pool},{threads},{mix},{cross},{handoff_actual},{free_handoffs},{free_decisions},{class},{rep},{seed},{status},{observed},{samples},\
              {p50},{p99},{p99_min},{p99_max},{p999},{p999_min},{p999_max},{max},\
              {attempt:.3},{attempt_min:.3},{attempt_max:.3},\
              {success:.3},{success_min:.3},{success_max:.3},\
@@ -255,6 +258,9 @@ impl Row<'_> {
             threads = self.threads,
             mix = self.mix,
             cross = self.cross,
+            handoff_actual = self.handoff_actual,
+            free_handoffs = self.free_handoffs,
+            free_decisions = self.free_decisions,
             class = self.class,
             rep = self.rep,
             seed = self.seed,
@@ -343,6 +349,9 @@ pub struct Agg {
     /// Allocation calls in this repetition, split base/multi/huge.
     pub alloc_attempts: [u64; N_ALLOC_CLASS],
     pub alloc_successes: [u64; N_ALLOC_CLASS],
+    pub handoff_actual: String,
+    pub free_handoffs: u64,
+    pub free_decisions: u64,
     pub peak_fill: f64,
     pub prefill_fill: f64,
     pub mean_fill: f64,
@@ -354,7 +363,7 @@ pub struct Agg {
     pub int_frag: String,
     pub ext_frag: String,
     pub flush: String,
-    /// Shared-depot fill (% of `DEPOT_CAP`) at this repetition's snapshot; empty
+    /// Peak shared-depot fill (% of `DEPOT_CAP`) during this repetition; empty
     /// for non-depot candidates.
     pub depot_occ: String,
     /// Internal fragmentation as a fraction of occupied bytes at the snapshot.
@@ -398,6 +407,9 @@ impl Agg {
             workload_iter_max: 0.0,
             alloc_attempts: [0; N_ALLOC_CLASS],
             alloc_successes: [0; N_ALLOC_CLASS],
+            handoff_actual: String::new(),
+            free_handoffs: 0,
+            free_decisions: 0,
             peak_fill: 0.0,
             prefill_fill: 0.0,
             mean_fill: 0.0,
@@ -428,6 +440,9 @@ pub fn emit_rows(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
             threads: cell.threads,
             mix: cell.mix,
             cross: cell.cross,
+            handoff_actual: &agg.handoff_actual,
+            free_handoffs: agg.free_handoffs,
+            free_decisions: agg.free_decisions,
             class: CLASS_NAMES[c],
             rep: agg.rep,
             seed: agg.seed,
@@ -574,16 +589,27 @@ pub fn no_flush<A>(_a: &A) -> Option<usize> {
     None
 }
 
-/// Parse a comma list from `key`, else `default`. `allow_zero` keeps `0`.
+/// Parse a comma list from `key`, else `default`. Invalid, empty, and
+/// duplicate values fail before a long-running sweep starts.
 pub fn parse_list(key: &str, default: &[usize], allow_zero: bool) -> Vec<usize> {
-    match std::env::var(key) {
-        Ok(s) => s
-            .split(',')
-            .filter_map(|t| t.trim().parse::<usize>().ok())
-            .filter(|&v| allow_zero || v > 0)
-            .collect(),
-        Err(_) => default.to_vec(),
+    let Ok(spec) = std::env::var(key) else {
+        return default.to_vec();
+    };
+    let mut out = Vec::new();
+    for token in spec.split(',') {
+        let token = token.trim();
+        let value = token
+            .parse::<usize>()
+            .unwrap_or_else(|_| panic!("{key} contains invalid value {token:?}"));
+        assert!(allow_zero || value > 0, "{key} values must be > 0");
+        assert!(
+            !out.contains(&value),
+            "{key} contains duplicate value {value}"
+        );
+        out.push(value);
     }
+    assert!(!out.is_empty(), "{key} must not be empty");
+    out
 }
 
 /// Hard ceiling for any thread sweep: the machine's logical-CPU count, optionally
@@ -609,38 +635,32 @@ pub fn thread_counts() -> Vec<usize> {
     v
 }
 
-/// Thread ladder for a sweep: an explicit `key` override (comma list) clamped to
-/// [`max_threads`] - any oversubscribing entry is dropped with a warning - else the
-/// default [`thread_counts`] ladder.
+/// Thread ladder for a sweep: an explicit `key` override (comma list),
+/// validated against [`max_threads`], else the default [`thread_counts`] ladder.
 pub fn parse_threads(key: &str) -> Vec<usize> {
     let cap = max_threads();
-    match std::env::var(key) {
-        Ok(s) => {
-            let mut out = Vec::new();
-            let mut dropped = Vec::new();
-            for t in s
-                .split(',')
-                .filter_map(|t| t.trim().parse::<usize>().ok())
-                .filter(|&v| v > 0)
-            {
-                if t <= cap {
-                    out.push(t);
-                } else {
-                    dropped.push(t);
-                }
-            }
-            if !dropped.is_empty() {
-                eprintln!(
-                    "[{key}] dropping oversubscribing thread counts {dropped:?} (> {cap} logical CPUs)"
-                );
-            }
-            if out.is_empty() {
-                out = thread_counts();
-            }
-            out
-        }
-        Err(_) => thread_counts(),
+    let Ok(spec) = std::env::var(key) else {
+        return thread_counts();
+    };
+    let mut out = Vec::new();
+    for token in spec.split(',') {
+        let token = token.trim();
+        let value = token
+            .parse::<usize>()
+            .unwrap_or_else(|_| panic!("{key} contains invalid value {token:?}"));
+        assert!(value > 0, "{key} values must be > 0");
+        assert!(
+            value <= cap,
+            "{key} value {value} exceeds {cap} logical CPUs"
+        );
+        assert!(
+            !out.contains(&value),
+            "{key} contains duplicate value {value}"
+        );
+        out.push(value);
     }
+    assert!(!out.is_empty(), "{key} must not be empty");
+    out
 }
 
 /// Progress note for a candidate ruled impractical. The CSV row(s) are emitted
@@ -844,6 +864,14 @@ pub fn measure<A, B, Snap, Flush, Emit>(
             .as_ref()
             .map(|(samples, _, _)| samples)
             .unwrap_or(&measured);
+        let handoff_actual = if counts.free_decisions == 0 {
+            String::new()
+        } else {
+            format!(
+                "{:.1}",
+                100.0 * counts.free_handoffs as f64 / counts.free_decisions as f64
+            )
+        };
         let huge_attempts = measured.alloc_attempts[2];
         let hp = if counts.alloc_attempts[2] == 0 {
             String::new()
@@ -886,6 +914,9 @@ pub fn measure<A, B, Snap, Flush, Emit>(
             workload_iter_max: workload_iter,
             alloc_attempts: counts.alloc_attempts,
             alloc_successes: counts.alloc_successes,
+            handoff_actual,
+            free_handoffs: counts.free_handoffs,
+            free_decisions: counts.free_decisions,
             peak_fill: 100.0 * fill.max_frames as f64 / pool as f64,
             prefill_fill,
             mean_fill: 100.0 * fill.mean_frames / pool as f64,

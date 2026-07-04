@@ -61,6 +61,9 @@ pub struct DepotAllocator<
     /// across the allocator's life. Diagnostic only.
     #[cfg(any(feature = "stats", test))]
     frames_flushed: core::sync::atomic::AtomicUsize,
+    /// Maximum number of frames simultaneously held by the shared depot.
+    #[cfg(any(feature = "stats", test))]
+    peak_depot_len: core::sync::atomic::AtomicUsize,
     _selector: PhantomData<fn() -> S>,
     _policy: PhantomData<fn() -> P>,
 }
@@ -116,6 +119,8 @@ impl<
             base_frame,
             #[cfg(any(feature = "stats", test))]
             frames_flushed: core::sync::atomic::AtomicUsize::new(0),
+            #[cfg(any(feature = "stats", test))]
+            peak_depot_len: core::sync::atomic::AtomicUsize::new(0),
             _selector: PhantomData,
             _policy: PhantomData,
         }
@@ -144,6 +149,13 @@ impl<
     #[cfg(any(feature = "stats", test))]
     pub fn depot_len(&self) -> usize {
         self.depot.lock().len()
+    }
+
+    /// High-water mark of base frames held in the shared depot.
+    #[cfg(any(feature = "stats", test))]
+    pub fn peak_depot_len(&self) -> usize {
+        self.peak_depot_len
+            .load(core::sync::atomic::Ordering::Relaxed)
     }
 
     /// Total base frames returned to the backend by the contiguous-path drain over
@@ -203,9 +215,14 @@ impl<
     }
 
     /// Push as many of `src` as fit into the depot. Returns the number accepted.
-    /// The caller holds the source magazine's lock.
+    /// The caller holds Renamed depot sweep result dir before new runthe source magazine's lock.
     fn push_to_depot(&self, src: &[usize]) -> usize {
-        self.depot.lock().push_slice(src)
+        let mut depot = self.depot.lock();
+        let pushed = depot.push_slice(src);
+        #[cfg(any(feature = "stats", test))]
+        self.peak_depot_len
+            .fetch_max(depot.len(), core::sync::atomic::Ordering::Relaxed);
+        pushed
     }
 
     fn alloc_one(&self) -> Result<usize, AllocError> {

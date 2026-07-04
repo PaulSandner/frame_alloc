@@ -11,6 +11,7 @@ REQUIRED = {
     "seed", "status", "observed", "samples", "attempt_mops", "success_mops",
     "workload_iter_mops", "prefill_fill_pct", "mean_fill_pct", "p50_fill_pct",
     "p95_fill_pct", "peak_fill_pct", "final_fill_pct",
+    "handoff_actual_pct", "free_handoffs", "free_decisions",
 }
 
 
@@ -35,6 +36,15 @@ def main(path):
             raise SystemExit(f"line {i}: fewer fields than header (truncated row); "
                              f"missing {missing}")
         observed, retained = int(row["observed"]), int(row["samples"])
+        handoffs, decisions = int(row["free_handoffs"]), int(row["free_decisions"])
+        if handoffs > decisions:
+            raise SystemExit(f"line {i}: handoffs {handoffs} exceed decisions {decisions}")
+        actual = row["handoff_actual_pct"]
+        expected_actual = "" if decisions == 0 else f"{100 * handoffs / decisions:.1f}"
+        if actual != expected_actual:
+            raise SystemExit(
+                f"line {i}: handoff_actual_pct {actual!r}, expected {expected_actual!r}"
+            )
         if retained > observed:
             raise SystemExit(
                 f"line {i}: retained samples {retained} exceed observed {observed}"

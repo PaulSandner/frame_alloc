@@ -139,11 +139,13 @@ pub fn spread_u(xs: &mut [u64]) -> Spread {
     Spread::of(xs)
 }
 
-/// Read a positive `usize` from an env var, falling back to `default`.
+/// Read a `usize` from an env var, falling back to `default`. Malformed values
+/// fail immediately instead of silently changing a benchmark grid.
 pub fn env_usize(key: &str, default: usize) -> usize {
-    std::env::var(key)
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
-        .filter(|&v| v > 0)
-        .unwrap_or(default)
+    match std::env::var(key) {
+        Ok(value) => value
+            .parse::<usize>()
+            .unwrap_or_else(|_| panic!("{key} contains invalid value {value:?}")),
+        Err(_) => default,
+    }
 }

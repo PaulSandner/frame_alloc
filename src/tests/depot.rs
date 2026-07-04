@@ -173,6 +173,7 @@ fn frees_overflow_into_depot_and_other_cpu_reuses() {
         a.depot_len() > 0,
         "magazine overflow should have populated the depot"
     );
+    assert!(a.peak_depot_len() >= a.depot_len());
 
     set_cpu(1);
     let freed: HashSet<usize> = held.iter().copied().collect();

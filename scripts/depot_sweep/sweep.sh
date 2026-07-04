@@ -14,8 +14,7 @@
 #   echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
 #
 # Run all steps:     ./scripts/depot_sweep/sweep.sh            (or: all)
-# Re-derive only:    ./scripts/depot_sweep/sweep.sh data       (meta + plot)
-# One step:          ./scripts/depot_sweep/sweep.sh bench|meta|plot
+# One step:          ./scripts/depot_sweep/sweep.sh bench|plot
 # Override machine:  MACHINE=desktop ./scripts/depot_sweep/sweep.sh all
 # Override any axis:  DEP_CAPS=64 DEP_POOLS=65536 ./scripts/depot_sweep/sweep.sh
 #
@@ -35,16 +34,18 @@ FLOOR=""
 export DEP_REPS="${DEP_REPS:-7}"
 export DEP_POOLS="${DEP_POOLS:-16384,65536,262144}"
 export DEP_CAPS="${DEP_CAPS:-64,128,256,512}"
-export DEP_DCAPS="${DEP_DCAPS:-256,512,1024}"
+export DEP_DCAPS="${DEP_DCAPS:-256,1024}"
 export DEP_HANDOFF="${DEP_HANDOFF:-50}"
 export DEP_SYM="${DEP_SYM:-20}"
 export DEP_BACKENDS="${DEP_BACKENDS:-summary}"
-export DEP_MIX="${DEP_MIX:-kernel,huge}"
+export DEP_MIX="${DEP_MIX:-kernel}"
 export DEP_FLOWS="${DEP_FLOWS:-directional,symmetric}"
 export DEP_UTIL_PEAK="${DEP_UTIL_PEAK:-70}"
 export DEP_UTIL_CYCLES="${DEP_UTIL_CYCLES:-0}"
 export DEP_OPS_PER_FRAME="${DEP_OPS_PER_FRAME:-2}"
+export DEP_MIN_OPS="${DEP_MIN_OPS:-0}"
 export DEP_MAX_OPS="${DEP_MAX_OPS:-4000000}"
+export DEP_PRODUCERS="${DEP_PRODUCERS:-500}"
 export DEP_DEATH="${DEP_DEATH:-30}"
 export DEP_RAM_CAP="${DEP_RAM_CAP:-1048576}"
 export DEP_UTIL_FLOOR="${DEP_UTIL_FLOOR:-50}"
@@ -53,18 +54,6 @@ export BENCH_LATENCY_SAMPLES="${BENCH_LATENCY_SAMPLES:-10000}"
 export BENCH_CELL_BUDGET_S="${BENCH_CELL_BUDGET_S:-90}"
 export BENCH_IMPRACTICAL_SKIP="${BENCH_IMPRACTICAL_SKIP:-0}"
 export BENCH_ORDER_SEED="${BENCH_ORDER_SEED:-2974628459203128626}"
-
-# Read a prior instant_floor_ns from an existing meta.json, so a standalone `meta`
-# re-derive doesn't drop a floor a previous bench run already measured.
-prior_floor() {
-    [ -f "$1" ] || return 0
-    python3 -c 'import json,sys
-try:
-    v=json.load(open(sys.argv[1])).get("measurement",{}).get("instant_floor_ns")
-    print(v if v is not None else "")
-except Exception:
-    pass' "$1" 2>/dev/null || true
-}
 
 run_bench() {
     echo "== depot_sweep -> $CSV =="
@@ -93,14 +82,14 @@ print(",".join(v))')"
     mv "$tmp_log" "$LOG"
     trap - RETURN
     echo "   $(($(wc -l < "$CSV") - 1)) rows  [machine: $MACHINE]  floor=${FLOOR:-?}ns"
+    run_meta
 }
 
 run_meta() {
     echo "== capture provenance -> $META =="
     mkdir -p "$DATA"
-    local floor="${FLOOR:-$(prior_floor "$META")}"
     local args=(--name depot_sweep --env-prefix DEP_ --env-prefix BENCH_ --machine "$MACHINE")
-    [ -n "$floor" ] && args+=(--instant-floor-ns "$floor")
+    [ -n "$FLOOR" ] && args+=(--instant-floor-ns "$FLOOR")
     local tmp_meta
     tmp_meta="$(mktemp "$DATA/.${MACHINE}.meta.XXXXXX")"
     python3 scripts/capture_meta.py "${args[@]}" > "$tmp_meta"
@@ -115,15 +104,13 @@ run_plot() {
 
 case "${1:-all}" in
     bench) run_bench ;;
-    meta) run_meta ;;
     plot) run_plot ;;
-    data) run_meta; run_plot ;;
     all)
-        run_bench; run_meta; run_plot
+        run_bench; run_plot
         echo "depot_sweep artifacts refreshed for machine: $MACHINE"
         ;;
     *)
-        echo "usage: $0 [all|data|bench|meta|plot]   (env: MACHINE, DEP_*, BENCH_MAX_THREADS)" >&2
+        echo "usage: $0 [all|bench|plot]   (env: MACHINE, DEP_*, BENCH_MAX_THREADS)" >&2
         exit 2
         ;;
 esac

@@ -4,7 +4,7 @@
 //!
 //! Every front-end tier on the **same** curves (CSV grouped by `alloc`):
 //! `bare`, `mag-c<CAP>`, `depot-{lazy,full}-c<CAP>-d<DCAP>`. `CAP` and `DEPOT_CAP`
-//! are first-class axes. The `depot_occ_pct` column is the *did-the-depot-fill*
+//! are first-class axes. The `depot_occ_pct` column is the peak shared-depot fill
 //! diagnostic. Primary backend `summary`; `freelist` and `bitmap` are opt-in contrasts
 //! via `DEP_BACKENDS`.
 //!
@@ -17,7 +17,7 @@
 //! ```
 //! Every grid axis defaults to a representative subset and is overridden via
 //! its own `DEP_*` env var. Env knobs: `DEP_FORMAT`, `DEP_OPS`, `DEP_OPS_PER_FRAME`,
-//! `DEP_MAX_OPS`, `DEP_REPS`, `DEP_DEATH`, `DEP_RAM_CAP`, `DEP_POOLS`,
+//! `DEP_MIN_OPS`, `DEP_MAX_OPS`, `DEP_REPS`, `DEP_DEATH`, `DEP_RAM_CAP`, `DEP_POOLS`,
 //! `DEP_THREADS`, `DEP_CAPS` (subset of {64,128,256,512}), `DEP_DCAPS` (subset of
 //! {256,512,1024}), `DEP_MIX` ({kernel,huge}), `DEP_FLOWS`
 //! ({directional,symmetric}), `DEP_HANDOFF` (directional hand-off %),
@@ -50,9 +50,8 @@ mod workload;
 use harness::{BenchCpuId, IdentityProv};
 use stats::env_usize;
 use sweep::{
-    Agg, Cell, DEFAULT_RAM_CAP_FRAMES, MAX_OPS_TOTAL, MIN_OPS_TOTAL, SLOTS, SLOW_POOL_CAP,
-    build_in_pool, deterministic_shuffle, measure, no_flush, order_seed, parse_list, parse_threads,
-    snap_in,
+    Agg, Cell, DEFAULT_RAM_CAP_FRAMES, MAX_OPS_TOTAL, SLOTS, SLOW_POOL_CAP, build_in_pool,
+    deterministic_shuffle, measure, no_flush, order_seed, parse_list, parse_threads, snap_in,
 };
 use workload::{BASE, BASE_BYTES, CLASS_NAMES, Knobs, ORDERS};
 
@@ -70,7 +69,7 @@ type DepotT<A, const C: usize, const D: usize, P> =
 /// CSV header for this study. Mirrors `sweep::CSV_HEADER` but replaces the single
 /// `cross_cpu` column with `flow` + `handoff_pct`, and appends `depot_occ_pct`
 /// and `util_peak_pct`.
-const DEP_CSV_HEADER: &str = "alloc,wrapper,pool_frames,threads,mix,flow,handoff_pct,class,\
+const DEP_CSV_HEADER: &str = "alloc,wrapper,pool_frames,threads,mix,flow,handoff_pct,handoff_actual_pct,free_handoffs,free_decisions,class,\
                               rep,seed,status,observed,samples,p50_ns,p99_ns,p99_min_ns,p99_max_ns,p999_ns,p999_min_ns,p999_max_ns,max_ns,\
                               attempt_mops,attempt_min_mops,attempt_max_mops,\
                               success_mops,success_min_mops,success_max_mops,\
@@ -93,7 +92,7 @@ fn depot_emit(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
     for (c, q) in agg.per_class.iter().enumerate() {
         let csv_u64 = |v: Option<u64>| v.map(|n| n.to_string()).unwrap_or_default();
         println!(
-            "{alloc},{wrapper},{pool},{threads},{mix},{flow},{handoff},{class},\
+            "{alloc},{wrapper},{pool},{threads},{mix},{flow},{handoff},{handoff_actual},{free_handoffs},{free_decisions},{class},\
              {rep},{seed},{status},{observed},{samples},{p50},{p99},{p99min},{p99max},{p999},{p999min},{p999max},{max},\
              {attempt:.3},{attempt_min:.3},{attempt_max:.3},\
              {success:.3},{success_min:.3},{success_max:.3},\
@@ -104,6 +103,9 @@ fn depot_emit(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
             threads = cell.threads,
             mix = cell.mix,
             handoff = cell.cross,
+            handoff_actual = agg.handoff_actual,
+            free_handoffs = agg.free_handoffs,
+            free_decisions = agg.free_decisions,
             class = CLASS_NAMES[c],
             rep = agg.rep,
             seed = agg.seed,
@@ -153,14 +155,34 @@ fn depot_emit(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
     }
 }
 
+fn validate_names(key: &str, spec: &str, allowed: &[&str]) {
+    let mut seen = Vec::new();
+    for value in spec.split(',').map(str::trim) {
+        assert!(
+            allowed.contains(&value),
+            "{key} contains unsupported value {value:?}"
+        );
+        assert!(
+            !seen.contains(&value),
+            "{key} contains duplicate value {value}"
+        );
+        seen.push(value);
+    }
+    assert!(!seen.is_empty(), "{key} must not be empty");
+}
+
 fn main() {
     let csv = std::env::var("DEP_FORMAT").as_deref() == Ok("csv");
 
-    let fixed_ops = std::env::var("DEP_OPS")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
-        .filter(|&v| v > 0);
+    let fixed_ops = std::env::var("DEP_OPS").ok().map(|value| {
+        let value = value
+            .parse::<usize>()
+            .unwrap_or_else(|_| panic!("DEP_OPS contains invalid value {value:?}"));
+        assert!(value > 0, "DEP_OPS must be > 0");
+        value
+    });
     let ops_per_frame = env_usize("DEP_OPS_PER_FRAME", 2);
+    let min_ops = env_usize("DEP_MIN_OPS", 0);
     let max_ops = env_usize("DEP_MAX_OPS", MAX_OPS_TOTAL);
     let reps = env_usize("DEP_REPS", 7);
     let death = env_usize("DEP_DEATH", 30);
@@ -214,6 +236,46 @@ fn main() {
     let backend_sel = std::env::var("DEP_BACKENDS").unwrap_or_else(|_| "summary".to_string());
     let want = |b: &str| backend_sel.split(',').map(str::trim).any(|x| x == b);
 
+    assert!(reps > 0, "DEP_REPS must be > 0");
+    assert!(ops_per_frame > 0, "DEP_OPS_PER_FRAME must be > 0");
+    assert!(max_ops > 0, "DEP_MAX_OPS must be > 0");
+    assert!(
+        min_ops <= max_ops,
+        "DEP_MIN_OPS must not exceed DEP_MAX_OPS"
+    );
+    assert!(death <= 100, "DEP_DEATH must be <= 100");
+    assert!(producers <= 1000, "DEP_PRODUCERS must be <= 1000");
+    assert!(util_floor <= 100, "DEP_UTIL_FLOOR must be <= 100");
+    assert!(
+        caps.iter().all(|v| [64, 128, 256, 512].contains(v)),
+        "DEP_CAPS contains an unsupported capacity"
+    );
+    assert!(
+        dcaps.iter().all(|v| [256, 512, 1024].contains(v)),
+        "DEP_DCAPS contains an unsupported capacity"
+    );
+    assert!(
+        dir_handoff.iter().chain(&sym_handoff).all(|&v| v <= 100),
+        "handoff percentages must be <= 100"
+    );
+    assert!(
+        util_peaks.iter().all(|&v| v <= 100),
+        "DEP_UTIL_PEAK values must be <= 100"
+    );
+    if util_cycles > 0 {
+        assert!(
+            util_peaks.iter().all(|&v| util_floor <= v),
+            "DEP_UTIL_FLOOR must not exceed a swept peak"
+        );
+    }
+    validate_names("DEP_MIX", &mix_sel, &["kernel", "huge"]);
+    validate_names("DEP_FLOWS", &flow_sel, &["directional", "symmetric"]);
+    validate_names(
+        "DEP_BACKENDS",
+        &backend_sel,
+        &["summary", "bitmap", "freelist"],
+    );
+
     let schedule_seed = order_seed();
     deterministic_shuffle(&mut pools, schedule_seed ^ 0x11);
     deterministic_shuffle(&mut threads_list, schedule_seed ^ 0x12);
@@ -226,7 +288,7 @@ fn main() {
         "depot-sweep — pools={pools:?} threads={threads_list:?} \
          caps={caps:?} dcaps={dcaps:?} flows={flow_cells:?} util={util_peaks:?} \
          mix={mix_sel} backends={backend_sel} producers={producers}‰ reps={reps} \
-         ops/frame={ops_per_frame} max_ops={max_ops} floor={floor_ns}ns"
+         ops/frame={ops_per_frame} min_ops={min_ops} max_ops={max_ops} floor={floor_ns}ns"
     );
     if csv {
         println!("{DEP_CSV_HEADER}");
@@ -240,15 +302,15 @@ fn main() {
     for &pool in &pools {
         let committed = pool <= ram_cap;
         let slow_ok = pool <= SLOW_POOL_CAP;
-        let region_bytes = pool * BASE_BYTES;
+        let region_bytes = pool
+            .checked_mul(BASE_BYTES)
+            .expect("pool byte size overflow");
         for &threads in &threads_list {
             let ops = match fixed_ops {
                 Some(f) => f,
-                None => (ops_per_frame
-                    .saturating_mul(pool)
-                    .clamp(MIN_OPS_TOTAL, max_ops)
-                    / threads)
-                    .max(1),
+                None => {
+                    (ops_per_frame.saturating_mul(pool).clamp(min_ops, max_ops) / threads).max(1)
+                }
             };
             for &(mix, multi, huge) in &mixes {
                 if !mix_active(mix) {
@@ -294,8 +356,8 @@ fn main() {
 
                         // One depot variant: backend `$bty` (named `$alloc`), magazine
                         // depth `$cap`, depot depth `$dcap`, flush policy `$pol`
-                        // (tag `$tag`). The `depot_occ_pct` snapshot (depot fill / cap)
-                        // and the `flush_per_huge` counter both need the concrete type,
+                        // (tag ``). The peak `depot_occ_pct` and `flush_per_huge`
+                        // counter both need the concrete type,
                         // so the snap/flush closures are annotated via `DepotT`.
                         macro_rules! depot_one {
                             ($alloc:literal, $bty:ty, $buddy:literal, $cap:literal, $dcap:literal, $pol:ty, $tag:literal) => {{
@@ -324,7 +386,8 @@ fn main() {
                                         {
                                             snap_in(_a, _live).map(|mut f| {
                                                 f.depot_occ_pct = Some(
-                                                    _a.depot_len() as f64 / $dcap as f64 * 100.0,
+                                                    _a.peak_depot_len() as f64 / $dcap as f64
+                                                        * 100.0,
                                                 );
                                                 f.sequestered_frames = Some(_a.cached_frames());
                                                 f
