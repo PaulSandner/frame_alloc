@@ -2,6 +2,7 @@
 
 // Modules:
 
+#[cfg(any(audit, test))]
 extern crate alloc;
 
 mod allocator;
@@ -66,7 +67,7 @@ pub type RegionedDepot<
     S,
     const SLOTS: usize,
     const CAP: usize = 128,
-    const DEPOT_CAP: usize = 2048,
+    const DEPOT_CAP: usize = 512,
     I = NoInterruptControl,
     P = LazyFlush,
 > = RegionedAllocator<REGIONS, DepotAllocator<A, S, SLOTS, CAP, DEPOT_CAP, I, P>, S>;
