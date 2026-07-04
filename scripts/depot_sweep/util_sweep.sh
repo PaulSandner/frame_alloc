@@ -1,28 +1,26 @@
 #!/usr/bin/env bash
 #
-# Depot_sweep follow-up.
+# Depot_sweep - utilization sensitivity.
 #
-# The sweep.sh controls global fill around a 90% target and only varies pool. This
-# run collapses every second-order axis (one cap/dcap, kernel, directional,
-# handoff=50) and instead sweeps a 2-D (pool x util_peak) plane across all three
-# backends. Analysis then checks which x-axis (pool / fill% / free-frames)
-# collapses the curves.
+#   1. bench — run the sweep      -> benches/data/depot_util/<machine>.csv
+#   2. meta  — capture provenance -> benches/data/depot_util/<machine>.meta.json
+#   3. plot  — render figures     -> figures/depot_util/  (crossover + contention)
 #
-# It reuses depot_sweep and writes to its own data dir.
+# Per-machine files (named by $MACHINE, default: hostname slug) so a second
+# machine's run drops in beside the first; `plot` unions all of them.
 #
-#   bench -> benches/data/depot_util/<machine>.csv
-#   meta  -> benches/data/depot_util/<machine>.meta.json
-#   plot  -> figures/depot_util/  (the crossover-disentangling figures)
-#
-# Before running:
+# Before running (quiet the CPU for stable tails):
 #   echo 1 | sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo
 #   echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
 #
-# Run:               ./scripts/depot_sweep/util_sweep.sh           (or: all)
+# Run all steps:     ./scripts/depot_sweep/util_sweep.sh            (or: all)
 # Re-derive only:    ./scripts/depot_sweep/util_sweep.sh data       (meta + plot)
 # One step:          ./scripts/depot_sweep/util_sweep.sh bench|meta|plot
-# Override machine:  MACHINE=desktop ./scripts/depot_sweep/util_sweep.sh
-# Override any axis: DEP_POOLS=16384,65536 ./scripts/depot_sweep/util_sweep.sh
+# Override machine:  MACHINE=desktop ./scripts/depot_sweep/util_sweep.sh all
+# Override any axis:  DEP_POOLS=65536 ./scripts/depot_sweep/util_sweep.sh
+#
+# Honors every DEP_* knob (see benches/depot_sweep.rs) and BENCH_MAX_THREADS /
+# BENCH_CELL_BUDGET_S.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -33,6 +31,27 @@ CSV="$DATA/$MACHINE.csv"
 META="$DATA/$MACHINE.meta.json"
 LOG="$DATA/$MACHINE.log"
 FLOOR=""
+
+export DEP_BACKENDS="${DEP_BACKENDS:-summary}"
+export DEP_POOLS="${DEP_POOLS:-16384,32768,65536,131072,262144,524288}"
+export DEP_UTIL_PEAK="${DEP_UTIL_PEAK:-30,50,70,85}"
+export DEP_CAPS="${DEP_CAPS:-128}"
+export DEP_DCAPS="${DEP_DCAPS:-512}"
+export DEP_MIX="${DEP_MIX:-kernel}"
+export DEP_FLOWS="${DEP_FLOWS:-directional}"
+export DEP_HANDOFF="${DEP_HANDOFF:-50}"
+export DEP_UTIL_CYCLES="${DEP_UTIL_CYCLES:-0}"
+export DEP_REPS="${DEP_REPS:-7}"
+export DEP_OPS_PER_FRAME="${DEP_OPS_PER_FRAME:-2}"
+export DEP_MAX_OPS="${DEP_MAX_OPS:-4000000}"
+export DEP_DEATH="${DEP_DEATH:-30}"
+export DEP_RAM_CAP="${DEP_RAM_CAP:-1048576}"
+export DEP_UTIL_FLOOR="${DEP_UTIL_FLOOR:-50}"
+export BENCH_MIN_RUNTIME_MS="${BENCH_MIN_RUNTIME_MS:-500}"
+export BENCH_LATENCY_SAMPLES="${BENCH_LATENCY_SAMPLES:-10000}"
+export BENCH_CELL_BUDGET_S="${BENCH_CELL_BUDGET_S:-90}"
+export BENCH_IMPRACTICAL_SKIP="${BENCH_IMPRACTICAL_SKIP:-0}"
+export BENCH_ORDER_SEED="${BENCH_ORDER_SEED:-2974628459203128626}"
 
 # Read a prior instant_floor_ns from an existing meta.json, so a standalone `meta`
 # re-derive doesn't drop a floor a previous bench run already measured.
@@ -46,24 +65,20 @@ except Exception:
     pass' "$1" 2>/dev/null || true
 }
 
-# Targeted grid — every value overridable from the environment.
-export DEP_BACKENDS="${DEP_BACKENDS:-summary,freelist,bitmap}"
-export DEP_POOLS="${DEP_POOLS:-16384,32768,65536,131072,262144}"
-export DEP_UTIL_PEAK="${DEP_UTIL_PEAK:-40,60,80,99}"
-export DEP_CAPS="${DEP_CAPS:-128}"
-export DEP_DCAPS="${DEP_DCAPS:-2048}"
-export DEP_MIX="${DEP_MIX:-kernel}"
-export DEP_FLOWS="${DEP_FLOWS:-directional}"
-export DEP_HANDOFF="${DEP_HANDOFF:-50}"
-export DEP_UTIL_CYCLES="${DEP_UTIL_CYCLES:-0}"
-
 run_bench() {
-    echo "== depot_sweep util-sweep -> $CSV =="
+    echo "== depot_sweep phase B (utilization) -> $CSV =="
     echo "   backends=$DEP_BACKENDS pools=$DEP_POOLS util=$DEP_UTIL_PEAK"
     mkdir -p "$DATA"
     export BENCH_CPU_LIST="${BENCH_CPU_LIST:-}"
     BENCH_CPU_LIST="$(python3 scripts/bench_preflight.py)"
     export BENCH_CPU_LIST
+    if [ -z "${DEP_THREADS:-}" ]; then
+        DEP_THREADS="$(python3 -c 'import os
+n=len(os.environ["BENCH_CPU_LIST"].split(",")); v=[]; x=1
+while x <= n: v.append(str(x)); x *= 2
+print(",".join(v))')"
+        export DEP_THREADS
+    fi
     export BENCH_RUN_STARTED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     local tmp_csv tmp_log
     tmp_csv="$(mktemp "$DATA/.${MACHINE}.csv.XXXXXX")"
@@ -95,7 +110,7 @@ run_meta() {
 
 run_plot() {
     echo "== render figures (all machines in $DATA) -> figures/depot_util/ =="
-    python3 "$HERE/util_plot.py" "$DATA" figures/depot_util/
+    python3 "$HERE/util_plot.py" "$DATA" figures/depot_util/ b
 }
 
 case "${1:-all}" in
@@ -105,7 +120,7 @@ case "${1:-all}" in
     data) run_meta; run_plot ;;
     all)
         run_bench; run_meta; run_plot
-        echo "depot_util artifacts written for machine: $MACHINE"
+        echo "depot_util (phase B) artifacts written for machine: $MACHINE"
         ;;
     *)
         echo "usage: $0 [all|data|bench|meta|plot]   (env: MACHINE, DEP_*)" >&2

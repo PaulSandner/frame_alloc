@@ -12,13 +12,14 @@
 //! ```text
 //! DEP_FORMAT=csv cargo bench --features stats --bench depot_sweep > depot_sweep.csv
 //! # quick smoke:
-//! DEP_PROFILE=smoke cargo bench --features stats --bench depot_sweep
+//! DEP_OPS=2000 DEP_REPS=1 DEP_POOLS=65536 DEP_THREADS=1,4 \
+//!   cargo bench --features stats --bench depot_sweep
 //! ```
-//! `DEP_PROFILE ∈ {smoke, default, full}` presets the grid; any explicit `DEP_*`
-//! env overrides. Env knobs: `DEP_FORMAT`, `DEP_OPS`, `DEP_OPS_PER_FRAME`,
+//! Every grid axis defaults to a representative subset and is overridden via
+//! its own `DEP_*` env var. Env knobs: `DEP_FORMAT`, `DEP_OPS`, `DEP_OPS_PER_FRAME`,
 //! `DEP_MAX_OPS`, `DEP_REPS`, `DEP_DEATH`, `DEP_RAM_CAP`, `DEP_POOLS`,
-//! `DEP_THREADS`, `DEP_CAPS` (subset of {32,64,128, 256}), `DEP_DCAPS` (subset of
-//! {512,2048,8192}), `DEP_MIX` ({kernel,huge}), `DEP_FLOWS`
+//! `DEP_THREADS`, `DEP_CAPS` (subset of {64,128,256,512}), `DEP_DCAPS` (subset of
+//! {256,512,1024}), `DEP_MIX` ({kernel,huge}), `DEP_FLOWS`
 //! ({directional,symmetric}), `DEP_HANDOFF` (directional hand-off %),
 //! `DEP_SYM` (symmetric cross %), `DEP_UTIL_PEAK`, `DEP_UTIL_FLOOR` (triangle floor,
 //! default 50; must not exceed any swept peak), `DEP_UTIL_CYCLES` (occupancy cycles,
@@ -50,8 +51,8 @@ use harness::{BenchCpuId, IdentityProv};
 use stats::env_usize;
 use sweep::{
     Agg, Cell, DEFAULT_RAM_CAP_FRAMES, MAX_OPS_TOTAL, MIN_OPS_TOTAL, SLOTS, SLOW_POOL_CAP,
-    build_in_pool, deterministic_shuffle, max_threads, measure, no_flush, order_seed, parse_list,
-    parse_threads, snap_in,
+    build_in_pool, deterministic_shuffle, measure, no_flush, order_seed, parse_list, parse_threads,
+    snap_in,
 };
 use workload::{BASE, BASE_BYTES, CLASS_NAMES, Knobs, ORDERS};
 
@@ -154,9 +155,6 @@ fn depot_emit(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
 
 fn main() {
     let csv = std::env::var("DEP_FORMAT").as_deref() == Ok("csv");
-    let profile = std::env::var("DEP_PROFILE").unwrap_or_else(|_| "default".to_string());
-    let smoke = profile == "smoke";
-    let full = profile == "full";
 
     let fixed_ops = std::env::var("DEP_OPS")
         .ok()
@@ -164,65 +162,37 @@ fn main() {
         .filter(|&v| v > 0);
     let ops_per_frame = env_usize("DEP_OPS_PER_FRAME", 2);
     let max_ops = env_usize("DEP_MAX_OPS", MAX_OPS_TOTAL);
-    let reps = env_usize("DEP_REPS", if smoke { 1 } else { 7 });
+    let reps = env_usize("DEP_REPS", 7);
     let death = env_usize("DEP_DEATH", 30);
     let ram_cap = env_usize("DEP_RAM_CAP", DEFAULT_RAM_CAP_FRAMES);
     let producers = env_usize("DEP_PRODUCERS", 500);
     let util_floor = env_usize("DEP_UTIL_FLOOR", 50);
     let util_cycles = env_usize("DEP_UTIL_CYCLES", 0);
 
-    let default_pools: Vec<usize> = if smoke {
-        vec![SLOW_POOL_CAP]
-    } else {
-        vec![SLOW_POOL_CAP / 4, SLOW_POOL_CAP, SLOW_POOL_CAP * 4]
-    };
+    let default_pools: Vec<usize> = vec![SLOW_POOL_CAP / 4, SLOW_POOL_CAP, SLOW_POOL_CAP * 4];
     let mut pools = parse_list("DEP_POOLS", &default_pools, false);
 
-    let mut threads_list = match std::env::var("DEP_THREADS") {
-        Ok(_) => parse_threads("DEP_THREADS"),
-        Err(_) if smoke => [1usize, 4]
-            .into_iter()
-            .filter(|&t| t <= max_threads())
-            .collect(),
-        Err(_) => parse_threads("DEP_THREADS"),
-    };
+    let mut threads_list = parse_threads("DEP_THREADS");
 
     // Per-CPU magazine depth and shared depot depth.
-    let default_caps: Vec<usize> = if smoke {
-        vec![64]
-    } else if full {
-        vec![32, 64, 128, 256]
-    } else {
-        vec![64, 128, 256]
-    };
+    let default_caps: Vec<usize> = vec![64, 128, 256, 512];
     let caps = parse_list("DEP_CAPS", &default_caps, false);
-    let default_dcaps: Vec<usize> = if smoke {
-        vec![512, 8192]
-    } else {
-        vec![512, 2048, 8192]
-    };
+    let default_dcaps: Vec<usize> = vec![256, 512, 1024];
     let dcaps = parse_list("DEP_DCAPS", &default_dcaps, false);
 
     // (label, multi_per_mille, huge_per_mille). Both carry huge traffic so the
     // contiguous flush path the depot pays for is exercised.
     let mut mixes: [(&str, usize, usize); 2] = [("kernel", 150, 20), ("huge", 150, 100)];
-    let default_mix = if smoke { "kernel" } else { "kernel,huge" };
-    let mix_sel = std::env::var("DEP_MIX").unwrap_or_else(|_| default_mix.to_string());
+    let mix_sel = std::env::var("DEP_MIX").unwrap_or_else(|_| "kernel,huge".to_string());
     let mix_active = |m: &str| mix_sel.split(',').map(str::trim).any(|x| x == m);
 
     // Flow shapes and their hand-off / cross points.
     let flow_sel =
         std::env::var("DEP_FLOWS").unwrap_or_else(|_| "directional,symmetric".to_string());
     let flow_active = |f: &str| flow_sel.split(',').map(str::trim).any(|x| x == f);
-    let default_handoff: Vec<usize> = if smoke {
-        vec![50, 100]
-    } else if full {
-        vec![25, 50, 100]
-    } else {
-        vec![50]
-    };
+    let default_handoff: Vec<usize> = vec![50];
     let dir_handoff = parse_list("DEP_HANDOFF", &default_handoff, true);
-    let default_sym: &[usize] = if full { &[0, 20, 50] } else { &[20] };
+    let default_sym: &[usize] = &[20];
     let sym_handoff = parse_list("DEP_SYM", default_sym, true);
 
     // (directional, handoff%, flow label) cells, in run order.
@@ -238,16 +208,10 @@ fn main() {
         }
     }
 
-    let default_util: Vec<usize> = if full { vec![80, 90] } else { vec![90] };
+    let default_util: Vec<usize> = vec![90];
     let mut util_peaks = parse_list("DEP_UTIL_PEAK", &default_util, false);
 
-    let default_backends = if full {
-        "summary,freelist,bitmap"
-    } else {
-        "summary"
-    };
-    let backend_sel =
-        std::env::var("DEP_BACKENDS").unwrap_or_else(|_| default_backends.to_string());
+    let backend_sel = std::env::var("DEP_BACKENDS").unwrap_or_else(|_| "summary".to_string());
     let want = |b: &str| backend_sel.split(',').map(str::trim).any(|x| x == b);
 
     let schedule_seed = order_seed();
@@ -259,7 +223,7 @@ fn main() {
 
     let floor_ns = stats::report_floor_ns();
     eprintln!(
-        "depot-sweep [{profile}] — pools={pools:?} threads={threads_list:?} \
+        "depot-sweep — pools={pools:?} threads={threads_list:?} \
          caps={caps:?} dcaps={dcaps:?} flows={flow_cells:?} util={util_peaks:?} \
          mix={mix_sel} backends={backend_sel} producers={producers}‰ reps={reps} \
          ops/frame={ops_per_frame} max_ops={max_ops} floor={floor_ns}ns"
@@ -454,26 +418,26 @@ fn main() {
                                         };
                                     }
                                     if $reverse {
-                                        if dcaps.contains(&8192) {
-                                            depot_pair!($alloc, $bty, $buddy, $cap, 8192, $reverse);
-                                        }
-                                        if dcaps.contains(&2048) {
-                                            depot_pair!($alloc, $bty, $buddy, $cap, 2048, $reverse);
+                                        if dcaps.contains(&1024) {
+                                            depot_pair!($alloc, $bty, $buddy, $cap, 1024, $reverse);
                                         }
                                         if dcaps.contains(&512) {
                                             depot_pair!($alloc, $bty, $buddy, $cap, 512, $reverse);
+                                        }
+                                        if dcaps.contains(&256) {
+                                            depot_pair!($alloc, $bty, $buddy, $cap, 256, $reverse);
                                         }
                                         mag!();
                                     } else {
                                         mag!();
+                                        if dcaps.contains(&256) {
+                                            depot_pair!($alloc, $bty, $buddy, $cap, 256, $reverse);
+                                        }
                                         if dcaps.contains(&512) {
                                             depot_pair!($alloc, $bty, $buddy, $cap, 512, $reverse);
                                         }
-                                        if dcaps.contains(&2048) {
-                                            depot_pair!($alloc, $bty, $buddy, $cap, 2048, $reverse);
-                                        }
-                                        if dcaps.contains(&8192) {
-                                            depot_pair!($alloc, $bty, $buddy, $cap, 8192, $reverse);
+                                        if dcaps.contains(&1024) {
+                                            depot_pair!($alloc, $bty, $buddy, $cap, 1024, $reverse);
                                         }
                                     }
                                 }
@@ -506,17 +470,17 @@ fn main() {
                                         };
                                     }
                                     if $reverse {
+                                        per_cap!($alloc, $bty, $buddy, 512, $reverse);
                                         per_cap!($alloc, $bty, $buddy, 256, $reverse);
                                         per_cap!($alloc, $bty, $buddy, 128, $reverse);
                                         per_cap!($alloc, $bty, $buddy, 64, $reverse);
-                                        per_cap!($alloc, $bty, $buddy, 32, $reverse);
                                         bare!();
                                     } else {
                                         bare!();
-                                        per_cap!($alloc, $bty, $buddy, 32, $reverse);
                                         per_cap!($alloc, $bty, $buddy, 64, $reverse);
                                         per_cap!($alloc, $bty, $buddy, 128, $reverse);
                                         per_cap!($alloc, $bty, $buddy, 256, $reverse);
+                                        per_cap!($alloc, $bty, $buddy, 512, $reverse);
                                     }
                                 }
                             }};

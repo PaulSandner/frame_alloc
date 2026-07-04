@@ -13,7 +13,7 @@ Figures: dep_crossover/dep_crossover_alloc, dep_crossover/dep_crossover_free,
         dep_crossover/dep_crossover_throughput,
         mag_crossover/mag_crossover_alloc, mag_crossover/mag_crossover_free,
         mag_crossover/mag_crossover_throughput,
-        contention_control
+        contention_control, quality/*_health, quality/*_absolute_throughput
 """
 import sys
 from math import nan
@@ -26,7 +26,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 # Shared loader/helpers from the depot_sweep plotter.
-from plot import STYLES, cat_axis, cellval, distinct, finish, load, shades
+from plot import (MAX_COMPARISON_FILL_DELTA_PP, MIN_OPERATION_SUCCESS_PCT,
+                  STYLES, cat_axis, cell_fraction, cellval, distinct, finish,
+                  load, relative_cell, shades)
 
 BACKENDS = ["summary", "bitmap", "freelist"]
 
@@ -51,35 +53,31 @@ def mag_wrapper(rows):
 
 def cell_speedup(rows, wrapper, backend, pool, threads, util, machine, cls,
                  metric, higher_better):
-    """Cached-tier speed-up vs bare (%) for one cell; nan if either side absent.
-    p99 is lower-is-better ((bare-v)/bare); throughput is higher-is-better
-    ((v-bare)/bare)."""
+    """Quality-gated cached-tier speed-up vs bare for one comparable cell."""
     base = dict(alloc=backend, pool_frames=pool, threads=threads,
                 util_peak_pct=str(util), machine=machine)
     base["class"] = cls
-    b = cellval(rows, metric, wrapper="bare", **base)
-    v = cellval(rows, metric, wrapper=wrapper, **base)
-    if not (b and v == v and b == b):
-        return nan
-    return 100.0 * (v - b) / b if higher_better else 100.0 * (b - v) / b
+    return relative_cell(rows, metric, dict(wrapper="bare", **base),
+                         dict(wrapper=wrapper, **base), higher_better)
 
 def fig_crossover_heatmap(rows, out, wrapper, wlabel, classes, metric,
                           higher_better, op, machine, clamp):
-    """Speed-up vs bare as one heatmap per backend (cols), faceted by size class
-    (rows; throughput collapses to one row). Each heatmap spans threads (x, all
-    measured on this machine) x the four (pool x fill) corners (y: min/max pool x
-    min/max fill). One figure per machine."""
+    """Healthy speed-up vs bare over the complete pool x target-fill plane.
+
+    Backends are columns, size classes are rows (throughput collapses to one
+    row), threads are x, and every measured pool/fill pair is shown on y.
+    """
     backends = [b for b in BACKENDS if b in distinct(rows, "alloc")]
     threads = distinct([r for r in rows if r.get("machine") == machine],
                        "threads")
     pools = distinct(rows, "pool_frames")
     utils = distinct(rows, "util_peak_pct")
-    pmin, pmax = pools[0], pools[-1]
-    fmin, fmax = utils[0], utils[-1]
-    combos = [(pmin, fmin), (pmin, fmax), (pmax, fmin), (pmax, fmax)]
+    # Keep the complete plane. The old four-corner summary hid the saturation
+    # transition moving from t=4 to t=8 as pool size changed.
+    combos = [(pool, fill) for pool in pools for fill in utils]
     ylabels = [f"p{int(p)}·f{f}%" for p, f in combos]
     fig, axes = plt.subplots(len(classes), len(backends),
-                             figsize=(3.8 * len(backends), 2.9 * len(classes)),
+                             figsize=(4.2 * len(backends), 5.4 * len(classes)),
                              squeeze=False)
     for ri, (clabel, pin) in enumerate(classes):
         for ci, backend in enumerate(backends):
@@ -91,7 +89,7 @@ def fig_crossover_heatmap(rows, out, wrapper, wlabel, classes, metric,
                                              fill, machine, pin, metric,
                                              higher_better)
             im = ax.imshow(g, cmap="RdYlGn", vmin=-clamp, vmax=clamp,
-                           aspect="auto")
+                           aspect="auto", interpolation="nearest")
             ax.set_xticks(range(len(threads)))
             ax.set_xticklabels([int(t) for t in threads])
             ax.set_yticks(range(len(combos)))
@@ -112,9 +110,11 @@ def fig_crossover_heatmap(rows, out, wrapper, wlabel, classes, metric,
                                 else "black")
             fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04,
                          label="speed-up vs bare (%)")
-    fig.suptitle(f"{wlabel} crossover ({op}): speed-up vs bare over threads x "
-                 f"(pool x fill) corners "
-                 f"({wrapper}, directional, kernel, handoff=50%, {machine}); ",
+    fig.suptitle(f"Healthy {wlabel} crossover ({op}): speed-up vs bare over "
+                 f"the complete pool x target-fill plane ({wrapper}, "
+                 f"directional, kernel, handoff=50%, {machine}); >="
+                 f"{MIN_OPERATION_SUCCESS_PCT:.0f}% success, achieved fill "
+                 f"matched within {MAX_COMPARISON_FILL_DELTA_PP:g} pp",
                  fontsize=11)
     finish(fig, out)
 
@@ -150,8 +150,115 @@ def fig_contention_control(rows, machines, style, out, wrapper, wlabel, classes,
             if ci == 0:
                 ax.set_ylabel(f"{clabel}\nspeed-up vs bare (%)", fontsize=9)
     axes[0][0].legend(fontsize=6, frameon=False)
-    fig.suptitle(f"Contention control ({backend}, {wlabel} vs bare), lines = fill, "
-                 f"cols = pool ({wrapper}, directional, kernel, handoff=50%)",
+    fig.suptitle(f"Healthy contention control ({backend}, {wlabel} vs bare), "
+                 f"lines = target fill, cols = pool; >="
+                 f"{MIN_OPERATION_SUCCESS_PCT:.0f}% success and matched achieved fill "
+                 f"({wrapper}, directional, kernel, handoff=50%)",
+                 fontsize=11)
+    finish(fig, out)
+
+
+def fig_health_plane(rows, out, wrapper, wlabel, machine):
+    """Capacity diagnostics over every pool x target-fill x thread cell.
+
+    Unlike performance figures, these panels retain saturated but status-ok
+    repetitions so failure cliffs remain visible rather than becoming huge
+    relative speed-ups or disappearing silently.
+    """
+    backends = [b for b in BACKENDS if b in distinct(rows, "alloc")]
+    threads = distinct([r for r in rows if r.get("machine") == machine], "threads")
+    pools = distinct(rows, "pool_frames")
+    utils = distinct(rows, "util_peak_pct")
+    combos = [(pool, fill) for pool in pools for fill in utils]
+    ylabels = [f"p{int(p)}·f{f}%" for p, f in combos]
+    metrics = [
+        ("valid reps", None),
+        ("successful ops", "operation_success_pct"),
+        ("base alloc success", "base_success_pct"),
+        ("huge alloc success", "huge_success_pct"),
+        ("achieved mean fill", "mean_fill_pct"),
+    ]
+    fig, axes = plt.subplots(len(metrics), len(backends),
+                             figsize=(4.4 * len(backends), 5.2 * len(metrics)),
+                             squeeze=False)
+    for ri, (label, metric) in enumerate(metrics):
+        for ci, backend in enumerate(backends):
+            ax = axes[ri][ci]
+            g = np.full((len(combos), len(threads)), nan)
+            for yi, (pool, fill) in enumerate(combos):
+                for ti, thread in enumerate(threads):
+                    pin = {"alloc": backend, "wrapper": wrapper,
+                           "pool_frames": pool, "threads": thread,
+                           "util_peak_pct": str(fill), "machine": machine,
+                           "class": "base alloc"}
+                    if metric is None:
+                        g[yi][ti] = cell_fraction(
+                            rows, lambda r: r.get("_status_ok", True), **pin)
+                    else:
+                        g[yi][ti] = cellval(rows, metric, quality="status", **pin)
+            im = ax.imshow(g, cmap="RdYlGn", vmin=0, vmax=100,
+                           aspect="auto", interpolation="nearest")
+            ax.set_xticks(range(len(threads)))
+            ax.set_xticklabels([int(t) for t in threads])
+            ax.set_yticks(range(len(combos)))
+            ax.set_yticklabels(ylabels, fontsize=7)
+            if ri == 0:
+                ax.set_title(backend, fontsize=9)
+            if ri == len(metrics) - 1:
+                ax.set_xlabel("threads")
+            if ci == 0:
+                ax.set_ylabel(f"{label} (%)\npool · target fill", fontsize=8)
+            for yi in range(len(combos)):
+                for ti in range(len(threads)):
+                    value = g[yi][ti]
+                    if value == value:
+                        ax.text(ti, yi, f"{value:.0f}", ha="center", va="center",
+                                fontsize=6, color="white" if value < 30 else "black")
+            fig.colorbar(im, ax=ax, fraction=0.035, pad=0.03, label="percent")
+    fig.suptitle(f"{wlabel} workload health/capacity ({wrapper}, {machine}); "
+                 "these diagnostics include saturated status-ok cells",
+                 fontsize=11)
+    finish(fig, out)
+
+
+def fig_absolute_throughput(rows, out, wrapper, wlabel, machine):
+    """Absolute successful throughput for bare and one cached tier.
+
+    This intentionally includes saturated status-ok cells. It prevents a tiny
+    bare denominator from masquerading as a cached-tier throughput increase.
+    """
+    backends = [b for b in BACKENDS if b in distinct(rows, "alloc")]
+    pools = distinct(rows, "pool_frames")
+    threads = distinct([r for r in rows if r.get("machine") == machine], "threads")
+    utils = distinct(rows, "util_peak_pct")
+    colours = shades(utils, "plasma")
+    fig, axes = plt.subplots(len(backends), len(pools),
+                             figsize=(3.5 * len(pools), 2.8 * len(backends)),
+                             squeeze=False, sharex=True)
+    for ri, backend in enumerate(backends):
+        for ci, pool in enumerate(pools):
+            ax = axes[ri][ci]
+            for util in utils:
+                common = {"alloc": backend, "pool_frames": pool,
+                          "util_peak_pct": str(util), "machine": machine,
+                          "class": "multi alloc"}
+                for candidate, ls in (("bare", "--"), (wrapper, "-")):
+                    ys = [cellval(rows, "success_mops", quality="status",
+                                  wrapper=candidate, threads=t, **common)
+                          for t in threads]
+                    label = f"fill {util}% · " + (wlabel if candidate == wrapper else "bare")
+                    ax.plot(range(len(threads)), ys, marker="o", ms=3,
+                            color=colours[util], ls=ls, label=label)
+            cat_axis(ax, [int(t) for t in threads])
+            if ri == 0:
+                ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
+            if ri == len(backends) - 1:
+                ax.set_xlabel("threads")
+            if ci == 0:
+                ax.set_ylabel(f"{backend}\nsuccessful Mops")
+    axes[0][0].legend(fontsize=6, frameon=False, ncol=2)
+    fig.suptitle(f"Absolute successful allocator throughput: {wlabel} vs bare "
+                 f"({machine}); saturated cells retained—interpret with health panels",
                  fontsize=11)
     finish(fig, out)
 
@@ -166,6 +273,8 @@ def main():
     }
     for d in crossdirs.values():
         d.mkdir(exist_ok=True)
+    quality_dir = outdir / "quality"
+    quality_dir.mkdir(exist_ok=True)
     rows = load(src)
     machines = distinct(rows, "machine")
     style = {m: STYLES[i % len(STYLES)] for i, m in enumerate(machines)}
@@ -193,6 +302,11 @@ def main():
                                   crossdir / f"{tag}_crossover_throughput{sfx}",
                                   tier, wlabel, thr_classes, "success_mops", True,
                                   "throughput", m, 150.0)
+            fig_health_plane(rows, quality_dir / f"{tag}_health{sfx}", tier,
+                             wlabel, m)
+            fig_absolute_throughput(
+                rows, quality_dir / f"{tag}_absolute_throughput{sfx}", tier,
+                wlabel, m)
 
     cont_classes = [("base alloc", "base alloc", "p99_ns", False),
                     ("multi alloc", "multi alloc", "p99_ns", False),

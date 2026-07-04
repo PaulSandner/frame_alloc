@@ -17,7 +17,7 @@
 # Re-derive only:    ./scripts/depot_sweep/sweep.sh data       (meta + plot)
 # One step:          ./scripts/depot_sweep/sweep.sh bench|meta|plot
 # Override machine:  MACHINE=desktop ./scripts/depot_sweep/sweep.sh all
-# Quick smoke:       DEP_PROFILE=smoke ./scripts/depot_sweep/sweep.sh bench
+# Override any axis:  DEP_CAPS=64 DEP_POOLS=65536 ./scripts/depot_sweep/sweep.sh
 #
 # Honors every DEP_* knob (see benches/depot_sweep.rs) and BENCH_MAX_THREADS /
 # BENCH_CELL_BUDGET_S.
@@ -32,34 +32,16 @@ META="$DATA/$MACHINE.meta.json"
 LOG="$DATA/$MACHINE.log"
 FLOOR=""
 
-export DEP_PROFILE="${DEP_PROFILE:-default}"
-if [ "$DEP_PROFILE" = smoke ]; then
-    export DEP_REPS="${DEP_REPS:-1}"
-    export DEP_POOLS="${DEP_POOLS:-65536}"
-    export DEP_CAPS="${DEP_CAPS:-64}"
-    export DEP_DCAPS="${DEP_DCAPS:-512,8192}"
-    export DEP_HANDOFF="${DEP_HANDOFF:-50,100}"
-    export DEP_SYM="${DEP_SYM:-20}"
-    export DEP_BACKENDS="${DEP_BACKENDS:-summary}"
-else
-    export DEP_REPS="${DEP_REPS:-7}"
-    export DEP_POOLS="${DEP_POOLS:-16384,65536,262144}"
-    if [ "$DEP_PROFILE" = full ]; then
-        export DEP_CAPS="${DEP_CAPS:-32,64,128,256}"
-        export DEP_HANDOFF="${DEP_HANDOFF:-25,50,100}"
-        export DEP_SYM="${DEP_SYM:-0,20,50}"
-        export DEP_BACKENDS="${DEP_BACKENDS:-summary,freelist,bitmap}"
-    else
-        export DEP_CAPS="${DEP_CAPS:-64,128,256}"
-        export DEP_HANDOFF="${DEP_HANDOFF:-50}"
-        export DEP_SYM="${DEP_SYM:-20}"
-        export DEP_BACKENDS="${DEP_BACKENDS:-summary}"
-    fi
-    export DEP_DCAPS="${DEP_DCAPS:-512,2048,8192}"
-fi
+export DEP_REPS="${DEP_REPS:-7}"
+export DEP_POOLS="${DEP_POOLS:-16384,65536,262144}"
+export DEP_CAPS="${DEP_CAPS:-64,128,256,512}"
+export DEP_DCAPS="${DEP_DCAPS:-256,512,1024}"
+export DEP_HANDOFF="${DEP_HANDOFF:-50}"
+export DEP_SYM="${DEP_SYM:-20}"
+export DEP_BACKENDS="${DEP_BACKENDS:-summary}"
 export DEP_MIX="${DEP_MIX:-kernel,huge}"
 export DEP_FLOWS="${DEP_FLOWS:-directional,symmetric}"
-export DEP_UTIL_PEAK="${DEP_UTIL_PEAK:-90}"
+export DEP_UTIL_PEAK="${DEP_UTIL_PEAK:-70}"
 export DEP_UTIL_CYCLES="${DEP_UTIL_CYCLES:-0}"
 export DEP_OPS_PER_FRAME="${DEP_OPS_PER_FRAME:-2}"
 export DEP_MAX_OPS="${DEP_MAX_OPS:-4000000}"
@@ -85,20 +67,16 @@ except Exception:
 }
 
 run_bench() {
-    echo "== depot_sweep [$DEP_PROFILE] -> $CSV =="
+    echo "== depot_sweep -> $CSV =="
     mkdir -p "$DATA"
     export BENCH_CPU_LIST="${BENCH_CPU_LIST:-}"
     BENCH_CPU_LIST="$(python3 scripts/bench_preflight.py)"
     export BENCH_CPU_LIST
     if [ -z "${DEP_THREADS:-}" ]; then
-        if [ "$DEP_PROFILE" = smoke ]; then
-            DEP_THREADS="1,4"
-        else
-            DEP_THREADS="$(python3 -c 'import os
+        DEP_THREADS="$(python3 -c 'import os
 n=len(os.environ["BENCH_CPU_LIST"].split(",")); v=[]; x=1
 while x <= n: v.append(str(x)); x *= 2
 print(",".join(v))')"
-        fi
         export DEP_THREADS
     fi
     export BENCH_RUN_STARTED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
