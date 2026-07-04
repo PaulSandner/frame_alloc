@@ -1,0 +1,25 @@
+[workspace]
+
+[package]
+name = "kernel-demo"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "kernel-demo"
+test = false
+bench = false
+
+[dependencies]
+frame-alloc = { path = "..", features = ["stats"] }
+
+bootloader = { version = "0.9.31", features = ["map_physical_memory"] }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+
+[package.metadata.bootimage]
+run-args = ["-serial", "stdio", "-display", "none", "--no-reboot", "-no-shutdown"]
