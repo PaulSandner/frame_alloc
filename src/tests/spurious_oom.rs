@@ -14,7 +14,7 @@ const SPURIOUS_OOM_RETRIES: usize = 4;
 const BASE: PageSize = PageSize::from_log2(6);
 const ORDERS: usize = 3;
 const SLACK: usize = 4;
-const ITER: usize = 10_000;
+const ITER: usize = if cfg!(miri) { 8 } else { 10_000 };
 
 fn max_block() -> usize {
     BASE.bytes() << (ORDERS - 1)
@@ -196,7 +196,7 @@ fn churn(probe: &Arc<dyn SpuriousProbe>, n_alloc: usize, max_retries: usize) -> 
 /// Correctness only — the spurious *rate* is measured separately.
 #[test]
 fn concurrent_cross_allocator_churn_no_loss() {
-    const N_ALLOC: usize = 28;
+    const N_ALLOC: usize = if cfg!(miri) { 8 } else { 28 };
     for (name, ctor) in ALLOCATORS {
         let (probe, n_alloc, _region) = ctor(N_ALLOC);
         assert_eq!(n_alloc, N_ALLOC, "{name}: could not size pool to target");

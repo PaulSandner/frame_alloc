@@ -224,8 +224,8 @@ macro_rules! conformance_suite {
 
             #[test]
             fn concurrent_alloc_no_duplicates() {
-                const N_THREADS: usize = 8;
-                const N_FRAMES: usize = 64;
+                const N_THREADS: usize = if cfg!(miri) { 4 } else { 8 };
+                const N_FRAMES: usize = if cfg!(miri) { 16 } else { 64 };
                 let fs = PS_64.bytes();
                 let region = OwnedRegion::new(fs * N_FRAMES, PS_256.bytes());
                 let a = Arc::new(($make)(PS_64));
@@ -280,9 +280,9 @@ macro_rules! conformance_suite {
             fn concurrent_alloc_dealloc_churn() {
                 // A pool much smaller than the thread count forces every alloc to
                 // race against other threads' concurrent deallocs.
-                const N_THREADS: usize = 8;
+                const N_THREADS: usize = if cfg!(miri) { 4 } else { 8 };
                 const N_FRAMES: usize = 4;
-                const ITERS: usize = 4000;
+                const ITERS: usize = if cfg!(miri) { 16 } else { 4000 };
                 let fs = PS_64.bytes();
                 let region = OwnedRegion::new(fs * N_FRAMES, PS_256.bytes());
                 let a = Arc::new(($make)(PS_64));

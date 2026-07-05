@@ -108,8 +108,8 @@ unsafe impl Sync for Shared {}
 
 #[test]
 fn mutual_exclusion_under_contention() {
-    const THREADS: u64 = 8;
-    const ITERS: u64 = 50_000;
+    const THREADS: u64 = if cfg!(miri) { 4 } else { 8 };
+    const ITERS: u64 = if cfg!(miri) { 100 } else { 50_000 };
     let shared = Arc::new(Shared {
         lock: Lock::new(),
         counter: UnsafeCell::new(0),

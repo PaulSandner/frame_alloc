@@ -150,8 +150,8 @@ fn guard_drop_releases_the_lock() {
 
 #[test]
 fn concurrent_pushes_keep_every_frame() {
-    const THREADS: usize = 8;
-    const PER: usize = 512;
+    const THREADS: usize = if cfg!(miri) { 4 } else { 8 };
+    const PER: usize = if cfg!(miri) { 8 } else { 512 };
     const CAP: usize = THREADS * PER;
 
     let shared = Arc::new(SharedLifo::<CAP>::new());
@@ -186,8 +186,8 @@ fn concurrent_pushes_keep_every_frame() {
 
 #[test]
 fn concurrent_pops_hand_out_each_frame_once() {
-    const THREADS: usize = 8;
-    const CAP: usize = 4096;
+    const THREADS: usize = if cfg!(miri) { 4 } else { 8 };
+    const CAP: usize = if cfg!(miri) { 32 } else { 4096 };
 
     let shared = Arc::new(SharedLifo::<CAP>::new());
     {

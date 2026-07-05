@@ -151,7 +151,8 @@ fn full_magazine_spills_excess_to_backend() {
 
 #[test]
 fn concurrent_no_double_alloc_or_leak() {
-    let (alloc, _region) = pool(512);
+    const ITERS: usize = if cfg!(miri) { 16 } else { 5_000 };
+    let (alloc, _region) = pool(if cfg!(miri) { 64 } else { 512 });
     let alloc = Arc::new(alloc);
     let checked_out: Arc<Mutex<HashSet<usize>>> = Arc::new(Mutex::new(HashSet::new()));
     let next_cpu = Arc::new(AtomicUsize::new(0));
@@ -163,7 +164,7 @@ fn concurrent_no_double_alloc_or_leak() {
             let next_cpu = Arc::clone(&next_cpu);
             std::thread::spawn(move || {
                 set_cpu(next_cpu.fetch_add(1, Relaxed));
-                for _ in 0..5_000 {
+                for _ in 0..ITERS {
                     if let Ok(p) = alloc.allocate_physical(BASE, N1) {
                         assert!(
                             checked_out.lock().unwrap().insert(p),

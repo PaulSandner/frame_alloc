@@ -269,7 +269,8 @@ fn pinned_region_never_steals_even_with_cache() {
 
 #[test]
 fn concurrent_cross_cpu_no_double_alloc_or_leak() {
-    let (alloc, _r0, _r1) = pool(1024);
+    const ITERS: usize = if cfg!(miri) { 16 } else { 5_000 };
+    let (alloc, _r0, _r1) = pool(if cfg!(miri) { 64 } else { 1024 });
     let alloc = Arc::new(alloc);
     let checked_out: Arc<Mutex<HashSet<usize>>> = Arc::new(Mutex::new(HashSet::new()));
     let next_cpu = Arc::new(AtomicUsize::new(0));
@@ -282,7 +283,7 @@ fn concurrent_cross_cpu_no_double_alloc_or_leak() {
             std::thread::spawn(move || {
                 let cpu = next_cpu.fetch_add(1, Relaxed);
                 let neighbour = cpu + 1;
-                for _ in 0..5_000 {
+                for _ in 0..ITERS {
                     set_cpu(cpu);
                     if let Ok(p) = alloc.allocate_physical(BASE, N1) {
                         assert!(
