@@ -98,7 +98,7 @@ run_meta() {
 
 run_plot() {
     echo "== render figures (all machines in $DATA) -> figures/depot_mix/ =="
-    python3 "$HERE/plot.py" "$DATA" figures/depot_mix/
+    python3 "$HERE/mix_plot.py" "$DATA" figures/depot_mix/
 }
 
 case "${1:-all}" in

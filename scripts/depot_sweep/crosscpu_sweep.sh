@@ -102,7 +102,7 @@ run_meta() {
 
 run_plot() {
     echo "== render figures (all machines in $DATA) -> figures/depot_crosscpu/ =="
-    python3 "$HERE/util_plot.py" "$DATA" figures/depot_crosscpu/ e
+    python3 "$HERE/crosscpu_plot.py" "$DATA" figures/depot_crosscpu/
 }
 
 case "${1:-all}" in
