@@ -40,7 +40,9 @@ pub const DEFAULT_RAM_CAP_FRAMES: usize = 1 << 20;
 /// *impractical* by the per-rep time budget. Paired with zero operation rates.
 pub const IMPRACTICAL_NS: u64 = 9_999_999_999;
 
-/// Minimum retained observations required before emitting each percentile.
+/// Minimum retained observations required to treat each percentile as
+/// comparison-grade. Empirical percentiles are emitted for every non-empty
+/// sample set; consumers use these thresholds to grade their confidence.
 pub const P50_MIN_SAMPLES: usize = 100;
 pub const P99_MIN_SAMPLES: usize = 1_000;
 pub const P999_MIN_SAMPLES: usize = 10_000;
@@ -838,9 +840,10 @@ pub fn measure<A, B, Snap, Flush, Emit>(
                 measured.lat[c].sort_unstable();
                 let samples = measured.lat[c].len();
                 let observed = measured.seen[c];
-                let p50 = (samples >= P50_MIN_SAMPLES).then(|| quantile(&measured.lat[c], 0.5));
-                let p99 = (samples >= P99_MIN_SAMPLES).then(|| quantile(&measured.lat[c], 0.99));
-                let p999 = (samples >= P999_MIN_SAMPLES).then(|| quantile(&measured.lat[c], 0.999));
+                let has_samples = samples > 0;
+                let p50 = has_samples.then(|| quantile(&measured.lat[c], 0.5));
+                let p99 = has_samples.then(|| quantile(&measured.lat[c], 0.99));
+                let p999 = has_samples.then(|| quantile(&measured.lat[c], 0.999));
                 ClassQ {
                     p50,
                     p99,
