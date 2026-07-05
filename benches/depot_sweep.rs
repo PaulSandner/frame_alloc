@@ -70,15 +70,13 @@ type DepotT<A, const C: usize, const D: usize, P> =
 /// `cross_cpu` column with `flow` + `handoff_pct`, and appends `depot_occ_pct`
 /// and `util_peak_pct`.
 const DEP_CSV_HEADER: &str = "alloc,wrapper,pool_frames,threads,mix,flow,handoff_pct,handoff_actual_pct,free_handoffs,free_decisions,class,\
-                              rep,seed,status,observed,samples,p50_ns,p99_ns,p99_min_ns,p99_max_ns,p999_ns,p999_min_ns,p999_max_ns,max_ns,\
-                              attempt_mops,attempt_min_mops,attempt_max_mops,\
-                              success_mops,success_min_mops,success_max_mops,\
-                              workload_iter_mops,workload_iter_min_mops,workload_iter_max_mops,\
+                              rep,seed,status,observed,samples,p50_ns,p99_ns,p999_ns,max_ns,\
+                              attempt_mops,success_mops,workload_iter_mops,\
                               base_alloc_attempts,base_alloc_successes,multi_alloc_attempts,multi_alloc_successes,\
                               huge_alloc_attempts,huge_alloc_successes,\
                               hp_success_pct,alloc_fail,prefill_fill_pct,mean_fill_pct,p50_fill_pct,p95_fill_pct,peak_fill_pct,final_fill_pct,\
                               int_frag_bytes,ext_frag_ratio,flush_per_huge,depot_occ_pct,\
-                              util_peak_pct,int_frag_ratio,frag_index,seq_frames";
+                              util_peak_pct,int_frag_ratio,seq_frames";
 
 /// `emit` for [`measure`]: one row per size class in [`DEP_CSV_HEADER`] order.
 /// `flow`/`handoff_pct` come from the cell's knobs; `CAP`/`DEPOT_CAP`/flush are in
@@ -93,10 +91,8 @@ fn depot_emit(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
         let csv_u64 = |v: Option<u64>| v.map(|n| n.to_string()).unwrap_or_default();
         println!(
             "{alloc},{wrapper},{pool},{threads},{mix},{flow},{handoff},{handoff_actual},{free_handoffs},{free_decisions},{class},\
-             {rep},{seed},{status},{observed},{samples},{p50},{p99},{p99min},{p99max},{p999},{p999min},{p999max},{max},\
-             {attempt:.3},{attempt_min:.3},{attempt_max:.3},\
-             {success:.3},{success_min:.3},{success_max:.3},\
-             {workload_iter:.3},{workload_iter_min:.3},{workload_iter_max:.3},\
+             {rep},{seed},{status},{observed},{samples},{p50},{p99},{p999},{max},\
+             {attempt:.3},{success:.3},{workload_iter:.3},\
              {ba},{bs},{ma},{ms},{ha},{hs},{hp},{afail},{prefill:.1},{mean_fill:.1},{p50_fill:.1},{p95_fill:.1},{fill:.1},{final_fill:.1},{intf},{extf},{flush},{docc},{upk},\
              {intfr},{fragix},{seq}",
             pool = cell.pool,
@@ -114,21 +110,11 @@ fn depot_emit(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
             samples = q.samples,
             p50 = csv_u64(q.p50),
             p99 = csv_u64(q.p99),
-            p99min = csv_u64(q.p99_min),
-            p99max = csv_u64(q.p99_max),
             p999 = csv_u64(q.p999),
-            p999min = csv_u64(q.p999_min),
-            p999max = csv_u64(q.p999_max),
             max = csv_u64(q.max),
             attempt = agg.attempt,
-            attempt_min = agg.attempt_min,
-            attempt_max = agg.attempt_max,
             success = agg.success,
-            success_min = agg.success_min,
-            success_max = agg.success_max,
             workload_iter = agg.workload_iter,
-            workload_iter_min = agg.workload_iter_min,
-            workload_iter_max = agg.workload_iter_max,
             ba = agg.alloc_attempts[0],
             bs = agg.alloc_successes[0],
             ma = agg.alloc_attempts[1],

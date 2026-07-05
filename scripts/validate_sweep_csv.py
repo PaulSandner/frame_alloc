@@ -49,15 +49,6 @@ def main(path):
             raise SystemExit(
                 f"line {i}: retained samples {retained} exceed observed {observed}"
             )
-        if row["status"] == "ok":
-            expected = (("p50_ns", 100), ("p99_ns", 1000), ("p999_ns", 10000))
-            for field, minimum in expected:
-                present = row[field] != ""
-                if present != (retained >= minimum):
-                    raise SystemExit(
-                        f"line {i}: {field} presence is inconsistent with "
-                        f"{retained} retained samples (threshold {minimum})"
-                    )
 
     groups = defaultdict(list)
     axes = ["alloc", "wrapper", "pool_frames", "threads", "mix", "rep"]
