@@ -1,21 +1,18 @@
 #!/usr/bin/env python3
-"""Render the depot_util figures (target-fill sensitivity).
+"""Render a compact, sweep-focused view of target-fill sensitivity.
 
-depot_util sweeps `util_peak_pct` (target fill: 30/50/70/85) x pool_frames x
-threads at a single fixed backend (summary) and shipping cap/dcap. Reads
-either a single CSV or a directory of per-machine CSVs (unioned by the
-`machine` column, derived from the file stem), so a second machine's run
-drops straight in. Reuses the depot_sweep loader/helpers. Pure matplotlib +
-numpy + stdlib csv (no pandas): `pip install matplotlib`.
+The primary axis is requested fill.  The headline curves therefore put fill on
+x; complete pool x fill x thread coverage is retained in per-machine heatmaps.
+Measured cells that fail the performance gate are never silently omitted:
+line plots demote them to open/cross markers and heatmaps hatch them.
 
     python3 scripts/depot_sweep/util_plot.py benches/data/depot_util/ figures/depot_util/
 
-Figures: dep_crossover/dep_crossover_alloc, dep_crossover/dep_crossover_free,
-        dep_crossover/dep_crossover_throughput,
-        mag_crossover/mag_crossover_alloc, mag_crossover/mag_crossover_free,
-        mag_crossover/mag_crossover_throughput,
-        contention_control, quality/*_health, quality/*_absolute_throughput,
-        tuning/flush_comparison
+Figures:
+  fill_sensitivity
+  performance_map_<machine>
+  workload_health_<machine>
+  flush_sensitivity
 """
 import sys
 from math import nan
@@ -27,385 +24,274 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-# Shared loader/helpers from the depot_sweep plotter.
-from plot import (MAX_COMPARISON_FILL_DELTA_PP, MIN_OPERATION_SUCCESS_PCT,
-                  STYLES, cat_axis, cell_fraction, cellval, distinct, finish,
-                  grade_proxies, graded_cell, load, mark_excluded_cell,
-                  plot_graded, relative_cell, shades)
+from plot import (MIN_OPERATION_SUCCESS_PCT, STYLES, TIER_COLOR, cat_axis,
+                  cellval, distinct, finish, grade_proxies, graded_cell, load,
+                  mark_excluded_cell, mark_relative_excluded_cell,
+                  matching_rows, plot_graded,
+                  prepare_output_dir, relative_cell)
 
-# Shipping cap/dcap (this sweep pins one of each) and a representative
-# operating point for the flush comparison, which needs *a* fill to pin since
-# fill itself is the swept axis here.
 CAP = "128"
 DCAP = "512"
-UTIL_MID = "70"
-ALLOC_CLASSES = ("base alloc", "multi alloc", "huge alloc")
+THREAD_REP = 8.0
+
+TIERS = [
+    ("bare", "bare", TIER_COLOR["bare"]),
+    ("mag", f"mag-c{CAP}", TIER_COLOR["mag"]),
+    ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}", TIER_COLOR["depot-lazy"]),
+]
+ALL_TIERS = TIERS + [
+    ("depot-full", f"depot-full-c{CAP}-d{DCAP}", "#ff7f0e"),
+]
+CACHED_TIERS = TIERS[1:]
+METRICS = [
+    ("base alloc p99", "base alloc", "p99_ns", False, 100.0, "ns"),
+    ("huge alloc p99", "huge alloc", "p99_ns", False, 100.0, "ns"),
+    ("base free p99", "base free", "p99_ns", False, 100.0, "ns"),
+    ("huge free p99", "huge free", "p99_ns", False, 100.0, "ns"),
+    ("successful throughput", "multi alloc", "success_mops", True, 150.0,
+     "million ops/s"),
+]
 
 
-def depot_wrapper(rows):
-    """The depot-lazy wrapper present in the data (util_sweep pins one cap/dcap,
-    so there is exactly one); auto-detected so the figure tracks whatever cap the
-    study was run at rather than hard-coding it."""
-    for w in distinct(rows, "wrapper"):
-        if w.startswith("depot-lazy-"):
-            return w
-    raise SystemExit("no depot-lazy wrapper in data")
+def measured_grade(rows, metric, **pin):
+    matched, _ = matching_rows(rows, quality="all", **pin)
+    if not matched:
+        return "missing"
+    return graded_cell(rows, metric, **pin)[0]
 
 
-def mag_wrapper(rows):
-    """The magazine wrapper present in the data (one cap, auto-detected)."""
-    for w in distinct(rows, "wrapper"):
-        if w.startswith("mag-"):
-            return w
-    raise SystemExit("no mag wrapper in data")
+def fig_fill_sensitivity(rows, machines, style, out):
+    """Headline view: absolute performance vs the axis this sweep varies."""
+    pools = distinct(rows, "pool_frames")
+    fills = distinct(rows, "util_peak_pct")
+    x = [float(v) for v in fills]
+    fig, axes = plt.subplots(len(METRICS), len(pools),
+                             figsize=(3.25 * len(pools), 2.6 * len(METRICS)),
+                             squeeze=False, sharex=True)
+    for ri, (label, cls, metric, _, _, unit) in enumerate(METRICS):
+        for ci, pool in enumerate(pools):
+            ax = axes[ri][ci]
+            for machine in machines:
+                for tier, wrapper, color in TIERS:
+                    cells = [
+                        graded_cell(
+                            rows, metric, alloc="summary", wrapper=wrapper,
+                            pool_frames=pool, threads=THREAD_REP,
+                            util_peak_pct=fill, machine=machine,
+                            **{"class": cls},
+                        )
+                        for fill in fills
+                    ]
+                    legend = tier + (f" · {machine}" if len(machines) > 1 else "")
+                    plot_graded(ax, x, cells, color, ls=style[machine],
+                                label=legend, show_spread=True)
+            ax.grid(True, ls=":", lw=0.5, alpha=0.6)
+            if ri == 0:
+                ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
+            if ri == len(METRICS) - 1:
+                ax.set_xlabel("target fill (%)")
+            if ci == 0:
+                ax.set_ylabel(f"{label}\n{unit}", fontsize=8)
+    handles, _ = axes[0][0].get_legend_handles_labels()
+    axes[0][0].legend(handles=handles + grade_proxies(), fontsize=6,
+                      frameon=False)
+    fig.suptitle(f"Target-fill sensitivity at {int(THREAD_REP)} threads "
+                 f"(cap={CAP}, dcap={DCAP}, directional, kernel, handoff=50%)",
+                 fontsize=11)
+    finish(fig, out)
 
 
-def cell_speedup(rows, wrapper, pool, threads, util, machine, cls, metric,
-                 higher_better):
-    """Quality-gated cached-tier speed-up vs bare for one comparable cell."""
-    base = dict(alloc="summary", pool_frames=pool, threads=threads,
-                util_peak_pct=str(util), machine=machine)
-    base["class"] = cls
-    return relative_cell(rows, metric, dict(wrapper="bare", **base),
-                         dict(wrapper=wrapper, **base), higher_better)
-
-
-def cell_speedup_raw(rows, wrapper, pool, threads, util, machine, cls, metric,
-                     higher_better):
-    """Same ratio as `cell_speedup`, but from raw (status-only, ungated)
-    values. `relative_cell` is strict — it only returns a value when both
-    sides independently grade healthy — so this is what backs the excluded-
-    point marker in line plots (the heatmaps get the analogous treatment via
-    `mark_excluded_cell`, but a line has no cell to hatch)."""
-    base = dict(alloc="summary", pool_frames=pool, threads=threads,
-                util_peak_pct=str(util), machine=machine)
-    base["class"] = cls
-    b = cellval(rows, metric, quality="status", wrapper="bare", **base)
-    v = cellval(rows, metric, quality="status", wrapper=wrapper, **base)
-    if not (b and b == b and v == v):
-        return nan
-    return 100.0 * (v - b) / b if higher_better else 100.0 * (b - v) / b
-
-
-def fig_crossover_heatmap(rows, out, wrapper, wlabel, classes, metric,
-                          higher_better, op, machine, clamp):
-    """Healthy speed-up vs bare over the complete pool x target-fill plane.
-
-    One row per size class (throughput collapses to one row); every measured
-    pool/fill pair is shown on y, threads on x.
-    """
+def fig_performance_map(rows, out, machine):
+    """Complete relative-performance coverage over fill, pool, and threads."""
+    pools = distinct(rows, "pool_frames")
+    fills = distinct(rows, "util_peak_pct")
     threads = distinct([r for r in rows if r.get("machine") == machine],
                        "threads")
-    pools = distinct(rows, "pool_frames")
-    utils = distinct(rows, "util_peak_pct")
-    combos = [(pool, fill) for pool in pools for fill in utils]
-    ylabels = [f"p{int(p)}·f{f}%" for p, f in combos]
-    fig, axes = plt.subplots(len(classes), 1,
-                             figsize=(5.2, 5.4 * len(classes)),
+    combos = [(pool, fill) for pool in pools for fill in fills]
+    ylabels = [f"p{int(pool)} · f{fill}%" for pool, fill in combos]
+    fig, axes = plt.subplots(len(METRICS), len(CACHED_TIERS),
+                             figsize=(4.6 * len(CACHED_TIERS),
+                                     4.3 * len(METRICS)),
                              squeeze=False)
-    for ri, (clabel, pin) in enumerate(classes):
-        ax = axes[ri][0]
-        g = np.full((len(combos), len(threads)), nan)
-        for yi, (pool, fill) in enumerate(combos):
-            for ti, t in enumerate(threads):
-                g[yi][ti] = cell_speedup(rows, wrapper, pool, t, fill,
-                                         machine, pin, metric, higher_better)
-        im = ax.imshow(g, cmap="RdYlGn", vmin=-clamp, vmax=clamp,
-                       aspect="auto", interpolation="nearest")
-        ax.set_xticks(range(len(threads)))
-        ax.set_xticklabels([int(t) for t in threads])
-        ax.set_yticks(range(len(combos)))
-        ax.set_yticklabels(ylabels, fontsize=7)
-        if ri == len(classes) - 1:
-            ax.set_xlabel("threads")
-        ax.set_ylabel(f"{clabel}\npool · fill", fontsize=9)
-        for yi, (pool, fill) in enumerate(combos):
-            for ti, t in enumerate(threads):
-                val = g[yi][ti]
-                if val == val:
-                    ax.text(ti, yi, f"{val:+.0f}", ha="center", va="center",
-                            fontsize=7,
-                            color="white" if abs(val) > 0.55 * clamp
-                            else "black")
-                else:
-                    grade = graded_cell(rows, metric, alloc="summary",
-                                        wrapper=wrapper, pool_frames=pool,
-                                        threads=t, util_peak_pct=str(fill),
-                                        machine=machine, **{"class": pin})[0]
-                    mark_excluded_cell(ax, ti, yi, grade)
-        fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04,
-                     label="speed-up vs bare (%)")
-    fig.suptitle(f"Healthy {wlabel} crossover ({op}): speed-up vs bare over "
-                 f"the complete pool x target-fill plane ({wrapper}, "
-                 f"directional, kernel, handoff=50%, {machine}); >="
-                 f"{MIN_OPERATION_SUCCESS_PCT:.0f}% success, achieved fill "
-                 f"matched within {MAX_COMPARISON_FILL_DELTA_PP:g} pp",
-                 fontsize=11)
-    finish(fig, out)
-
-
-def fig_contention_control(rows, machines, style, out, wrapper, wlabel,
-                           classes):
-    """Speed-up vs threads, one line per fill, faceted by pool (cols) and
-    metric (rows: base / multi / huge alloc + throughput). t=1 is the
-    no-contention control. `classes` is (row label, class to pin, metric,
-    higher_better)."""
-    pools = distinct(rows, "pool_frames")
-    threads = distinct(rows, "threads")
-    utils = distinct(rows, "util_peak_pct")
-    ucol = shades(utils, "plasma")
-    fig, axes = plt.subplots(len(classes), len(pools),
-                             figsize=(3.4 * len(pools), 2.9 * len(classes)),
-                             squeeze=False, sharex=True, sharey="row")
-    excl = dict(marker="x", color="#d62728", s=36, linewidths=1.2, zorder=6)
-    for ri, (clabel, pin, metric, higher) in enumerate(classes):
-        for ci, pool in enumerate(pools):
+    for ri, (mlabel, cls, metric, higher, clamp, _) in enumerate(METRICS):
+        for ci, (tier, wrapper, _) in enumerate(CACHED_TIERS):
             ax = axes[ri][ci]
-            for m in machines:
-                for u in utils:
-                    ys = [cell_speedup(rows, wrapper, pool, t, u, m, pin,
-                                       metric, higher) for t in threads]
-                    lbl = f"fill~{u}%" + (f" · {m}" if len(machines) > 1 else "")
-                    ax.plot(range(len(threads)), ys, marker="o", ms=4,
-                            color=ucol[u], ls=style[m], label=lbl)
-                    # `relative_cell` is strict (nan unless both sides grade
-                    # healthy); show excluded points at their real, ungated
-                    # ratio instead of a bare gap, flagged untrustworthy.
-                    ex_x, ex_y = [], []
-                    for i, (t, y) in enumerate(zip(threads, ys)):
-                        if y == y:
-                            continue
-                        raw = cell_speedup_raw(rows, wrapper, pool, t, u, m,
-                                               pin, metric, higher)
-                        if raw == raw:
-                            ex_x.append(i)
-                            ex_y.append(raw)
-                    if ex_x:
-                        ax.scatter(ex_x, ex_y, **excl)
-            ax.axhline(0, color="#888", lw=1, ls="--")
-            cat_axis(ax, [int(t) for t in threads])
+            grid = np.full((len(combos), len(threads)), nan)
+            for yi, (pool, fill) in enumerate(combos):
+                for xi, thread in enumerate(threads):
+                    common = dict(alloc="summary", pool_frames=pool,
+                                  threads=thread, util_peak_pct=fill,
+                                  machine=machine, **{"class": cls})
+                    grid[yi][xi] = relative_cell(
+                        rows, metric, dict(wrapper="bare", **common),
+                        dict(wrapper=wrapper, **common), higher)
+            im = ax.imshow(grid, cmap="RdYlGn", vmin=-clamp, vmax=clamp,
+                           aspect="auto", interpolation="nearest")
+            ax.set_xticks(range(len(threads)))
+            ax.set_xticklabels([int(t) for t in threads])
+            ax.set_yticks(range(len(combos)))
+            ax.set_yticklabels(ylabels, fontsize=6)
             if ri == 0:
-                ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
-            if ri == len(classes) - 1:
+                ax.set_title(tier, fontsize=9)
+            if ri == len(METRICS) - 1:
                 ax.set_xlabel("threads")
             if ci == 0:
-                ax.set_ylabel(f"{clabel}\nspeed-up vs bare (%)", fontsize=9)
-    handles, _ = axes[0][0].get_legend_handles_labels()
-    handles.append(plt.Line2D([], [], ls="none", marker="x", color="#d62728",
-                              label="excluded (raw, untrustworthy ratio)"))
-    axes[0][0].legend(handles=handles, fontsize=6, frameon=False)
-    fig.suptitle(f"Healthy contention control ({wlabel} vs bare), lines = "
-                 f"target fill, cols = pool; >={MIN_OPERATION_SUCCESS_PCT:.0f}"
-                 f"% success and matched achieved fill ({wrapper}, "
-                 "directional, kernel, handoff=50%)", fontsize=11)
+                ax.set_ylabel(f"{mlabel}\npool · target fill", fontsize=8)
+            for yi, (pool, fill) in enumerate(combos):
+                for xi, thread in enumerate(threads):
+                    value = grid[yi][xi]
+                    if value == value:
+                        ax.text(xi, yi, f"{value:+.0f}", ha="center",
+                                va="center", fontsize=6,
+                                color="white" if abs(value) > 0.55 * clamp
+                                else "black")
+                    else:
+                        common = dict(alloc="summary", pool_frames=pool,
+                                      threads=thread, util_peak_pct=fill,
+                                      machine=machine, **{"class": cls})
+                        mark_relative_excluded_cell(
+                            ax, xi, yi, rows, metric,
+                            dict(wrapper="bare", **common),
+                            dict(wrapper=wrapper, **common), higher)
+            fig.colorbar(im, ax=ax, fraction=0.035, pad=0.025,
+                         label="speed-up vs bare (%)")
+    fig.suptitle(f"Complete target-fill performance map ({machine}); rows are "
+                 "the non-redundant latency/throughput views, hatched cells "
+                 "were measured but are not comparable", fontsize=11)
     finish(fig, out)
 
 
-def fig_health_plane(rows, out, wrapper, wlabel, machine):
-    """Capacity diagnostics over every pool x target-fill x thread cell.
-
-    Unlike performance figures, these panels retain saturated but status-ok
-    repetitions so failure cliffs remain visible rather than becoming huge
-    relative speed-ups or disappearing silently.
-    """
-    threads = distinct([r for r in rows if r.get("machine") == machine], "threads")
+def fig_workload_health(rows, out, machine):
+    """Why a measured cell is excluded, for every tier and operating point."""
     pools = distinct(rows, "pool_frames")
-    utils = distinct(rows, "util_peak_pct")
-    combos = [(pool, fill) for pool in pools for fill in utils]
-    ylabels = [f"p{int(p)}·f{f}%" for p, f in combos]
+    fills = distinct(rows, "util_peak_pct")
+    threads = distinct([r for r in rows if r.get("machine") == machine],
+                       "threads")
+    combos = [(pool, fill) for pool in pools for fill in fills]
+    ylabels = [f"p{int(pool)} · f{fill}%" for pool, fill in combos]
     metrics = [
-        ("valid reps", None),
-        ("successful ops", "operation_success_pct"),
-        ("base alloc success", "base_success_pct"),
-        ("huge alloc success", "huge_success_pct"),
-        ("achieved mean fill", "mean_fill_pct"),
+        ("successful operations", "operation_success_pct", 0.0, 100.0),
+        ("huge-allocation success", "huge_success_pct", 0.0, 100.0),
+        ("achieved mean fill", "mean_fill_pct", 0.0, 100.0),
     ]
-    fig, axes = plt.subplots(len(metrics), 1, figsize=(5.6, 5.2 * len(metrics)),
-                             squeeze=False)
-    for ri, (label, metric) in enumerate(metrics):
-        ax = axes[ri][0]
-        g = np.full((len(combos), len(threads)), nan)
-        for yi, (pool, fill) in enumerate(combos):
-            for ti, thread in enumerate(threads):
-                pin = {"alloc": "summary", "wrapper": wrapper,
-                       "pool_frames": pool, "threads": thread,
-                       "util_peak_pct": str(fill), "machine": machine,
-                       "class": "base alloc"}
-                if metric is None:
-                    g[yi][ti] = cell_fraction(
-                        rows, lambda r: r.get("_status_ok", True), **pin)
-                else:
-                    g[yi][ti] = cellval(rows, metric, quality="status", **pin)
-        im = ax.imshow(g, cmap="RdYlGn", vmin=0, vmax=100,
-                       aspect="auto", interpolation="nearest")
-        ax.set_xticks(range(len(threads)))
-        ax.set_xticklabels([int(t) for t in threads])
-        ax.set_yticks(range(len(combos)))
-        ax.set_yticklabels(ylabels, fontsize=7)
-        if ri == len(metrics) - 1:
-            ax.set_xlabel("threads")
-        ax.set_ylabel(f"{label} (%)\npool · target fill", fontsize=8)
-        for yi in range(len(combos)):
-            for ti in range(len(threads)):
-                value = g[yi][ti]
-                if value == value:
-                    ax.text(ti, yi, f"{value:.0f}", ha="center", va="center",
-                            fontsize=6, color="white" if value < 30 else "black")
-        fig.colorbar(im, ax=ax, fraction=0.035, pad=0.03, label="percent")
-    fig.suptitle(f"{wlabel} workload health/capacity ({wrapper}, {machine}); "
-                 "these diagnostics include saturated status-ok cells",
-                 fontsize=11)
-    finish(fig, out)
-
-
-def fig_absolute_throughput(rows, out, wrapper, wlabel, machine,
-                            classes=ALLOC_CLASSES):
-    """Absolute successful throughput for bare and one cached tier, one row
-    per size class.
-
-    This intentionally includes saturated status-ok cells. It prevents a tiny
-    bare denominator from masquerading as a cached-tier throughput increase.
-    """
-    pools = distinct(rows, "pool_frames")
-    threads = distinct([r for r in rows if r.get("machine") == machine], "threads")
-    utils = distinct(rows, "util_peak_pct")
-    colours = shades(utils, "plasma")
-    fig, axes = plt.subplots(len(classes), len(pools),
-                             figsize=(3.5 * len(pools), 2.8 * len(classes)),
-                             squeeze=False, sharex=True)
-    for ri, cls in enumerate(classes):
-        for ci, pool in enumerate(pools):
+    fig, axes = plt.subplots(len(metrics), len(ALL_TIERS),
+                             figsize=(4.0 * len(ALL_TIERS),
+                                     4.2 * len(metrics)), squeeze=False)
+    for ri, (label, metric, vmin, vmax) in enumerate(metrics):
+        for ci, (tier, wrapper, _) in enumerate(ALL_TIERS):
             ax = axes[ri][ci]
-            for util in utils:
-                common = {"alloc": "summary", "pool_frames": pool,
-                          "util_peak_pct": str(util), "machine": machine,
-                          "class": cls}
-                for candidate, ls in (("bare", "--"), (wrapper, "-")):
-                    ys = [cellval(rows, "success_mops", quality="status",
-                                  wrapper=candidate, threads=t, **common)
-                          for t in threads]
-                    label = f"fill {util}% · " + (wlabel if candidate == wrapper else "bare")
-                    ax.plot(range(len(threads)), ys, marker="o", ms=3,
-                            color=colours[util], ls=ls, label=label)
-            cat_axis(ax, [int(t) for t in threads])
+            grid = np.full((len(combos), len(threads)), nan)
+            for yi, (pool, fill) in enumerate(combos):
+                for xi, thread in enumerate(threads):
+                    grid[yi][xi] = cellval(
+                        rows, metric, quality="status", alloc="summary",
+                        wrapper=wrapper, pool_frames=pool, threads=thread,
+                        util_peak_pct=fill, machine=machine,
+                        **{"class": "base alloc"})
+            im = ax.imshow(grid, cmap="RdYlGn", vmin=vmin, vmax=vmax,
+                           aspect="auto", interpolation="nearest")
+            ax.set_xticks(range(len(threads)))
+            ax.set_xticklabels([int(t) for t in threads])
+            ax.set_yticks(range(len(combos)))
+            ax.set_yticklabels(ylabels, fontsize=6)
             if ri == 0:
-                ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
-            if ri == len(classes) - 1:
-                ax.set_xlabel("threads")
-            if ci == 0:
-                ax.set_ylabel(f"{cls}\nsuccessful Mops")
-    axes[0][0].legend(fontsize=6, frameon=False, ncol=2)
-    fig.suptitle(f"Absolute successful allocator throughput: {wlabel} vs bare "
-                 f"({machine}); saturated cells retained—interpret with health panels",
-                 fontsize=11)
-    finish(fig, out)
-
-
-def fig_flush_comparison(rows, machines, style, out):
-    """Depot flush policy at the shipping cap/dcap: LazyFlush vs FullFlush,
-    pinned at a representative target fill (fill itself is this sweep's axis,
-    so a single pin is needed here, unlike depot_sweep's `fig_flush_comparison`
-    where fill is already fixed). Rows mirror that figure: throughput, the
-    huge-alloc worst-case tail (log — this is where eager compaction is
-    paid), and flush_per_huge (frames drained per huge)."""
-    pools = distinct(rows, "pool_frames")
-    threads = distinct(rows, "threads")
-    policies = [("depot-lazy", "lazy", "#2ca02c"), ("depot-full", "full", "#ff7f0e")]
-    metrics = [("throughput", "success_mops", "base alloc", "million ops/s", False),
-               ("huge worst-case", "max_ns", "huge alloc", "max (ns)", True),
-               ("flush per huge", "flush_per_huge", "base alloc", "frames", False)]
-    fig, axes = plt.subplots(len(metrics), len(pools),
-                             figsize=(3.4 * len(pools), 2.7 * len(metrics)),
-                             squeeze=False, sharex=True)
-    for ri, (label, metric, cls, unit, is_log) in enumerate(metrics):
-        for ci, pool in enumerate(pools):
-            ax = axes[ri][ci]
-            had_data = False
-            for m in machines:
-                for plabel, flush, color in policies:
-                    wrapper = f"depot-{flush}-c{CAP}-d{DCAP}"
-                    cells = [graded_cell(rows, metric, wrapper=wrapper,
-                                         threads=t, **{"class": cls},
-                                         flow="directional", mix="kernel",
-                                         handoff_pct=50.0,
-                                         util_peak_pct=UTIL_MID,
-                                         pool_frames=pool, machine=m)
-                            for t in threads]
-                    had_data |= any(c[1] == c[1] for c in cells)
-                    lbl = plabel + (f" · {m}" if len(machines) > 1 else "")
-                    plot_graded(ax, range(len(threads)), cells, color,
-                                ls=style[m], label=lbl, show_spread=True)
-            if is_log and had_data:
-                ax.set_yscale("log")
-            cat_axis(ax, [int(t) for t in threads])
-            if ri == 0:
-                ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
+                ax.set_title(tier, fontsize=9)
             if ri == len(metrics) - 1:
                 ax.set_xlabel("threads")
             if ci == 0:
-                ax.set_ylabel(f"{label}\n{unit}")
-    axes[0][0].legend(handles=axes[0][0].get_legend_handles_labels()[0]
-                      + grade_proxies(), fontsize=7, frameon=False)
-    fig.suptitle(f"Depot flush policy — lazy vs full (c{CAP}-d{DCAP}, "
-                 f"directional, kernel, handoff=50%, fill~{UTIL_MID}%): higher "
-                 "throughput and lower huge worst-case tail are better",
+                ax.set_ylabel(f"{label} (%)\npool · target fill", fontsize=8)
+            for yi, (pool, fill) in enumerate(combos):
+                for xi, thread in enumerate(threads):
+                    value = grid[yi][xi]
+                    if value == value:
+                        ax.text(xi, yi, f"{value:.0f}", ha="center",
+                                va="center", fontsize=6,
+                                color="white" if value < 30 else "black")
+                    else:
+                        pin = dict(alloc="summary", wrapper=wrapper,
+                                   pool_frames=pool, threads=thread,
+                                   util_peak_pct=fill, machine=machine,
+                                   **{"class": "base alloc"})
+                        matched, _ = matching_rows(rows, quality="all", **pin)
+                        if matched:
+                            mark_excluded_cell(ax, xi, yi, "saturated")
+            fig.colorbar(im, ax=ax, fraction=0.035, pad=0.025,
+                         label="percent")
+    fig.suptitle(f"Target-fill workload health ({machine}); × hatch means "
+                 "measured but no status-valid metric, blank means never run",
                  fontsize=11)
+    finish(fig, out)
+
+
+def fig_flush_sensitivity(rows, machines, style, out):
+    """Flush-policy trade-off over target fill instead of at one arbitrary fill."""
+    pools = distinct(rows, "pool_frames")
+    fills = distinct(rows, "util_peak_pct")
+    x = [float(v) for v in fills]
+    policies = [("depot-lazy", "lazy", "#2ca02c"),
+                ("depot-full", "full", "#ff7f0e")]
+    metrics = [
+        ("successful throughput", "success_mops", "base alloc", "million ops/s",
+         False),
+        ("huge alloc worst case", "max_ns", "huge alloc", "max (ns)", True),
+        ("frames flushed / huge", "flush_per_huge", "base alloc", "frames",
+         False),
+    ]
+    fig, axes = plt.subplots(len(metrics), len(pools),
+                             figsize=(3.25 * len(pools), 2.7 * len(metrics)),
+                             squeeze=False, sharex=True)
+    for ri, (label, metric, cls, unit, logy) in enumerate(metrics):
+        for ci, pool in enumerate(pools):
+            ax = axes[ri][ci]
+            for machine in machines:
+                for policy, flush, color in policies:
+                    wrapper = f"depot-{flush}-c{CAP}-d{DCAP}"
+                    cells = [
+                        graded_cell(
+                            rows, metric, alloc="summary", wrapper=wrapper,
+                            pool_frames=pool, threads=THREAD_REP,
+                            util_peak_pct=fill, machine=machine,
+                            **{"class": cls},
+                        )
+                        for fill in fills
+                    ]
+                    legend = policy + (f" · {machine}"
+                                       if len(machines) > 1 else "")
+                    plot_graded(ax, x, cells, color, ls=style[machine],
+                                label=legend, show_spread=True)
+            if logy:
+                ax.set_yscale("log")
+            ax.grid(True, ls=":", lw=0.5, alpha=0.6)
+            if ri == 0:
+                ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
+            if ri == len(metrics) - 1:
+                ax.set_xlabel("target fill (%)")
+            if ci == 0:
+                ax.set_ylabel(f"{label}\n{unit}", fontsize=8)
+    handles, _ = axes[0][0].get_legend_handles_labels()
+    axes[0][0].legend(handles=handles + grade_proxies(), fontsize=6,
+                      frameon=False)
+    fig.suptitle(f"Flush-policy sensitivity to target fill at "
+                 f"{int(THREAD_REP)} threads (c{CAP}-d{DCAP})", fontsize=11)
     finish(fig, out)
 
 
 def main():
     src = sys.argv[1] if len(sys.argv) > 1 else "benches/data/depot_util"
     outdir = Path(sys.argv[2] if len(sys.argv) > 2 else "figures/depot_util")
-    outdir.mkdir(parents=True, exist_ok=True)
-    crossdirs = {
-        "dep": outdir / "dep_crossover",
-        "mag": outdir / "mag_crossover",
-    }
-    for d in crossdirs.values():
-        d.mkdir(exist_ok=True)
-    quality_dir = outdir / "quality"
-    quality_dir.mkdir(exist_ok=True)
-    (outdir / "tuning").mkdir(exist_ok=True)
+    prepare_output_dir(outdir)
     rows = load(src)
     machines = distinct(rows, "machine")
     style = {m: STYLES[i % len(STYLES)] for i, m in enumerate(machines)}
-    depot = depot_wrapper(rows)
-    mag = mag_wrapper(rows)
 
-    alloc_classes = [("base alloc", "base alloc"), ("multi alloc", "multi alloc"),
-                     ("huge alloc", "huge alloc")]
-    free_classes = [("base free", "base free"), ("multi free", "multi free"),
-                    ("huge free", "huge free")]
-    thr_classes = [("throughput", "multi alloc")]
-    for m in machines:
-        sfx = "" if len(machines) == 1 else f"_{m}"
-        for tier, wlabel in [(depot, "depot-lazy"), (mag, "mag")]:
-            tag = "dep" if wlabel == "depot-lazy" else "mag"
-            crossdir = crossdirs[tag]
-            fig_crossover_heatmap(rows, crossdir / f"{tag}_crossover_alloc{sfx}",
-                                  tier, wlabel, alloc_classes, "p99_ns", False,
-                                  "alloc", m, 100.0)
-            fig_crossover_heatmap(rows,
-                                  crossdir / f"{tag}_crossover_free{sfx}",
-                                  tier, wlabel, free_classes, "p99_ns", False,
-                                  "free", m, 100.0)
-            fig_crossover_heatmap(rows,
-                                  crossdir / f"{tag}_crossover_throughput{sfx}",
-                                  tier, wlabel, thr_classes, "success_mops", True,
-                                  "throughput", m, 150.0)
-            fig_health_plane(rows, quality_dir / f"{tag}_health{sfx}", tier,
-                             wlabel, m)
-            fig_absolute_throughput(
-                rows, quality_dir / f"{tag}_absolute_throughput{sfx}", tier,
-                wlabel, m)
-
-    cont_classes = [("base alloc", "base alloc", "p99_ns", False),
-                    ("multi alloc", "multi alloc", "p99_ns", False),
-                    ("huge alloc", "huge alloc", "p99_ns", False),
-                    ("throughput", "multi alloc", "success_mops", True)]
-    fig_contention_control(rows, machines, style, outdir / "contention_control",
-                           depot, "depot-lazy", cont_classes)
-    fig_flush_comparison(rows, machines, style, outdir / "tuning" / "flush_comparison")
+    fig_fill_sensitivity(rows, machines, style, outdir / "fill_sensitivity")
+    for machine in machines:
+        fig_performance_map(rows, outdir / f"performance_map_{machine}",
+                            machine)
+        fig_workload_health(rows, outdir / f"workload_health_{machine}",
+                            machine)
+    fig_flush_sensitivity(rows, machines, style,
+                          outdir / "flush_sensitivity")
 
 
 if __name__ == "__main__":

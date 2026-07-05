@@ -8,12 +8,9 @@ straight in. Pure matplotlib + numpy + stdlib csv (no pandas):
 
     python3 scripts/depot_sweep/plot.py benches/data/depot_sweep/ figures/depot_sweep/
 
-Figures: alloc_comparison (p99), alloc_tail_comparison (max),
-        free_comparison, alloc_fail_comparison (max), throughput_comparison,
-        workload_health, scaling/speedup_heatmap,
-        scaling/speedup_free_heatmap, scaling/throughput_heatmap, tuning/cap_sweep,
-        tuning/cap_sweep_mag, tuning/dcap_sweep, tuning/flush_comparison,
-        tuning/cap_sweep_throughput, tuning/dcap_sweep_throughput
+Figures: alloc_comparison, free_comparison, throughput_comparison,
+        workload_health, scaling/{speedup,throughput}_heatmap_<machine>,
+        tuning/{depot_cap,mag_cap,dcap}_sensitivity, tuning/flush_comparison
 """
 import csv
 import statistics
@@ -55,6 +52,27 @@ MAX_TARGET_FILL_ERROR_PP = 5.0
 MAX_COMPARISON_FILL_DELTA_PP = 3.0
 MIN_HEALTHY_REP_FRACTION = 0.80
 MIN_METRIC_REPS = 3
+# Keep these in sync with benches/common/sweep.rs. The benchmark emits every
+# empirical percentile; these floors decide whether a repetition is precise
+# enough for a strict comparison. Values below the floor remain plottable as
+# low-confidence estimates.
+PERCENTILE_MIN_SAMPLES = {
+    "p50_ns": 100,
+    "p99_ns": 1_000,
+    "p99_min_ns": 1_000,
+    "p99_max_ns": 1_000,
+    "p999_ns": 10_000,
+    "p999_min_ns": 10_000,
+    "p999_max_ns": 10_000,
+}
+
+
+def metric_sample_supported(row, yfield):
+    minimum = PERCENTILE_MIN_SAMPLES.get(yfield)
+    samples = row.get("samples")
+    return minimum is None or samples is None or samples >= minimum
+
+
 # An excluded cell missing achieved fill by more than this (or with collapsing
 # op-success) is treated as *saturated*: it operates at a materially different
 # point where the metric is a different, often flatteringly-biased quantity, so
@@ -282,33 +300,39 @@ def perf_eligible(rows, **eq):
 
 
 def cellval(rows, yfield, quality="performance", **eq):
-    """Median of `yfield` over rows matching all equality constraints (one cell
-    + one class is normally a single row per machine; median folds machines and
-    guards stray duplicates)."""
+    """Median of `yfield` over rows matching all equality constraints.
+
+    Strict performance values require the metric's per-repetition sample floor;
+    status/all values retain empirical low-sample estimates for diagnostics.
+    """
     matched, usable = matching_rows(rows, quality=quality, **eq)
+    value_rows = [r for r in usable if r.get(yfield) is not None]
+    if quality == "performance":
+        value_rows = [r for r in value_rows
+                      if metric_sample_supported(r, yfield)]
     if quality == "performance" and matched and any(r.get("rep") is not None
                                                      for r in matched):
         required = max(MIN_METRIC_REPS,
                        ceil(MIN_HEALTHY_REP_FRACTION * len(matched)))
-        if len(usable) < required:
+        if len(usable) < required or len(value_rows) < required:
             return nan
-    vs = [r[yfield] for r in usable if r.get(yfield) is not None]
-    if quality == "performance" and matched and any(r.get("rep") is not None
-                                                     for r in matched):
-        if len(vs) < min(MIN_METRIC_REPS, len(usable)):
-            return nan
+    vs = [r[yfield] for r in value_rows]
     return statistics.median(vs) if vs else nan
 
 
 def cellrange(rows, yfield, quality="performance", **eq):
     matched, usable = matching_rows(rows, quality=quality, **eq)
+    value_rows = [r for r in usable if r.get(yfield) is not None]
+    if quality == "performance":
+        value_rows = [r for r in value_rows
+                      if metric_sample_supported(r, yfield)]
     if quality == "performance" and matched and any(r.get("rep") is not None
                                                      for r in matched):
         required = max(MIN_METRIC_REPS,
                        ceil(MIN_HEALTHY_REP_FRACTION * len(matched)))
-        if len(usable) < required:
+        if len(usable) < required or len(value_rows) < required:
             return (nan, nan)
-    vs = [r[yfield] for r in usable if r.get(yfield) is not None]
+    vs = [r[yfield] for r in value_rows]
     return (min(vs), max(vs)) if vs else (nan, nan)
 
 
@@ -316,10 +340,10 @@ def graded_cell(rows, yfield, **eq):
     """(grade, value, lo, hi) for one cell; grade in
     {"healthy", "low", "saturated", "missing"}.
 
-    healthy   passes the strict performance gate; value/spread from healthy reps.
-    low       excluded (too few healthy reps, or mild fill drift) but healthy
-              reps exist — the same quantity, just under-sampled; value/spread
-              from those healthy reps (best honest estimate).
+    healthy   passes workload/fill gates and the metric's sample floor.
+    low       measured empirical value with too few comparison-grade samples,
+              too few healthy reps, or mild fill drift; value/spread remains
+              visible but is not used in strict relative comparisons.
     saturated op-success collapsed, fill missed by > SATURATION_FILL_PP, or no
               healthy rep at all — a different operating point; value is the raw
               median over valid runs (its real, degraded position), no spread.
@@ -344,11 +368,11 @@ def graded_cell(rows, yfield, **eq):
     reps_present = any(r.get("rep") is not None for r in matched)
     required = (max(MIN_METRIC_REPS, ceil(MIN_HEALTHY_REP_FRACTION * len(matched)))
                 if reps_present else 1)
-    metric_reps = sum(r.get(yfield) is not None for r in healthy)
-    if len(healthy) >= required and metric_reps >= min(MIN_METRIC_REPS,
-                                                       max(1, len(healthy))):
-        lo, hi = span(healthy, yfield)
-        return ("healthy", med(healthy, yfield), lo, hi)
+    empirical = [r for r in healthy if r.get(yfield) is not None]
+    supported = [r for r in empirical if metric_sample_supported(r, yfield)]
+    if len(healthy) >= required and len(supported) >= required:
+        lo, hi = span(supported, yfield)
+        return ("healthy", med(supported, yfield), lo, hi)
 
     op = med(status, "operation_success_pct")
     fill_err = med(status, "fill_error_pp")
@@ -357,8 +381,10 @@ def graded_cell(rows, yfield, **eq):
                  or (fill_err == fill_err and abs(fill_err) > SATURATION_FILL_PP))
     if saturated:
         return ("saturated", med(status, yfield), nan, nan)
-    lo, hi = span(healthy, yfield)
-    return ("low", med(healthy, yfield), lo, hi)
+    if empirical:
+        lo, hi = span(empirical, yfield)
+        return ("low", med(empirical, yfield), lo, hi)
+    return ("low", nan, nan, nan)
 
 
 def relative_cell(rows, metric, baseline, candidate, higher_better):
@@ -377,6 +403,37 @@ def relative_cell(rows, metric, baseline, candidate, higher_better):
     if bf == bf and vf == vf and abs(bf - vf) > MAX_COMPARISON_FILL_DELTA_PP:
         return nan
     return 100.0 * (v - b) / b if higher_better else 100.0 * (b - v) / b
+
+
+def graded_relative_cell(rows, metric, baseline, candidate, higher_better):
+    """A relative cell that remains visible when strict comparison fails.
+
+    Healthy cells use relative_cell. If either side is measured but excluded,
+    the raw status-only ratio is returned as a demoted marker: low when both
+    sides still have usable healthy repetitions, otherwise saturated. Only a
+    genuinely absent cell is missing. This is the line-plot counterpart of
+    mark_excluded_cell for heatmaps.
+    """
+    value = relative_cell(rows, metric, baseline, candidate, higher_better)
+    if value == value:
+        return ("healthy", value, nan, nan)
+
+    bgrade = graded_cell(rows, metric, **baseline)[0]
+    cgrade = graded_cell(rows, metric, **candidate)[0]
+    b = cellval(rows, metric, quality="status", **baseline)
+    v = cellval(rows, metric, quality="status", **candidate)
+    if not (b and b == b and v == v):
+        if bgrade == "missing" or cgrade == "missing":
+            grade = "missing"
+        elif bgrade == "saturated" or cgrade == "saturated":
+            grade = "saturated"
+        else:
+            grade = "low"
+        return (grade, nan, nan, nan)
+    raw = 100.0 * (v - b) / b if higher_better else 100.0 * (b - v) / b
+    grade = ("low" if bgrade in ("healthy", "low") and
+             cgrade in ("healthy", "low") else "saturated")
+    return (grade, raw, nan, nan)
 
 
 def cell_fraction(rows, predicate, **eq):
@@ -422,7 +479,8 @@ def plot_graded(ax, xs, cells, color, ls="-", label=None, show_spread=False):
     Healthy points form the solid marked line; low-confidence points continue it
     dashed + faded with open markers (and optional rep-spread bars); saturated
     points are lone x-marks with no line — visible, but disqualified from the
-    comparison. Missing cells simply leave a gap."""
+    comparison. Measured cells whose metric is unavailable sit as open
+    triangles on the axis floor. Only genuinely absent cells leave a gap."""
     grades = [c[0] for c in cells]
     vals = [c[1] for c in cells]
     soft = [v if g in ("healthy", "low") else nan for g, v in zip(grades, vals)]
@@ -443,28 +501,54 @@ def plot_graded(ax, xs, cells, color, ls="-", label=None, show_spread=False):
             if any(e > 0 for e in elo + ehi):
                 ax.errorbar(lx, ly, yerr=[elo, ehi], fmt="none", ecolor=color,
                             alpha=0.4, elinewidth=0.8, capsize=2, zorder=2)
-    sx = [x for x, g in zip(xs, grades) if g == "saturated"]
-    sy = [v for v, g in zip(vals, grades) if g == "saturated"]
+    saturated = [(x, v) for x, v, g in zip(xs, vals, grades)
+                 if g == "saturated" and v == v]
+    sx = [x for x, _ in saturated]
+    sy = [v for _, v in saturated]
     if sx:
         ax.scatter(sx, sy, marker="x", color=color, s=42, linewidths=1.4,
                    alpha=0.75, zorder=3)
-
+    unavailable = [x for x, v, g in zip(xs, vals, grades)
+                   if g != "missing" and v != v]
+    if unavailable:
+        ax.scatter(unavailable, [0.025] * len(unavailable), marker="v", s=34,
+                   facecolors="none", edgecolors=color, linewidths=1.1,
+                   transform=ax.get_xaxis_transform(), clip_on=False,
+                   zorder=4)
 
 EXCLUDED_MARK = {"saturated": "×", "low": "~", "healthy": "≠"}
 
 
-def mark_excluded_cell(ax, ti, pi, grade):
-    """Hatch + symbol an excluded heatmap cell so it reads as "measured but not
-    comparable" rather than "not run" (which stays blank). `x` = saturated,
-    `~` = low-confidence, `!=` = healthy candidate but incomparable (fill
-    mismatch / unhealthy baseline)."""
+def mark_excluded_cell(ax, ti, pi, grade, value_label=None):
+    """Hatch a measured but incomparable heatmap cell.
+
+    With no value, the grade symbol occupies the cell centre. If an empirical
+    value is available, it remains visible in the centre and the grade symbol
+    moves to the upper-left corner. Blank cells therefore mean "never run".
+    """
     sym = EXCLUDED_MARK.get(grade)
-    if sym is None:  # missing -> genuinely no data, leave blank
+    if sym is None:
         return
     ax.add_patch(plt.Rectangle((ti - 0.5, pi - 0.5), 1, 1, facecolor="none",
                                edgecolor="#b0b0b0", hatch="///", lw=0, zorder=2))
-    ax.text(ti, pi, sym, ha="center", va="center", fontsize=9, color="#333",
-            zorder=3)
+    if value_label is None:
+        ax.text(ti, pi, sym, ha="center", va="center", fontsize=9,
+                color="#333", zorder=3)
+    else:
+        ax.text(ti, pi, value_label, ha="center", va="center", fontsize=7,
+                color="#333", zorder=3)
+        ax.text(ti - 0.34, pi - 0.30, sym, ha="left", va="top", fontsize=6,
+                color="#333", zorder=4)
+
+
+def mark_relative_excluded_cell(ax, ti, pi, rows, metric, baseline, candidate,
+                                higher_better):
+    """Show a strict-comparison exclusion and its empirical relative value."""
+    grade, value, _, _ = graded_relative_cell(
+        rows, metric, baseline, candidate, higher_better)
+    label = f"{value:+.0f}" if value == value else None
+    mark_excluded_cell(ax, ti, pi, grade, label)
+
 
 
 def grade_proxies():
@@ -473,9 +557,11 @@ def grade_proxies():
         plt.Line2D([], [], color="#555", ls="-", marker="o", ms=4,
                    label="healthy (comparable)"),
         plt.Line2D([], [], color="#555", ls="--", marker="o", ms=5, mfc="white",
-                   alpha=0.8, label="low-confidence (few healthy reps)"),
+                   alpha=0.8, label="low-confidence (samples or reps)"),
         plt.Line2D([], [], color="#555", ls="none", marker="x",
                    label="saturated (not comparable)"),
+        plt.Line2D([], [], color="#555", ls="none", marker="v", mfc="white",
+                   label="measured, metric unavailable"),
     ]
 
 
@@ -486,6 +572,23 @@ def finish(fig, out):
     plt.close(fig)
     print(f"wrote {out}.svg / .pdf")
 
+
+def prepare_output_dir(outdir):
+    """Create a figure directory and remove stale generated SVG/PDF files."""
+    outdir = Path(outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+    for pattern in ("*.svg", "*.pdf"):
+        for path in outdir.rglob(pattern):
+            path.unlink()
+    for path in sorted((p for p in outdir.rglob("*") if p.is_dir()),
+                       key=lambda p: len(p.parts), reverse=True):
+        try:
+            path.rmdir()
+        except OSError:
+            pass
+
+
+    return outdir
 def fig_class_comparison(rows, machines, style, out, classes, op,
                          metric="p99_ns", metric_label="p99"):
     """`metric` vs threads, one line per tier, faceted by pool, one row per size
@@ -496,8 +599,9 @@ def fig_class_comparison(rows, machines, style, out, classes, op,
     contiguous-flush path — a *rare* stall that lands beyond p99 (so p99 hides
     it) and, on the failure path, is where the depot's multi-microsecond
     compaction thrash shows. `max` is a single-sample extreme, so its rep spread
-    is drawn; p99 also survives the `P99_MIN_SAMPLES` floor where `max` (gated
-    only on `observed > 0`) still reports, so sparse classes stay visible."""
+    is drawn. Empirical p99 remains visible below its comparison-grade sample
+    floor as an open, low-confidence marker; max (gated only on observed > 0)
+    remains the exact observed-tail diagnostic."""
     is_tail = metric == "max_ns"
     pools = distinct(rows, "pool_frames")
     threads = distinct(rows, "threads")
@@ -636,9 +740,10 @@ def fig_speedup_heatmap(rows, out, classes, op, machine):
                     else:
                         common = dict(pool_frames=pool, threads=t,
                                       **{"class": cls}, **base)
-                        grade = graded_cell(rows, "p99_ns", wrapper=wrapper,
-                                            **common)[0]
-                        mark_excluded_cell(ax, ti, pi, grade)
+                        mark_relative_excluded_cell(
+                            ax, ti, pi, rows, "p99_ns",
+                            dict(wrapper="bare", **common),
+                            dict(wrapper=wrapper, **common), False)
             fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04,
                          label="speed-up vs bare (%)")
     fig.suptitle(f"Speed-up vs bare on the pool x threads plane "
@@ -699,9 +804,10 @@ def fig_throughput_heatmap(rows, out, machine):
                                 color="white" if abs(val) > 80 else "black")
                     else:
                         common = dict(pool_frames=pool, threads=t, **base)
-                        grade = graded_cell(rows, "success_mops", wrapper=wrapper,
-                                            **common)[0]
-                        mark_excluded_cell(ax, ti, pi, grade)
+                        mark_relative_excluded_cell(
+                            ax, ti, pi, rows, "success_mops",
+                            dict(wrapper="bare", **common),
+                            dict(wrapper=wrapper, **common), True)
             fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04,
                          label=f"{tp_name} vs bare (%)")
     fig.suptitle(f"{tp_name} vs bare on the pool x threads plane "
@@ -964,10 +1070,61 @@ def fig_flush_comparison(rows, machines, style, out):
     finish(fig, out)
 
 
+def fig_knob_sensitivity(rows, machines, style, out, vary, values, fixed,
+                         tier_pin, tier_label):
+    """Compact tuning view with the tuned knob on x and no hidden exclusions."""
+    pools = distinct(rows, "pool_frames")
+    values = [value for value in values
+              if any(r.get(vary) == value and
+                     all(r.get(k) == v for k, v in tier_pin.items())
+                     for r in rows)]
+    x = [float(value) for value in values]
+    metrics = [
+        ("base alloc p99", "base alloc", "p99_ns", "ns", False),
+        ("huge alloc p99", "huge alloc", "p99_ns", "ns", False),
+        ("successful throughput", "multi alloc", "success_mops",
+         "million ops/s", False),
+    ]
+    fig, axes = plt.subplots(len(metrics), len(pools),
+                             figsize=(3.4 * len(pools), 2.7 * len(metrics)),
+                             squeeze=False, sharex=True)
+    for ri, (label, cls, metric, unit, logy) in enumerate(metrics):
+        for ci, pool in enumerate(pools):
+            ax = axes[ri][ci]
+            for machine in machines:
+                cells = []
+                for value in values:
+                    pin = dict(mix=MIX, flow=FLOW, handoff_pct=HANDOFF,
+                               pool_frames=pool, threads=8.0,
+                               machine=machine, **tier_pin, **fixed,
+                               **{vary: value}, **{"class": cls})
+                    cells.append(graded_cell(rows, metric, **pin))
+                plot_graded(ax, x, cells, TIER_COLOR.get(
+                    tier_label, TIER_COLOR["depot-lazy"]),
+                    ls=style[machine], label=machine, show_spread=True)
+            ax.set_xscale("log", base=2)
+            ax.set_xticks(x)
+            ax.set_xticklabels(values)
+            ax.grid(True, ls=":", lw=0.5, alpha=0.6)
+            if ri == 0:
+                ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
+            if ri == len(metrics) - 1:
+                ax.set_xlabel(vary)
+            if ci == 0:
+                ax.set_ylabel(f"{label}\n{unit}", fontsize=8)
+    handles, _ = axes[0][0].get_legend_handles_labels()
+    axes[0][0].legend(handles=handles + grade_proxies(), fontsize=6,
+                      frameon=False)
+    fixed_text = ", ".join(f"{key}={value}" for key, value in fixed.items())
+    fig.suptitle(f"{tier_label} {vary} sensitivity at 8 threads"
+                 + (f" ({fixed_text})" if fixed_text else ""), fontsize=11)
+    finish(fig, out)
+
+
 def main():
     src = sys.argv[1] if len(sys.argv) > 1 else "benches/data/depot_sweep"
     outdir = Path(sys.argv[2] if len(sys.argv) > 2 else "figures/depot_sweep")
-    outdir.mkdir(parents=True, exist_ok=True)
+    prepare_output_dir(outdir)
     (outdir / "tuning").mkdir(exist_ok=True)
     (outdir / "scaling").mkdir(exist_ok=True)
     rows = load(src)
@@ -976,22 +1133,10 @@ def main():
 
     alloc_classes = ["base alloc", "multi alloc", "huge alloc"]
     free_classes = ["base free", "multi free", "huge free"]
-    fail_classes = ["base alloc fail", "multi alloc fail", "huge alloc fail"]
-    # p99 = typical tail (success path). max = worst-case tail: it exposes the
-    # depot's contiguous-flush stalls, which are rare enough to sit beyond p99
-    # (so alloc_comparison's p99 hides them) and, on the failure path, land in
-    # the multi-microsecond range. The fail path uses max because its p99 is
-    # floored out by the sparse huge-fail sample count anyway.
     fig_class_comparison(rows, machines, style, outdir / "alloc_comparison",
                          alloc_classes, "alloc")
-    fig_class_comparison(rows, machines, style, outdir / "alloc_tail_comparison",
-                         alloc_classes, "alloc", metric="max_ns",
-                         metric_label="max")
     fig_class_comparison(rows, machines, style, outdir / "free_comparison",
                          free_classes, "free")
-    fig_class_comparison(rows, machines, style, outdir / "alloc_fail_comparison",
-                         fail_classes, "failed alloc", metric="max_ns",
-                         metric_label="max")
     fig_throughput_comparison(rows, machines, style,
                               outdir / "throughput_comparison")
     fig_quality_comparison(rows, machines, style,
@@ -1000,31 +1145,21 @@ def main():
         sfx = "" if len(machines) == 1 else f"_{m}"
         fig_speedup_heatmap(rows, outdir / "scaling" / f"speedup_heatmap{sfx}",
                             alloc_classes, "alloc", m)
-        fig_speedup_heatmap(rows,
-                            outdir / "scaling" / f"speedup_free_heatmap{sfx}",
-                            free_classes, "free", m)
         fig_throughput_heatmap(rows,
                                outdir / "scaling" / f"throughput_heatmap{sfx}", m)
-    fig_tuning(rows, machines, style, outdir / "tuning" / "cap_sweep", "cap",
-               CAP_VALS, {"dcap": DCAP})
-    fig_tuning(rows, machines, style, outdir / "tuning" / "cap_sweep_mag", "cap",
-               CAP_VALS, {}, tier_pin={"tier": "mag"}, tier_desc="mag")
-    fig_tuning(rows, machines, style, outdir / "tuning" / "dcap_sweep", "dcap",
-               DCAP_VALS, {"cap": CAP})
+    fig_knob_sensitivity(
+        rows, machines, style, outdir / "tuning" / "depot_cap_sensitivity",
+        "cap", CAP_VALS, {"dcap": DCAP},
+        {"tier": "depot", "flush": "lazy"}, "depot-lazy")
+    fig_knob_sensitivity(
+        rows, machines, style, outdir / "tuning" / "mag_cap_sensitivity",
+        "cap", CAP_VALS, {}, {"tier": "mag"}, "mag")
+    fig_knob_sensitivity(
+        rows, machines, style, outdir / "tuning" / "dcap_sensitivity",
+        "dcap", DCAP_VALS, {"cap": CAP},
+        {"tier": "depot", "flush": "lazy"}, "depot-lazy")
     fig_flush_comparison(rows, machines, style,
                          outdir / "tuning" / "flush_comparison")
-    # success_mops is a whole-run metric (same for every class), so
-    # the `classes` pin only picks one row to plot.
-    fig_tuning(rows, machines, style,
-               outdir / "tuning" / "cap_sweep_throughput", "cap", CAP_VALS,
-               {"dcap": DCAP}, metric="success_mops",
-               metric_label=throughput_name(rows),
-               err_fields=None, classes=["multi alloc"])
-    fig_tuning(rows, machines, style,
-               outdir / "tuning" / "dcap_sweep_throughput", "dcap", DCAP_VALS,
-               {"cap": CAP}, metric="success_mops",
-               metric_label=throughput_name(rows),
-               err_fields=None, classes=["multi alloc"])
 
 
 if __name__ == "__main__":

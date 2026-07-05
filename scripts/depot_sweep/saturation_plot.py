@@ -22,7 +22,7 @@ loader/helpers. Pure matplotlib + numpy + stdlib csv (no pandas):
     python3 scripts/depot_sweep/saturation_plot.py benches/data/depot_sat/ figures/depot_sat/
 
 Figures: capacity_health_<machine>, capacity_absolute_throughput,
-        capacity_cliff, workload_health, tuning/flush_comparison
+        capacity_cliff, tuning/flush_comparison
 """
 import sys
 from math import nan
@@ -38,7 +38,7 @@ import numpy as np
 from plot import (MIN_OPERATION_SUCCESS_PCT, STYLES, TIER_COLOR,
                   cat_axis, cell_fraction, cellval, distinct, finish,
                   grade_proxies, graded_cell, load, mark_excluded_cell,
-                  matching_rows, plot_graded, shades)
+                  matching_rows, plot_graded, prepare_output_dir, shades)
 
 # Shipping cap/dcap (this sweep pins one of each; util_peak_pct is the swept
 # axis) and a representative near-saturation fill for the flush comparison.
@@ -70,7 +70,6 @@ def fig_capacity_health(rows, out, machine):
     metrics = [
         ("valid reps", None),
         ("successful ops", "operation_success_pct"),
-        ("base alloc success", "base_success_pct"),
         ("huge alloc success", "huge_success_pct"),
         ("achieved mean fill", "mean_fill_pct"),
     ]
@@ -328,7 +327,7 @@ def fig_flush_comparison(rows, machines, style, out):
 def main():
     src = sys.argv[1] if len(sys.argv) > 1 else "benches/data/depot_sat"
     outdir = Path(sys.argv[2] if len(sys.argv) > 2 else "figures/depot_sat")
-    outdir.mkdir(parents=True, exist_ok=True)
+    prepare_output_dir(outdir)
     (outdir / "tuning").mkdir(exist_ok=True)
     rows = load(src)
     machines = distinct(rows, "machine")
@@ -340,7 +339,6 @@ def main():
         fig_capacity_absolute_throughput(
             rows, outdir / f"capacity_absolute_throughput{sfx}", m)
     fig_capacity_cliff(rows, machines, style, outdir / "capacity_cliff")
-    fig_workload_health(rows, machines, style, outdir / "workload_health")
     fig_flush_comparison(rows, machines, style,
                          outdir / "tuning" / "flush_comparison")
 
