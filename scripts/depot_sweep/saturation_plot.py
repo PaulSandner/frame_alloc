@@ -38,7 +38,7 @@ import numpy as np
 from plot import (MIN_OPERATION_SUCCESS_PCT, STYLES, TIER_COLOR,
                   cat_axis, cell_fraction, cellval, distinct, finish,
                   grade_proxies, graded_cell, load, mark_excluded_cell,
-                  matching_rows, plot_graded, prepare_output_dir, shades)
+                  matching_rows, plot_graded, prepare_output_dir)
 
 # Shipping cap/dcap (this sweep pins one of each; util_peak_pct is the swept
 # axis) and a representative near-saturation fill for the flush comparison.

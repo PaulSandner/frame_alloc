@@ -24,8 +24,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from plot import (MIN_OPERATION_SUCCESS_PCT, STYLES, TIER_COLOR, cat_axis,
-                  cellval, distinct, finish, grade_proxies, graded_cell, load,
+from plot import (STYLES, TIER_COLOR, cellval, distinct, finish, grade_proxies, graded_cell, load,
                   mark_excluded_cell, mark_relative_excluded_cell,
                   matching_rows, plot_graded,
                   prepare_output_dir, relative_cell)

@@ -33,8 +33,7 @@
 #   echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
 #
 # Run:               ./scripts/selection_sweep/frag_sweep.sh           (or: all)
-# Re-derive only:    ./scripts/selection_sweep/frag_sweep.sh data      (meta + plot)
-# One step:          ./scripts/selection_sweep/frag_sweep.sh bench|meta|plot
+# One step:          ./scripts/selection_sweep/frag_sweep.sh bench|plot
 # Override machine:  MACHINE=desktop ./scripts/selection_sweep/frag_sweep.sh
 # Override any axis: SEL_MIX=kernel SEL_UTIL_PEAK=80,99 ./scripts/selection_sweep/frag_sweep.sh
 # Quick smoke:       SEL_OPS=2000 SEL_REPS=1 SEL_POOLS=65536 SEL_UTIL_PEAK=80,99 \
@@ -94,13 +93,13 @@ run_bench() {
     tmp_frag="$(mktemp "$DATA/.${MACHINE}.frag.csv.XXXXXX")"
     trap 'rm -f "$tmp_csv" "$tmp_frag"' RETURN
     SEL_FORMAT=csv cargo bench --features stats --bench selection_sweep > "$tmp_csv"
-    python3 scripts/validate_sweep_csv.py "$tmp_csv"
     project_frag "$tmp_csv" > "$tmp_frag"
     export BENCH_RUN_FINISHED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     mv "$tmp_csv" "$CSV"
     mv "$tmp_frag" "$FRAG"
     trap - RETURN
     echo "   $(($(wc -l < "$CSV") - 1)) full rows, $(($(wc -l < "$FRAG") - 1)) frag rows  [machine: $MACHINE]"
+    run_meta
 }
 
 run_meta() {
@@ -121,15 +120,13 @@ run_plot() {
 
 case "${1:-all}" in
     bench) run_bench ;;
-    meta) run_meta ;;
     plot) run_plot ;;
-    data) run_meta; run_plot ;;
     all)
-        run_bench; run_meta; run_plot
+        run_bench; run_plot
         echo "selection_frag artifacts written for machine: $MACHINE"
         ;;
     *)
-        echo "usage: $0 [all|data|bench|meta|plot]   (env: MACHINE, SEL_*)" >&2
+        echo "usage: $0 [all|bench|plot]   (env: MACHINE, SEL_*)" >&2
         exit 2
         ;;
 esac

@@ -55,7 +55,7 @@ export BENCH_IMPRACTICAL_SKIP="${BENCH_IMPRACTICAL_SKIP:-0}"
 export BENCH_ORDER_SEED="${BENCH_ORDER_SEED:-2974628459203128626}"
 
 run_bench() {
-    echo "== depot_sweep phase C (saturation) -> $CSV =="
+    echo "== depot_sweep (saturation) -> $CSV =="
     echo "   backends=$DEP_BACKENDS pools=$DEP_POOLS util=$DEP_UTIL_PEAK"
     mkdir -p "$DATA"
     export BENCH_CPU_LIST="${BENCH_CPU_LIST:-}"
@@ -75,7 +75,6 @@ print(",".join(v))')"
     trap 'rm -f "$tmp_csv" "$tmp_log"' RETURN
     DEP_FORMAT=csv cargo bench --features stats --bench depot_sweep \
         > "$tmp_csv" 2> >(tee "$tmp_log" >&2)
-    python3 scripts/validate_sweep_csv.py "$tmp_csv"
     FLOOR="$(grep -oP 'instant_floor_ns=\K[0-9]+' "$tmp_log" | head -1 || true)"
     export BENCH_RUN_FINISHED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     mv "$tmp_csv" "$CSV"

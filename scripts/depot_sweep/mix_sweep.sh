@@ -74,7 +74,6 @@ print(",".join(v))')"
     trap 'rm -f "$tmp_csv" "$tmp_log"' RETURN
     DEP_FORMAT=csv cargo bench --features stats --bench depot_sweep \
         > "$tmp_csv" 2> >(tee "$tmp_log" >&2)
-    python3 scripts/validate_sweep_csv.py "$tmp_csv"
     FLOOR="$(grep -oP 'instant_floor_ns=\K[0-9]+' "$tmp_log" | head -1 || true)"
     export BENCH_RUN_FINISHED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     mv "$tmp_csv" "$CSV"

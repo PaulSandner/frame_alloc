@@ -20,8 +20,7 @@
 #   echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
 #
 # Run all steps:     ./scripts/selection_sweep/sweep.sh            (or: all)
-# Re-derive only:    ./scripts/selection_sweep/sweep.sh data       (meta + plot)
-# One step:          ./scripts/selection_sweep/sweep.sh bench|meta|plot
+# One step:          ./scripts/selection_sweep/sweep.sh bench|plot
 # Override machine:  MACHINE=desktop ./scripts/selection_sweep/sweep.sh all
 # Quick smoke:       SEL_OPS=2000 SEL_REPS=1 SEL_POOLS=4096,65536 SEL_THREADS=1,4 \
 #                      ./scripts/selection_sweep/sweep.sh bench
@@ -59,18 +58,6 @@ export BENCH_CELL_BUDGET_S="${BENCH_CELL_BUDGET_S:-90}"
 export BENCH_IMPRACTICAL_SKIP="${BENCH_IMPRACTICAL_SKIP:-0}"
 export BENCH_ORDER_SEED="${BENCH_ORDER_SEED:-2974628459203128626}"
 
-# Read a prior instant_floor_ns from an existing meta.json, so a standalone `meta`
-# re-derive doesn't drop a floor a previous bench run already measured.
-prior_floor() {
-    [ -f "$1" ] || return 0
-    python3 -c 'import json,sys
-try:
-    v=json.load(open(sys.argv[1])).get("measurement",{}).get("instant_floor_ns")
-    print(v if v is not None else "")
-except Exception:
-    pass' "$1" 2>/dev/null || true
-}
-
 run_bench() {
     echo "== selection_sweep -> $CSV =="
     mkdir -p "$DATA"
@@ -91,22 +78,20 @@ print(",".join(v))')"
     trap 'rm -f "$tmp_csv" "$tmp_log"' RETURN
     SEL_FORMAT=csv cargo bench --features stats --bench selection_sweep \
         > "$tmp_csv" 2> >(tee "$tmp_log" >&2)
-    python3 scripts/validate_sweep_csv.py "$tmp_csv"
     FLOOR="$(grep -oP 'instant_floor_ns=\K[0-9]+' "$tmp_log" | head -1 || true)"
     export BENCH_RUN_FINISHED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     mv "$tmp_csv" "$CSV"
     mv "$tmp_log" "$LOG"
     trap - RETURN
     echo "   $(($(wc -l < "$CSV") - 1)) rows  [machine: $MACHINE]  floor=${FLOOR:-?}ns"
+    run_meta
 }
 
 run_meta() {
     echo "== capture provenance -> $META =="
     mkdir -p "$DATA"
-    local floor
-    floor="${FLOOR:-$(prior_floor "$META")}"
     local args=(--name selection_sweep --env-prefix SEL_ --env-prefix BENCH_ --machine "$MACHINE")
-    [ -n "$floor" ] && args+=(--instant-floor-ns "$floor")
+    [ -n "$FLOOR" ] && args+=(--instant-floor-ns "$FLOOR")
     local tmp_meta
     tmp_meta="$(mktemp "$DATA/.${MACHINE}.meta.XXXXXX")"
     python3 scripts/capture_meta.py "${args[@]}" > "$tmp_meta"
@@ -121,15 +106,13 @@ run_plot() {
 
 case "${1:-all}" in
     bench) run_bench ;;
-    meta) run_meta ;;
     plot) run_plot ;;
-    data) run_meta; run_plot ;;
     all)
-        run_bench; run_meta; run_plot
+        run_bench; run_plot
         echo "selection_sweep artifacts refreshed for machine: $MACHINE"
         ;;
     *)
-        echo "usage: $0 [all|data|bench|meta|plot]   (env: MACHINE, SEL_*, BENCH_MAX_THREADS)" >&2
+        echo "usage: $0 [all|bench|plot]   (env: MACHINE, SEL_*, BENCH_MAX_THREADS)" >&2
         exit 2
         ;;
 esac

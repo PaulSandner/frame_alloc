@@ -94,7 +94,7 @@ fn depot_emit(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
              {rep},{seed},{status},{observed},{samples},{p50},{p99},{p999},{max},\
              {attempt:.3},{success:.3},{workload_iter:.3},\
              {ba},{bs},{ma},{ms},{ha},{hs},{hp},{afail},{prefill:.1},{mean_fill:.1},{p50_fill:.1},{p95_fill:.1},{fill:.1},{final_fill:.1},{intf},{extf},{flush},{docc},{upk},\
-             {intfr},{fragix},{seq}",
+             {intfr},{seq}",
             pool = cell.pool,
             threads = cell.threads,
             mix = cell.mix,
@@ -135,7 +135,6 @@ fn depot_emit(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
             docc = agg.depot_occ,
             upk = cell.k.util_peak_pct,
             intfr = agg.int_frag_ratio,
-            fragix = agg.frag_index,
             seq = agg.seq_frames,
         );
     }
