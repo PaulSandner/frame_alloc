@@ -13,7 +13,8 @@
 //! * `total_meta_bytes`, `overhead_pct` (of managed bytes), `meta_bytes_per_frame`.
 //! * `seq_capacity_frames` — worst-case frames a wrapper can hold idle in its
 //!   per-CPU magazines + shared depot (`SLOTS*CAP (+ DEPOT_CAP)`). 0 for unwrapped
-//!   allocators.
+//!   allocators. Magazine/depot rows sweep `SLOTS` ([`SLOTS_SWEEP`]) as well as
+//!   `CAP`/`DEPOT_CAP`.
 //! * `location` — where the metadata lives: in-pool bitmap / intrusive / control-struct
 //!   / heap (dynamic).
 //!
@@ -87,9 +88,16 @@ mod imp {
     type Summary = SummaryBuddyAllocator<ORDERS>;
     type List = ListBuddyAllocator<ORDERS, IdentityProv, NoInterruptControl>;
     type Flist = FreeListAllocator<IdentityProv, NoInterruptControl>;
-    type Mag<const CAP: usize> = MagazineAllocator<Bitmap, BenchCpuId, SLOTS, CAP>;
-    type Dep<const CAP: usize, const DCAP: usize> =
+    type Mag<const SLOTS: usize, const CAP: usize> = MagazineAllocator<Bitmap, BenchCpuId, SLOTS, CAP>;
+    type Dep<const SLOTS: usize, const CAP: usize, const DCAP: usize> =
         DepotAllocator<Bitmap, BenchCpuId, SLOTS, CAP, DCAP>;
+
+    /// Per-CPU slot counts swept for every magazine/depot row.
+    const SLOTS_SWEEP: [usize; 3] = [4, 16, 64];
+    const _: () = assert!(
+        SLOTS_SWEEP[2] == SLOTS,
+        "SLOTS_SWEEP's largest entry should mirror sweep::SLOTS — update both if it changes"
+    );
 
     /// One tabulated row. `managed` = bytes handed out when fully free; `in_pool` =
     /// metadata carved from the region; `ctrl` = `size_of` of the control struct;
@@ -151,7 +159,8 @@ mod imp {
 
     pub fn run(csv: bool, pools: &[usize]) {
         eprintln!(
-            "footprint — pools={pools:?} SLOTS={SLOTS} DEPOT_CAP={DEPOT_CAP} ORDERS={ORDERS}\n\
+            "footprint — pools={pools:?} SLOTS_SWEEP={SLOTS_SWEEP:?} DEPOT_CAP={DEPOT_CAP} \
+             ORDERS={ORDERS}\n\
              (managed excludes in-pool metadata; seq_capacity is worst-case wrapper hold)"
         );
         if csv {
@@ -217,47 +226,69 @@ mod imp {
             // Wrappers over the bitmap backend:
             // Control struct (magazines/depot arrays) is the interesting cost;
             // in-pool metadata is the backend's bitmap. `seq_cap` is the worst-case
-            // idle hold (reported free, but unavailable to other CPUs).
+            // idle hold (reported free, but unavailable to other CPUs). Every row
+            // sweeps `SLOTS` ([`SLOTS_SWEEP`]) in addition to `CAP`/`DEPOT_CAP`.
             macro_rules! mag_row {
-                ($cap:literal) => {{
-                    let (m, ip) = measure_in_pool::<Mag<$cap>>(pool, || {
+                ($slots:literal, $cap:literal) => {{
+                    let (m, ip) = measure_in_pool::<Mag<$slots, $cap>>(pool, || {
                         MagazineAllocator::new(BASE, Bitmap::new(BASE))
                     });
                     emit(
                         csv,
                         "magazine",
-                        concat!("c", stringify!($cap)),
+                        concat!("s", stringify!($slots), "-c", stringify!($cap)),
                         pool,
                         m,
-                        size_of::<Mag<$cap>>(),
+                        size_of::<Mag<$slots, $cap>>(),
                         ip,
-                        SLOTS * $cap,
+                        $slots * $cap,
                         "control array + in-pool bitmap",
                     );
                 }};
             }
+            macro_rules! mag_rows {
+                ($cap:literal) => {
+                    mag_row!(4, $cap);
+                    mag_row!(16, $cap);
+                    mag_row!(64, $cap);
+                };
+            }
             macro_rules! depot_row {
-                ($cap:literal, $dcap:literal) => {{
-                    let (m, ip) = measure_in_pool::<Dep<$cap, $dcap>>(pool, || {
+                ($slots:literal, $cap:literal, $dcap:literal) => {{
+                    let (m, ip) = measure_in_pool::<Dep<$slots, $cap, $dcap>>(pool, || {
                         DepotAllocator::new(BASE, Bitmap::new(BASE))
                     });
                     emit(
                         csv,
                         "depot",
-                        concat!("c", stringify!($cap), "-d", stringify!($dcap)),
+                        concat!(
+                            "s",
+                            stringify!($slots),
+                            "-c",
+                            stringify!($cap),
+                            "-d",
+                            stringify!($dcap)
+                        ),
                         pool,
                         m,
-                        size_of::<Dep<$cap, $dcap>>(),
+                        size_of::<Dep<$slots, $cap, $dcap>>(),
                         ip,
-                        SLOTS * $cap + $dcap,
+                        $slots * $cap + $dcap,
                         "control array + in-pool bitmap",
                     );
                 }};
             }
-            mag_row!(64);
-            mag_row!(128);
-            depot_row!(128, 512);
-            depot_row!(128, 2048);
+            macro_rules! depot_rows {
+                ($cap:literal, $dcap:literal) => {
+                    depot_row!(4, $cap, $dcap);
+                    depot_row!(16, $cap, $dcap);
+                    depot_row!(64, $cap, $dcap);
+                };
+            }
+            mag_rows!(64);
+            mag_rows!(128);
+            depot_rows!(128, 512);
+            depot_rows!(128, 2048);
 
             // Regioned (analytic):
             // Control struct is `REGIONS` inline backends + a routing table

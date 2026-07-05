@@ -14,7 +14,7 @@ use std::collections::HashMap;
 /// Magazine/depot per-CPU wrapper geometry.
 pub const SLOTS: usize = 64;
 pub const CAP: usize = 128;
-pub const DEPOT_CAP: usize = 2048;
+pub const DEPOT_CAP: usize = 512;
 
 /// Paired-seed base; `seed_r = splitmix64(BASE_SEED + r)`. Shared so a rep's
 /// workload realisation matches across the two benches.

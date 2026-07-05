@@ -11,8 +11,9 @@ contains no timing data. Pure matplotlib + stdlib csv (no pandas):
 
     python3 scripts/footprint/plot.py /tmp/footprint.csv figures/footprint/
 
-Figures: metadata_overhead, metadata_components,
-        wrapper/metadata_overhead, wrapper/metadata_components.
+Figures: metadata_overhead, in_pool_meta_bytes,
+        wrapper/metadata_overhead, wrapper/in_pool_meta_bytes.
+Tables (markdown): control_struct.md, wrapper/control_struct.md.
 """
 import csv
 import os
@@ -39,35 +40,66 @@ NUM = (
     "seq_capacity_frames",
 )
 
-CANDIDATE_ORDER = [
-    ("bitmap", "bare"),
-    ("summary", "bare"),
-    ("list", "bare"),
-    ("freelist", "bare"),
-    ("magazine", "c64"),
-    ("magazine", "c128"),
-    ("depot", "c128-d512"),
-    ("depot", "c128-d2048"),
-    ("regioned-bitmap", "r4"),
-    ("regioned-bitmap", "r16"),
-    ("ext-buddy", "lk"),
-    ("ext-tlsf", "lk"),
+SLOTS_SWEEP = [4, 16, 64]
+SLOTS_STYLE = {4: ":", 16: "--", 64: "-"}
+
+MAG_CAP_COLOR = {64: "#9467bd", 128: "#8c564b"}
+DEPOT_CAP_COLOR = {(128, 512): "#e377c2", (128, 2048): "#17becf"}
+
+
+def mag_config(slots, cap):
+    return f"s{slots}-c{cap}"
+
+
+def depot_config(slots, cap, dcap):
+    return f"s{slots}-c{cap}-d{dcap}"
+
+
+MAG_WRAPPER_ROWS = [
+    ("magazine", mag_config(slots, cap), MAG_CAP_COLOR[cap], SLOTS_STYLE[slots])
+    for cap in (64, 128)
+    for slots in SLOTS_SWEEP
 ]
+DEPOT_WRAPPER_ROWS = [
+    ("depot", depot_config(slots, cap, dcap), DEPOT_CAP_COLOR[(cap, dcap)], SLOTS_STYLE[slots])
+    for cap, dcap in ((128, 512), (128, 2048))
+    for slots in SLOTS_SWEEP
+]
+WRAPPER_ROWS = MAG_WRAPPER_ROWS + DEPOT_WRAPPER_ROWS
+
+MAIN_DEPOT_CANDIDATE = f"depot-{depot_config(64, 128, 512)}"
+
+CANDIDATE_ORDER = (
+    [
+        ("bitmap", "bare"),
+        ("summary", "bare"),
+        ("list", "bare"),
+        ("freelist", "bare"),
+    ]
+    + [(alloc, config) for alloc, config, _color, _style in WRAPPER_ROWS]
+    + [
+        ("regioned-bitmap", "r4"),
+        ("regioned-bitmap", "r16"),
+        ("ext-buddy", "lk"),
+        ("ext-tlsf", "lk"),
+    ]
+)
 
 COLOR = {
     "bitmap": "#1f77b4",
     "summary": "#2ca02c",
     "list": "#ff7f0e",
     "freelist": "#d62728",
-    "magazine-c64": "#9467bd",
-    "magazine-c128": "#8c564b",
-    "depot-c128-d512": "#e377c2",
-    "depot-c128-d2048": "#17becf",
     "regioned-bitmap-r4": "#7f7f7f",
     "regioned-bitmap-r16": "#bcbd22",
     "ext-buddy": "#393b79",
     "ext-tlsf": "#637939",
 }
+STYLE = {}
+for _alloc, _config, _color, _style in WRAPPER_ROWS:
+    _key = f"{_alloc}-{_config}"
+    COLOR[_key] = _color
+    STYLE[_key] = _style
 
 MARKER = ["o", "s", "^", "D", "v", "P", "X", "*", "<", ">", "h", "p"]
 
@@ -76,16 +108,12 @@ MAIN_CANDIDATES = [
     "summary",
     "list",
     "freelist",
-    "depot-c128-d2048",
+    MAIN_DEPOT_CANDIDATE,
     "ext-buddy",
     "ext-tlsf",
 ]
 
-WRAPPER_CANDIDATES = [
-    "magazine-c64",
-    "magazine-c128",
-    "depot-c128-d512",
-    "depot-c128-d2048",
+WRAPPER_CANDIDATES = [f"{alloc}-{config}" for alloc, config, _color, _style in WRAPPER_ROWS] + [
     "regioned-bitmap-r4",
     "regioned-bitmap-r16",
 ]
@@ -211,7 +239,7 @@ def plot_lines(rows, out, metric, ylabel, title, candidates=None, logy=True):
             continue
         for si, (xs, ys) in enumerate(segments):
             ax.plot(xs, ys, marker=MARKER[i % len(MARKER)], ms=4.5,
-                    color=COLOR.get(cand), lw=1.5,
+                    color=COLOR.get(cand), lw=1.5, ls=STYLE.get(cand, "-"),
                     label=candidate_label(cand) if si == 0 else None)
     setup_pool_axis(ax, pools)
     if logy:
@@ -222,31 +250,38 @@ def plot_lines(rows, out, metric, ylabel, title, candidates=None, logy=True):
     finish(fig, out)
 
 
-def fig_components(rows, out, candidates=None):
-    pools = distinct(rows, "pool_frames")
+def control_struct_table(rows, candidates=None):
+    """Markdown table of `control_struct_bytes`/`seq_capacity_frames`, one row per
+    candidate. Both are pure functions of the type's const generics (`SLOTS`,
+    `CAP`, `DEPOT_CAP`, `REGIONS`, ...) — never of `pool_frames` — so unlike
+    `in_pool_meta_bytes` there is nothing to plot against pool size; every pool
+    row for a candidate carries the same value.
+    """
     candidates = candidate_order(rows, candidates)
-    metrics = [
-        ("control_struct_bytes", "control struct bytes"),
-        ("in_pool_meta_bytes", "in-pool metadata bytes"),
+    by_cand = {}
+    for r in rows:
+        cand = r["candidate"]
+        vals = (r["control_struct_bytes"], r["seq_capacity_frames"])
+        prev = by_cand.setdefault(cand, vals)
+        assert prev == vals, (
+            f"{cand}: control_struct_bytes/seq_capacity_frames differ across pool "
+            f"rows ({prev} vs {vals}) — this table assumes they are pool-independent"
+        )
+    lines = [
+        "| candidate | control struct bytes | seq capacity frames |",
+        "| --- | ---: | ---: |",
     ]
-    fig, axes = plt.subplots(len(metrics), 1, figsize=(9.2, 7.0),
-                             squeeze=False, sharex=True)
-    for ri, (metric, ylabel) in enumerate(metrics):
-        ax = axes[ri][0]
-        for i, cand in enumerate(candidates):
-            segments = series_segments(rows, cand, metric)
-            if not segments:
-                continue
-            for si, (xs, ys) in enumerate(segments):
-                label = candidate_label(cand) if ri == 0 and si == 0 else None
-                ax.plot(xs, ys, marker=MARKER[i % len(MARKER)], ms=4.5,
-                        color=COLOR.get(cand), lw=1.5, label=label)
-        setup_pool_axis(ax, pools)
-        ax.set_yscale("log")
-        ax.set_ylabel(ylabel)
-    axes[0][0].legend(fontsize=7, frameon=False, ncols=2)
-    fig.suptitle("Metadata footprint components", fontsize=11)
-    finish(fig, out)
+    for cand in candidates:
+        if cand not in by_cand:
+            continue
+        ctrl, seq = by_cand[cand]
+        lines.append(f"| {candidate_label(cand)} | {int(ctrl):,} | {int(seq):,} |")
+    return "\n".join(lines) + "\n"
+
+
+def write_table(path, text):
+    path.write_text(text)
+    print(f"wrote {path}")
 
 
 def main():
@@ -261,14 +296,23 @@ def main():
                "metadata overhead (% of managed bytes)",
                "Total standing metadata overhead",
                candidates=MAIN_CANDIDATES)
-    fig_components(rows, outdir / "metadata_components",
-                   candidates=MAIN_CANDIDATES)
+    plot_lines(rows, outdir / "in_pool_meta_bytes", "in_pool_meta_bytes",
+               "in-pool metadata bytes",
+               "In-pool metadata footprint",
+               candidates=MAIN_CANDIDATES)
+    write_table(outdir / "control_struct.md",
+                control_struct_table(rows, candidates=MAIN_CANDIDATES))
+
     plot_lines(rows, wrapper_dir / "metadata_overhead", "overhead_pct",
                "metadata overhead (% of managed bytes)",
                "Wrapper metadata overhead",
                candidates=WRAPPER_CANDIDATES)
-    fig_components(rows, wrapper_dir / "metadata_components",
-                   candidates=WRAPPER_CANDIDATES)
+    plot_lines(rows, wrapper_dir / "in_pool_meta_bytes", "in_pool_meta_bytes",
+               "in-pool metadata bytes",
+               "Wrapper in-pool metadata footprint",
+               candidates=WRAPPER_CANDIDATES)
+    write_table(wrapper_dir / "control_struct.md",
+                control_struct_table(rows, candidates=WRAPPER_CANDIDATES))
 
 
 if __name__ == "__main__":
