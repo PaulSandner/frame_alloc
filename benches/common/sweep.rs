@@ -40,13 +40,6 @@ pub const DEFAULT_RAM_CAP_FRAMES: usize = 1 << 20;
 /// *impractical* by the per-rep time budget. Paired with zero operation rates.
 pub const IMPRACTICAL_NS: u64 = 9_999_999_999;
 
-/// Minimum retained observations required to treat each percentile as
-/// comparison-grade. Empirical percentiles are emitted for every non-empty
-/// sample set; consumers use these thresholds to grade their confidence.
-pub const P50_MIN_SAMPLES: usize = 100;
-pub const P99_MIN_SAMPLES: usize = 1_000;
-pub const P999_MIN_SAMPLES: usize = 10_000;
-
 /// Per-rep wall-time budget for a single [`measure`] candidate. When a rep exceeds
 /// it the run aborts and the whole candidate is recorded as impractical ([`IMPRACTICAL_NS`]).
 ///
@@ -178,10 +171,8 @@ pub struct Cell<'a> {
 /// Canonical CSV column order. Emitted once as the header ([`CSV_HEADER`]) and once
 /// per data row by [`Row::write`].
 pub const CSV_HEADER: &str = "alloc,wrapper,pool_frames,threads,mix,cross_cpu,handoff_actual_pct,free_handoffs,free_decisions,class,rep,seed,status,observed,samples,\
-                              p50_ns,p99_ns,p99_min_ns,p99_max_ns,p999_ns,p999_min_ns,p999_max_ns,max_ns,\
-                              attempt_mops,attempt_min_mops,attempt_max_mops,\
-                              success_mops,success_min_mops,success_max_mops,\
-                              workload_iter_mops,workload_iter_min_mops,workload_iter_max_mops,\
+                              p50_ns,p99_ns,p999_ns,max_ns,\
+                              attempt_mops,success_mops,workload_iter_mops,\
                               base_alloc_attempts,base_alloc_successes,multi_alloc_attempts,multi_alloc_successes,\
                               huge_alloc_attempts,huge_alloc_successes,\
                               hp_success_pct,alloc_fail,prefill_fill_pct,mean_fill_pct,p50_fill_pct,p95_fill_pct,peak_fill_pct,final_fill_pct,\
@@ -209,21 +200,11 @@ pub struct Row<'a> {
     pub samples: usize,
     pub p50: Option<u64>,
     pub p99: Option<u64>,
-    pub p99_min: Option<u64>,
-    pub p99_max: Option<u64>,
     pub p999: Option<u64>,
-    pub p999_min: Option<u64>,
-    pub p999_max: Option<u64>,
     pub max: Option<u64>,
     pub attempt: f64,
-    pub attempt_min: f64,
-    pub attempt_max: f64,
     pub success: f64,
-    pub success_min: f64,
-    pub success_max: f64,
     pub workload_iter: f64,
-    pub workload_iter_min: f64,
-    pub workload_iter_max: f64,
     pub alloc_attempts: [u64; N_ALLOC_CLASS],
     pub alloc_successes: [u64; N_ALLOC_CLASS],
     pub hp: &'a str,
@@ -248,10 +229,8 @@ impl Row<'_> {
         let csv_u64 = |v: Option<u64>| v.map(|n| n.to_string()).unwrap_or_default();
         println!(
             "{alloc},{wrapper},{pool},{threads},{mix},{cross},{handoff_actual},{free_handoffs},{free_decisions},{class},{rep},{seed},{status},{observed},{samples},\
-             {p50},{p99},{p99_min},{p99_max},{p999},{p999_min},{p999_max},{max},\
-             {attempt:.3},{attempt_min:.3},{attempt_max:.3},\
-             {success:.3},{success_min:.3},{success_max:.3},\
-             {workload_iter:.3},{workload_iter_min:.3},{workload_iter_max:.3},\
+             {p50},{p99},{p999},{max},\
+             {attempt:.3},{success:.3},{workload_iter:.3},\
              {ba},{bs},{ma},{ms},{ha},{hs},{hp},{afail},{prefill_fill:.1},{mean_fill:.1},{p50_fill:.1},{p95_fill:.1},{fill:.1},{final_fill:.1},\
              {int_frag},{ext_frag},{flush},{util_peak},{int_frag_ratio},{frag_index},{seq_frames}",
             alloc = self.alloc,
@@ -271,21 +250,11 @@ impl Row<'_> {
             samples = self.samples,
             p50 = csv_u64(self.p50),
             p99 = csv_u64(self.p99),
-            p99_min = csv_u64(self.p99_min),
-            p99_max = csv_u64(self.p99_max),
             p999 = csv_u64(self.p999),
-            p999_min = csv_u64(self.p999_min),
-            p999_max = csv_u64(self.p999_max),
             max = csv_u64(self.max),
             attempt = self.attempt,
-            attempt_min = self.attempt_min,
-            attempt_max = self.attempt_max,
             success = self.success,
-            success_min = self.success_min,
-            success_max = self.success_max,
             workload_iter = self.workload_iter,
-            workload_iter_min = self.workload_iter_min,
-            workload_iter_max = self.workload_iter_max,
             ba = self.alloc_attempts[0],
             bs = self.alloc_successes[0],
             ma = self.alloc_attempts[1],
@@ -316,11 +285,7 @@ impl Row<'_> {
 pub struct ClassQ {
     pub p50: Option<u64>,
     pub p99: Option<u64>,
-    pub p99_min: Option<u64>,
-    pub p99_max: Option<u64>,
     pub p999: Option<u64>,
-    pub p999_min: Option<u64>,
-    pub p999_max: Option<u64>,
     pub max: Option<u64>,
     pub observed: u64,
     pub samples: usize,
@@ -335,19 +300,12 @@ pub struct Agg {
     pub seed: u64,
     pub status: &'static str,
     /// Actual allocator call rates (million calls/s). Attempts include failed
-    /// allocations; successes exclude them. Deallocations count in both. Legacy
-    /// min/max columns equal the per-rep value.
+    /// allocations; successes exclude them. Deallocations count in both.
     pub attempt: f64,
-    pub attempt_min: f64,
-    pub attempt_max: f64,
     pub success: f64,
-    pub success_min: f64,
-    pub success_max: f64,
     /// Worker-loop iterations/s, retained only as a workload-progress
     /// diagnostic. An iteration may execute zero, one, or several allocator calls.
     pub workload_iter: f64,
-    pub workload_iter_min: f64,
-    pub workload_iter_max: f64,
     /// Allocation calls in this repetition, split base/multi/huge.
     pub alloc_attempts: [u64; N_ALLOC_CLASS],
     pub alloc_successes: [u64; N_ALLOC_CLASS],
@@ -386,11 +344,7 @@ impl Agg {
             per_class: core::array::from_fn(|_| ClassQ {
                 p50: Some(s),
                 p99: Some(s),
-                p99_min: Some(s),
-                p99_max: Some(s),
                 p999: Some(s),
-                p999_min: Some(s),
-                p999_max: Some(s),
                 max: Some(s),
                 observed: 0,
                 samples: 0,
@@ -399,14 +353,8 @@ impl Agg {
             seed,
             status,
             attempt: 0.0,
-            attempt_min: 0.0,
-            attempt_max: 0.0,
             success: 0.0,
-            success_min: 0.0,
-            success_max: 0.0,
             workload_iter: 0.0,
-            workload_iter_min: 0.0,
-            workload_iter_max: 0.0,
             alloc_attempts: [0; N_ALLOC_CLASS],
             alloc_successes: [0; N_ALLOC_CLASS],
             handoff_actual: String::new(),
@@ -453,21 +401,11 @@ pub fn emit_rows(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
             samples: q.samples,
             p50: q.p50,
             p99: q.p99,
-            p99_min: q.p99_min,
-            p99_max: q.p99_max,
             p999: q.p999,
-            p999_min: q.p999_min,
-            p999_max: q.p999_max,
             max: q.max,
             attempt: agg.attempt,
-            attempt_min: agg.attempt_min,
-            attempt_max: agg.attempt_max,
             success: agg.success,
-            success_min: agg.success_min,
-            success_max: agg.success_max,
             workload_iter: agg.workload_iter,
-            workload_iter_min: agg.workload_iter_min,
-            workload_iter_max: agg.workload_iter_max,
             alloc_attempts: agg.alloc_attempts,
             alloc_successes: agg.alloc_successes,
             hp: &agg.hp,
@@ -826,11 +764,7 @@ pub fn measure<A, B, Snap, Flush, Emit>(
             core::array::from_fn(|_| ClassQ {
                 p50: None,
                 p99: None,
-                p99_min: None,
-                p99_max: None,
                 p999: None,
-                p999_min: None,
-                p999_max: None,
                 max: None,
                 observed: 0,
                 samples: 0,
@@ -847,11 +781,7 @@ pub fn measure<A, B, Snap, Flush, Emit>(
                 ClassQ {
                     p50,
                     p99,
-                    p99_min: p99,
-                    p99_max: p99,
                     p999,
-                    p999_min: p999,
-                    p999_max: p999,
                     max: (observed > 0).then_some(measured.max_ns[c]),
                     observed,
                     samples,
@@ -907,14 +837,8 @@ pub fn measure<A, B, Snap, Flush, Emit>(
             seed,
             status,
             attempt,
-            attempt_min: attempt,
-            attempt_max: attempt,
             success,
-            success_min: success,
-            success_max: success,
             workload_iter,
-            workload_iter_min: workload_iter,
-            workload_iter_max: workload_iter,
             alloc_attempts: counts.alloc_attempts,
             alloc_successes: counts.alloc_successes,
             handoff_actual,
