@@ -88,7 +88,8 @@ mod imp {
     type Summary = SummaryBuddyAllocator<ORDERS>;
     type List = ListBuddyAllocator<ORDERS, IdentityProv, NoInterruptControl>;
     type Flist = FreeListAllocator<IdentityProv, NoInterruptControl>;
-    type Mag<const SLOTS: usize, const CAP: usize> = MagazineAllocator<Bitmap, BenchCpuId, SLOTS, CAP>;
+    type Mag<const SLOTS: usize, const CAP: usize> =
+        MagazineAllocator<Bitmap, BenchCpuId, SLOTS, CAP>;
     type Dep<const SLOTS: usize, const CAP: usize, const DCAP: usize> =
         DepotAllocator<Bitmap, BenchCpuId, SLOTS, CAP, DCAP>;
 
