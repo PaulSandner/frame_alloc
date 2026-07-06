@@ -119,6 +119,24 @@ fn run_tlsf<const FLLEN: usize>(cell: &Cell) {
 /// Default pool sizes in 4 KiB base frames: 16 MiB, 256 MiB, 1 GiB, 4 GiB, 64 GiB.
 const DEFAULT_POOLS: [usize; 5] = [1 << 12, 1 << 16, 1 << 18, 1 << 20, 1 << 24];
 
+/// Fail fast on an unknown or duplicate name in a comma-list knob (e.g. `SEL_MIX`)
+/// before a multi-hour run silently produces zero matching cells.
+fn validate_names(key: &str, spec: &str, allowed: &[&str]) {
+    let mut seen = Vec::new();
+    for value in spec.split(',').map(str::trim) {
+        assert!(
+            allowed.contains(&value),
+            "{key} contains unsupported value {value:?}"
+        );
+        assert!(
+            !seen.contains(&value),
+            "{key} contains duplicate value {value}"
+        );
+        seen.push(value);
+    }
+    assert!(!seen.is_empty(), "{key} must not be empty");
+}
+
 #[allow(clippy::collapsible_match)]
 fn main() {
     let csv = std::env::var("SEL_FORMAT").as_deref() == Ok("csv");
@@ -157,6 +175,28 @@ fn main() {
     // Optional comma-list filter; compared by slice.
     let mix_filter = std::env::var("SEL_MIX").unwrap_or_else(|_| "kernel,huge".to_string());
     let active = |m: &str| mix_filter.split(',').map(str::trim).any(|x| x == m);
+
+    assert!(reps > 0, "SEL_REPS must be > 0");
+    assert!(ops_per_frame > 0, "SEL_OPS_PER_FRAME must be > 0");
+    assert!(max_ops > 0, "SEL_MAX_OPS must be > 0");
+    assert!(death <= 100, "SEL_DEATH must be <= 100");
+    assert!(util_floor <= 100, "SEL_UTIL_FLOOR must be <= 100");
+    assert!(
+        cross_list.iter().all(|&v| v <= 100),
+        "SEL_CROSS values must be <= 100"
+    );
+    assert!(
+        util_peaks.iter().all(|&v| v <= 100),
+        "SEL_UTIL_PEAK values must be <= 100"
+    );
+    if util_cycles > 0 {
+        assert!(
+            util_peaks.iter().all(|&v| util_floor <= v),
+            "SEL_UTIL_FLOOR must not exceed a swept SEL_UTIL_PEAK"
+        );
+    }
+    validate_names("SEL_MIX", &mix_filter, &["base", "kernel", "huge"]);
+
     let schedule_seed = order_seed();
     deterministic_shuffle(&mut pools, schedule_seed ^ 0x01);
     deterministic_shuffle(&mut threads_list, schedule_seed ^ 0x02);
@@ -182,7 +222,9 @@ fn main() {
     for &pool in &pools {
         let committed = pool <= ram_cap;
         let slow_ok = pool <= SLOW_POOL_CAP;
-        let region_bytes = pool * BASE_BYTES;
+        let region_bytes = pool
+            .checked_mul(BASE_BYTES)
+            .expect("pool byte size overflow");
         for &threads in &threads_list {
             let ops = match fixed_ops {
                 Some(f) => f,

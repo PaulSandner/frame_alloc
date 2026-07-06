@@ -41,10 +41,10 @@ FLOOR=""
 # Resolved defaults are exported so the benchmark and metadata sidecar record
 # the exact same configuration. Override any of them in the caller environment.
 export SEL_REPS="${SEL_REPS:-7}"
-export SEL_POOLS="${SEL_POOLS:-4096,65536,262144,1048576,16777216}"
+export SEL_POOLS="${SEL_POOLS:-16384,65536,262144,1048576,16777216}"
 export SEL_MIX="${SEL_MIX:-kernel,huge}"
 export SEL_CROSS="${SEL_CROSS:-20}"
-export SEL_UTIL_PEAK="${SEL_UTIL_PEAK:-90}"
+export SEL_UTIL_PEAK="${SEL_UTIL_PEAK:-70}"
 export SEL_UTIL_CYCLES="${SEL_UTIL_CYCLES:-0}"
 export SEL_OPS_PER_FRAME="${SEL_OPS_PER_FRAME:-2}"
 export SEL_MAX_OPS="${SEL_MAX_OPS:-4000000}"
