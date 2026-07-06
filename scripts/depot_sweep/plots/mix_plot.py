@@ -5,7 +5,7 @@ Headline curves compare the two workload mixes directly.  Per-machine maps
 retain every pool/thread cell at the shipping cap, while a separate cap figure
 shows the only other swept knob.  Excluded measured cells remain marked.
 
-    python3 scripts/depot_sweep/mix_plot.py benches/data/depot_mix/ figures/depot_mix/
+    python3 scripts/depot_sweep/plots/mix_plot.py benches/data/depot_mix/ figures/depot_mix/
 
 Figures:
   mix_sensitivity
@@ -24,13 +24,12 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from plot import (STYLES, TIER_COLOR, cat_axis, cellval, distinct, finish,
-                  grade_proxies, graded_cell, load, mark_excluded_cell,
-                  mark_relative_excluded_cell, matching_rows, plot_graded,
-                  prepare_output_dir, relative_cell)
+from common import (CAP, DCAP, FULL_COLOR, TIER_COLOR, cat_axis, cellval,
+                    cycle_styles, distinct, finish, grade_proxies, graded_cell,
+                    load, machine_threads, mark_excluded_cell,
+                    mark_relative_excluded_cell, matching_rows, plot_graded,
+                    prepare_output_dir, relative_cell)
 
-CAP = "128"
-DCAP = "512"
 CAP_VALS = ("64", "128", "512")
 MIX_ORDER = ("kernel", "huge")
 THREAD_REP = 8.0
@@ -41,7 +40,7 @@ TIERS = [
     ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}", TIER_COLOR["depot-lazy"]),
 ]
 ALL_TIERS = TIERS + [
-    ("depot-full", f"depot-full-c{CAP}-d{DCAP}", "#ff7f0e"),
+    ("depot-full", f"depot-full-c{CAP}-d{DCAP}", FULL_COLOR),
 ]
 CACHED_TIERS = TIERS[1:]
 METRICS = [
@@ -56,13 +55,6 @@ METRICS = [
 
 def mixes(rows):
     return distinct(rows, "mix", order=MIX_ORDER)
-
-
-def measured_grade(rows, metric, **pin):
-    matched, _ = matching_rows(rows, quality="all", **pin)
-    if not matched:
-        return "missing"
-    return graded_cell(rows, metric, **pin)[0]
 
 
 def fig_mix_sensitivity(rows, machines, style, out):
@@ -110,8 +102,7 @@ def fig_performance_map(rows, out, machine):
     """Complete default-cap coverage over mix, pool, and threads."""
     mix_values = mixes(rows)
     pools = distinct(rows, "pool_frames")
-    threads = distinct([r for r in rows if r.get("machine") == machine],
-                       "threads")
+    threads = machine_threads(rows, machine)
     combos = [(mix, pool) for mix in mix_values for pool in pools]
     ylabels = [f"{mix} · p{int(pool)}" for mix, pool in combos]
     fig, axes = plt.subplots(len(METRICS), len(CACHED_TIERS),
@@ -171,8 +162,7 @@ def fig_workload_health(rows, out, machine):
     """Progress and achieved fill for every tier/mix/pool/thread cell."""
     mix_values = mixes(rows)
     pools = distinct(rows, "pool_frames")
-    threads = distinct([r for r in rows if r.get("machine") == machine],
-                       "threads")
+    threads = machine_threads(rows, machine)
     combos = [(mix, pool) for mix in mix_values for pool in pools]
     ylabels = [f"{mix} · p{int(pool)}" for mix, pool in combos]
     metrics = [
@@ -283,8 +273,8 @@ def fig_flush_sensitivity(rows, machines, style, out):
     mix_values = mixes(rows)
     pools = distinct(rows, "pool_frames")
     xs = range(len(mix_values))
-    policies = [("depot-lazy", "lazy", "#2ca02c"),
-                ("depot-full", "full", "#ff7f0e")]
+    policies = [("depot-lazy", "lazy", TIER_COLOR["depot-lazy"]),
+                ("depot-full", "full", FULL_COLOR)]
     metrics = [
         ("successful throughput", "success_mops", "base alloc", "million ops/s",
          False),
@@ -337,7 +327,7 @@ def main():
     prepare_output_dir(outdir)
     rows = load(src)
     machines = distinct(rows, "machine")
-    style = {m: STYLES[i % len(STYLES)] for i, m in enumerate(machines)}
+    style = cycle_styles(machines)
 
     fig_mix_sensitivity(rows, machines, style, outdir / "mix_sensitivity")
     for machine in machines:

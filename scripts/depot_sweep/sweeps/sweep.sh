@@ -13,17 +13,17 @@
 #   echo 1 | sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo
 #   echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
 #
-# Run all steps:     ./scripts/depot_sweep/sweep.sh            (or: all)
-# One step:          ./scripts/depot_sweep/sweep.sh bench|plot
-# Override machine:  MACHINE=desktop ./scripts/depot_sweep/sweep.sh all
-# Override any axis:  DEP_CAPS=64 DEP_POOLS=65536 ./scripts/depot_sweep/sweep.sh
+# Run all steps:     ./scripts/depot_sweep/sweeps/sweep.sh            (or: all)
+# One step:          ./scripts/depot_sweep/sweeps/sweep.sh bench|plot
+# Override machine:  MACHINE=desktop ./scripts/depot_sweep/sweeps/sweep.sh all
+# Override any axis:  DEP_CAPS=64 DEP_POOLS=65536 ./scripts/depot_sweep/sweeps/sweep.sh
 #
 # Honors every DEP_* knob (see benches/depot_sweep.rs) and BENCH_MAX_THREADS /
 # BENCH_CELL_BUDGET_S.
 set -euo pipefail
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
 
-HERE=scripts/depot_sweep
+HERE=scripts/depot_sweep/plots
 DATA=benches/data/depot_sweep
 MACHINE="${MACHINE:-$(hostname | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-//;s/-$//')}"
 CSV="$DATA/$MACHINE.csv"

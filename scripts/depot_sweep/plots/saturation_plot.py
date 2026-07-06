@@ -19,7 +19,7 @@ Reads either a single CSV or a directory of per-machine CSVs (unioned by the
 loader/helpers. Pure matplotlib + numpy + stdlib csv (no pandas):
 `pip install matplotlib`.
 
-    python3 scripts/depot_sweep/saturation_plot.py benches/data/depot_sat/ figures/depot_sat/
+    python3 scripts/depot_sweep/plots/saturation_plot.py benches/data/depot_sat/ figures/depot_sat/
 
 Figures: capacity_health_<machine>, capacity_absolute_throughput,
         capacity_cliff, tuning/flush_comparison
@@ -34,26 +34,32 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-# Shared loader/helpers from the depot_sweep plotter.
-from plot import (MIN_OPERATION_SUCCESS_PCT, STYLES, TIER_COLOR,
-                  cat_axis, cell_fraction, cellval, distinct, finish,
-                  grade_proxies, graded_cell, load, mark_excluded_cell,
-                  matching_rows, plot_graded, prepare_output_dir)
+# Shared loader/helpers from the depot_sweep plotting helper.
+from common import (CAP, DCAP, FULL_COLOR, MIN_OPERATION_SUCCESS_PCT,
+                    TIER_COLOR, cat_axis, cellval, cycle_styles, distinct,
+                    finish, grade_proxies, graded_cell, load,
+                    machine_threads, mark_excluded_cell, matching_rows,
+                    plot_graded, prepare_output_dir)
 
-# Shipping cap/dcap (this sweep pins one of each; util_peak_pct is the swept
-# axis) and a representative near-saturation fill for the flush comparison.
-CAP = "128"
-DCAP = "512"
+
+def cell_fraction(rows, predicate, **eq):
+    """Percent of a cell's runs (any status, so prefill failures count) that
+    satisfy `predicate` — the "valid reps" diagnostic. Local to this sweep;
+    depot_sweep's plotter dropped it when its figures moved to graded cells."""
+    matched, _ = matching_rows(rows, quality="all", **eq)
+    return (100.0 * sum(bool(predicate(r)) for r in matched) / len(matched)
+            if matched else nan)
+
+# Representative near-saturation fill for the flush comparison (shipping
+# cap/dcap come from `common`; util_peak_pct is the swept axis here).
 UTIL_HIGH = "95"
-# Representative thread count for `workload_health` (present on every
-# machine, unlike 16/32 which only the wider-core machine ran); per-thread
-# detail already lives in `capacity_health`/`capacity_cliff`.
+# Representative thread count for `workload_health`.
 THREAD_REP = 4.0
 
 TIERS = [("bare", "bare"), ("mag", f"mag-c{CAP}"),
          ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}"),
          ("depot-full", f"depot-full-c{CAP}-d{DCAP}")]
-TIER_COLOR_EXT = {**TIER_COLOR, "depot-full": "#ff7f0e"}
+TIER_COLOR_EXT = {**TIER_COLOR, "depot-full": FULL_COLOR}
 
 
 def fig_capacity_health(rows, out, machine):
@@ -62,7 +68,7 @@ def fig_capacity_health(rows, out, machine):
     which is the axis this figure needs to answer "does caching change the
     achievable ceiling"). Retains saturated status-ok cells so the failure
     cliff stays visible."""
-    threads = distinct([r for r in rows if r.get("machine") == machine], "threads")
+    threads = machine_threads(rows, machine)
     pools = distinct(rows, "pool_frames")
     utils = distinct(rows, "util_peak_pct")
     combos = [(pool, fill) for pool in pools for fill in utils]
@@ -135,7 +141,7 @@ def fig_capacity_absolute_throughput(rows, out, machine):
     bare/wrapper pair): a tiny denominator at 99% fill would otherwise turn a
     real throughput collapse into a misleading relative speed-up."""
     pools = distinct(rows, "pool_frames")
-    threads = distinct([r for r in rows if r.get("machine") == machine], "threads")
+    threads = machine_threads(rows, machine)
     utils = distinct(rows, "util_peak_pct")
     fig, axes = plt.subplots(len(utils), len(pools),
                              figsize=(3.5 * len(pools), 2.8 * len(utils)),
@@ -281,7 +287,8 @@ def fig_flush_comparison(rows, machines, style, out):
     flush_per_huge)."""
     pools = distinct(rows, "pool_frames")
     threads = distinct(rows, "threads")
-    policies = [("depot-lazy", "lazy", "#2ca02c"), ("depot-full", "full", "#ff7f0e")]
+    policies = [("depot-lazy", "lazy", TIER_COLOR["depot-lazy"]),
+                ("depot-full", "full", FULL_COLOR)]
     metrics = [("throughput", "success_mops", "base alloc", "million ops/s", False),
                ("huge worst-case", "max_ns", "huge alloc", "max (ns)", True),
                ("flush per huge", "flush_per_huge", "base alloc", "frames", False)]
@@ -331,7 +338,7 @@ def main():
     (outdir / "tuning").mkdir(exist_ok=True)
     rows = load(src)
     machines = distinct(rows, "machine")
-    style = {m: STYLES[i % len(STYLES)] for i, m in enumerate(machines)}
+    style = cycle_styles(machines)
 
     for m in machines:
         sfx = "" if len(machines) == 1 else f"_{m}"

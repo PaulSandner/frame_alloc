@@ -5,7 +5,7 @@ The headline uses backend as the categorical x-axis.  Per-machine maps retain
 all backend x pool x fill x thread cells without splitting alloc/free/throughput
 into a large family of near-duplicate files.
 
-    python3 scripts/depot_sweep/backend_plot.py benches/data/depot_backend/ figures/depot_backend/
+    python3 scripts/depot_sweep/plots/backend_plot.py benches/data/depot_backend/ figures/depot_backend/
 
 Figures:
   backend_sensitivity
@@ -23,15 +23,13 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from plot import (STYLES, TIER_COLOR, cat_axis, cellval, distinct, finish,
-                  grade_proxies, graded_cell, load, mark_excluded_cell,
-                  mark_relative_excluded_cell, matching_rows, plot_graded,
-                  prepare_output_dir,
-                  relative_cell)
+from common import (CAP, DCAP, FULL_COLOR, TIER_COLOR, cat_axis, cellval,
+                    cycle_styles, distinct, finish, grade_proxies, graded_cell,
+                    load, machine_threads, mark_excluded_cell,
+                    mark_relative_excluded_cell, matching_rows, plot_graded,
+                    prepare_output_dir, relative_cell)
 
 BACKENDS = ("summary", "bitmap", "freelist")
-CAP = "128"
-DCAP = "512"
 UTIL_REP = "70"
 THREAD_REP = 8.0
 
@@ -39,7 +37,7 @@ TIERS = [
     ("bare", "bare", TIER_COLOR["bare"]),
     ("mag", f"mag-c{CAP}", TIER_COLOR["mag"]),
     ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}", TIER_COLOR["depot-lazy"]),
-    ("depot-full", f"depot-full-c{CAP}-d{DCAP}", "#ff7f0e"),
+    ("depot-full", f"depot-full-c{CAP}-d{DCAP}", FULL_COLOR),
 ]
 CACHED_TIERS = TIERS[1:3]
 METRICS = [
@@ -55,13 +53,6 @@ METRICS = [
 def available_backends(rows):
     present = set(distinct(rows, "alloc"))
     return [backend for backend in BACKENDS if backend in present]
-
-
-def measured_grade(rows, metric, **pin):
-    matched, _ = matching_rows(rows, quality="all", **pin)
-    if not matched:
-        return "missing"
-    return graded_cell(rows, metric, **pin)[0]
 
 
 def fig_backend_sensitivity(rows, machines, style, out):
@@ -110,8 +101,7 @@ def fig_performance_map(rows, out, tier, wrapper, machine):
     backends = available_backends(rows)
     pools = distinct(rows, "pool_frames")
     fills = distinct(rows, "util_peak_pct")
-    threads = distinct([r for r in rows if r.get("machine") == machine],
-                       "threads")
+    threads = machine_threads(rows, machine)
     combos = [(pool, fill) for pool in pools for fill in fills]
     ylabels = [f"p{int(pool)} · f{fill}%" for pool, fill in combos]
     fig, axes = plt.subplots(len(METRICS), len(backends),
@@ -170,8 +160,7 @@ def fig_workload_health(rows, out, machine):
     backends = available_backends(rows)
     pools = distinct(rows, "pool_frames")
     fills = distinct(rows, "util_peak_pct")
-    threads = distinct([r for r in rows if r.get("machine") == machine],
-                       "threads")
+    threads = machine_threads(rows, machine)
     combos = [(tier, wrapper, pool, fill)
               for tier, wrapper, _ in TIERS
               for pool in pools for fill in fills]
@@ -235,8 +224,8 @@ def fig_flush_mechanism(rows, machines, style, out):
     """The one flush-specific metric not already present in the headline."""
     backends = available_backends(rows)
     pools = distinct(rows, "pool_frames")
-    policies = [("depot-lazy", "lazy", "#2ca02c"),
-                ("depot-full", "full", "#ff7f0e")]
+    policies = [("depot-lazy", "lazy", TIER_COLOR["depot-lazy"]),
+                ("depot-full", "full", FULL_COLOR)]
     xs = range(len(backends))
     fig, axes = plt.subplots(1, len(pools), figsize=(3.15 * len(pools), 3.0),
                              squeeze=False)
@@ -278,7 +267,7 @@ def main():
     prepare_output_dir(outdir)
     rows = load(src)
     machines = distinct(rows, "machine")
-    style = {m: STYLES[i % len(STYLES)] for i, m in enumerate(machines)}
+    style = cycle_styles(machines)
 
     fig_backend_sensitivity(rows, machines, style,
                             outdir / "backend_sensitivity")

@@ -6,7 +6,7 @@ x; complete pool x fill x thread coverage is retained in per-machine heatmaps.
 Measured cells that fail the performance gate are never silently omitted:
 line plots demote them to open/cross markers and heatmaps hatch them.
 
-    python3 scripts/depot_sweep/util_plot.py benches/data/depot_util/ figures/depot_util/
+    python3 scripts/depot_sweep/plots/util_plot.py benches/data/depot_util/ figures/depot_util/
 
 Figures:
   fill_sensitivity
@@ -24,13 +24,12 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from plot import (STYLES, TIER_COLOR, cellval, distinct, finish, grade_proxies, graded_cell, load,
-                  mark_excluded_cell, mark_relative_excluded_cell,
-                  matching_rows, plot_graded,
-                  prepare_output_dir, relative_cell)
+from common import (CAP, DCAP, FULL_COLOR, TIER_COLOR, cellval, cycle_styles,
+                    distinct, finish, grade_proxies, graded_cell, load,
+                    machine_threads, mark_excluded_cell,
+                    mark_relative_excluded_cell, matching_rows, plot_graded,
+                    prepare_output_dir, relative_cell)
 
-CAP = "128"
-DCAP = "512"
 THREAD_REP = 8.0
 
 TIERS = [
@@ -39,7 +38,7 @@ TIERS = [
     ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}", TIER_COLOR["depot-lazy"]),
 ]
 ALL_TIERS = TIERS + [
-    ("depot-full", f"depot-full-c{CAP}-d{DCAP}", "#ff7f0e"),
+    ("depot-full", f"depot-full-c{CAP}-d{DCAP}", FULL_COLOR),
 ]
 CACHED_TIERS = TIERS[1:]
 METRICS = [
@@ -50,13 +49,6 @@ METRICS = [
     ("successful throughput", "multi alloc", "success_mops", True, 150.0,
      "million ops/s"),
 ]
-
-
-def measured_grade(rows, metric, **pin):
-    matched, _ = matching_rows(rows, quality="all", **pin)
-    if not matched:
-        return "missing"
-    return graded_cell(rows, metric, **pin)[0]
 
 
 def fig_fill_sensitivity(rows, machines, style, out):
@@ -104,8 +96,7 @@ def fig_performance_map(rows, out, machine):
     """Complete relative-performance coverage over fill, pool, and threads."""
     pools = distinct(rows, "pool_frames")
     fills = distinct(rows, "util_peak_pct")
-    threads = distinct([r for r in rows if r.get("machine") == machine],
-                       "threads")
+    threads = machine_threads(rows, machine)
     combos = [(pool, fill) for pool in pools for fill in fills]
     ylabels = [f"p{int(pool)} · f{fill}%" for pool, fill in combos]
     fig, axes = plt.subplots(len(METRICS), len(CACHED_TIERS),
@@ -164,8 +155,7 @@ def fig_workload_health(rows, out, machine):
     """Why a measured cell is excluded, for every tier and operating point."""
     pools = distinct(rows, "pool_frames")
     fills = distinct(rows, "util_peak_pct")
-    threads = distinct([r for r in rows if r.get("machine") == machine],
-                       "threads")
+    threads = machine_threads(rows, machine)
     combos = [(pool, fill) for pool in pools for fill in fills]
     ylabels = [f"p{int(pool)} · f{fill}%" for pool, fill in combos]
     metrics = [
@@ -227,8 +217,8 @@ def fig_flush_sensitivity(rows, machines, style, out):
     pools = distinct(rows, "pool_frames")
     fills = distinct(rows, "util_peak_pct")
     x = [float(v) for v in fills]
-    policies = [("depot-lazy", "lazy", "#2ca02c"),
-                ("depot-full", "full", "#ff7f0e")]
+    policies = [("depot-lazy", "lazy", TIER_COLOR["depot-lazy"]),
+                ("depot-full", "full", FULL_COLOR)]
     metrics = [
         ("successful throughput", "success_mops", "base alloc", "million ops/s",
          False),
@@ -281,7 +271,7 @@ def main():
     prepare_output_dir(outdir)
     rows = load(src)
     machines = distinct(rows, "machine")
-    style = {m: STYLES[i % len(STYLES)] for i, m in enumerate(machines)}
+    style = cycle_styles(machines)
 
     fig_fill_sensitivity(rows, machines, style, outdir / "fill_sensitivity")
     for machine in machines:

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
-# Depot_sweep - utilization sensitivity.
+# Depot_sweep - backend sensitivity.
 #
-#   1. bench — run the sweep      -> benches/data/depot_util/<machine>.csv
-#   2. meta  — capture provenance -> benches/data/depot_util/<machine>.meta.json
-#   3. plot  — render figures     -> figures/depot_util/  (crossover + contention)
+#   1. bench — run the sweep      -> benches/data/depot_backend/<machine>.csv
+#   2. meta  — capture provenance -> benches/data/depot_backend/<machine>.meta.json
+#   3. plot  — render figures     -> figures/depot_backend/
 #
 # Per-machine files (named by $MACHINE, default: hostname slug) so a second
 # machine's run drops in beside the first; `plot` unions all of them.
@@ -13,27 +13,27 @@
 #   echo 1 | sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo
 #   echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
 #
-# Run all steps:     ./scripts/depot_sweep/util_sweep.sh            (or: all)
-# One step:          ./scripts/depot_sweep/util_sweep.sh bench|plot
-# Override machine:  MACHINE=desktop ./scripts/depot_sweep/util_sweep.sh all
-# Override any axis:  DEP_POOLS=65536 ./scripts/depot_sweep/util_sweep.sh
+# Run all steps:     ./scripts/depot_sweep/sweeps/backend_sweep.sh            (or: all)
+# One step:          ./scripts/depot_sweep/sweeps/backend_sweep.sh bench|plot
+# Override machine:  MACHINE=desktop ./scripts/depot_sweep/sweeps/backend_sweep.sh all
+# Override any axis:  DEP_POOLS=65536 ./scripts/depot_sweep/sweeps/backend_sweep.sh
 #
 # Honors every DEP_* knob (see benches/depot_sweep.rs) and BENCH_MAX_THREADS /
 # BENCH_CELL_BUDGET_S.
 set -euo pipefail
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
 
-HERE=scripts/depot_sweep
-DATA=benches/data/depot_util
+HERE=scripts/depot_sweep/plots
+DATA=benches/data/depot_backend
 MACHINE="${MACHINE:-$(hostname | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-//;s/-$//')}"
 CSV="$DATA/$MACHINE.csv"
 META="$DATA/$MACHINE.meta.json"
 LOG="$DATA/$MACHINE.log"
 FLOOR=""
 
-export DEP_BACKENDS="${DEP_BACKENDS:-summary}"
+export DEP_BACKENDS="${DEP_BACKENDS:-summary,freelist,bitmap}"
 export DEP_POOLS="${DEP_POOLS:-16384,32768,65536,131072,262144}"
-export DEP_UTIL_PEAK="${DEP_UTIL_PEAK:-30,50,70,85}"
+export DEP_UTIL_PEAK="${DEP_UTIL_PEAK:-50,70}"
 export DEP_CAPS="${DEP_CAPS:-128}"
 export DEP_DCAPS="${DEP_DCAPS:-512}"
 export DEP_MIX="${DEP_MIX:-kernel}"
@@ -47,7 +47,7 @@ export DEP_MAX_OPS="${DEP_MAX_OPS:-4000000}"
 export DEP_PRODUCERS="${DEP_PRODUCERS:-500}"
 export DEP_DEATH="${DEP_DEATH:-30}"
 export DEP_RAM_CAP="${DEP_RAM_CAP:-1048576}"
-export DEP_UTIL_FLOOR="${DEP_UTIL_FLOOR:-30}"
+export DEP_UTIL_FLOOR="${DEP_UTIL_FLOOR:-50}"
 export BENCH_MIN_RUNTIME_MS="${BENCH_MIN_RUNTIME_MS:-500}"
 export BENCH_LATENCY_SAMPLES="${BENCH_LATENCY_SAMPLES:-10000}"
 export BENCH_CELL_BUDGET_S="${BENCH_CELL_BUDGET_S:-90}"
@@ -55,7 +55,7 @@ export BENCH_IMPRACTICAL_SKIP="${BENCH_IMPRACTICAL_SKIP:-0}"
 export BENCH_ORDER_SEED="${BENCH_ORDER_SEED:-2974628459203128626}"
 
 run_bench() {
-    echo "== depot_sweep (utilization) -> $CSV =="
+    echo "== depot_sweep backend sensitivity -> $CSV =="
     echo "   backends=$DEP_BACKENDS pools=$DEP_POOLS util=$DEP_UTIL_PEAK"
     mkdir -p "$DATA"
     export BENCH_CPU_LIST="${BENCH_CPU_LIST:-}"
@@ -87,7 +87,7 @@ print(",".join(v))')"
 run_meta() {
     echo "== capture provenance -> $META =="
     mkdir -p "$DATA"
-    local args=(--name depot_util --env-prefix DEP_ --env-prefix BENCH_ --machine "$MACHINE")
+    local args=(--name depot_backend --env-prefix DEP_ --env-prefix BENCH_ --machine "$MACHINE")
     [ -n "$FLOOR" ] && args+=(--instant-floor-ns "$FLOOR")
     local tmp_meta
     tmp_meta="$(mktemp "$DATA/.${MACHINE}.meta.XXXXXX")"
@@ -97,8 +97,8 @@ run_meta() {
 }
 
 run_plot() {
-    echo "== render figures (all machines in $DATA) -> figures/depot_util/ =="
-    python3 "$HERE/util_plot.py" "$DATA" figures/depot_util/
+    echo "== render figures (all machines in $DATA) -> figures/depot_backend/ =="
+    python3 "$HERE/backend_plot.py" "$DATA" figures/depot_backend/
 }
 
 case "${1:-all}" in
@@ -106,7 +106,7 @@ case "${1:-all}" in
     plot) run_plot ;;
     all)
         run_bench; run_plot
-        echo "depot_util (phase B) artifacts written for machine: $MACHINE"
+        echo "depot_backend artifacts written for machine: $MACHINE"
         ;;
     *)
         echo "usage: $0 [all|bench|plot]   (env: MACHINE, DEP_*)" >&2

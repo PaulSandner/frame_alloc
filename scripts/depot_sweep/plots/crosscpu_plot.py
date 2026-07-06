@@ -5,7 +5,7 @@ The compact headline figure replaces one row per handoff value with direct
 sensitivity curves.  Per-flow heatmaps retain every pool/thread/handoff cell.
 Measured but excluded cells are demoted to markers or hatched, never erased.
 
-    python3 scripts/depot_sweep/crosscpu_plot.py benches/data/depot_crosscpu/ figures/depot_crosscpu/
+    python3 scripts/depot_sweep/plots/crosscpu_plot.py benches/data/depot_crosscpu/ figures/depot_crosscpu/
 
 Figures:
   handoff_sensitivity
@@ -22,14 +22,12 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from plot import (MIN_OPERATION_SUCCESS_PCT, STYLES, TIER_COLOR, cellval,
-                  distinct, finish, grade_proxies, graded_cell, load,
-                  mark_excluded_cell, mark_relative_excluded_cell,
-                  matching_rows, plot_graded,
-                  prepare_output_dir, relative_cell)
+from common import (CAP, DCAP, FULL_COLOR, MIN_OPERATION_SUCCESS_PCT,
+                    TIER_COLOR, cellval, cycle_styles, distinct, finish,
+                    grade_proxies, graded_cell, load, machine_threads,
+                    mark_relative_excluded_cell, plot_graded, prepare_output_dir,
+                    relative_cell)
 
-CAP = "128"
-DCAP = "512"
 MIX = "kernel"
 THREAD_REP = 8.0
 
@@ -37,7 +35,7 @@ TIERS = [
     ("bare", "bare", TIER_COLOR["bare"]),
     ("mag", f"mag-c{CAP}", TIER_COLOR["mag"]),
     ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}", TIER_COLOR["depot-lazy"]),
-    ("depot-full", f"depot-full-c{CAP}-d{DCAP}", "#ff7f0e"),
+    ("depot-full", f"depot-full-c{CAP}-d{DCAP}", FULL_COLOR),
 ]
 CACHED_TIERS = TIERS[1:]
 METRICS = [
@@ -56,13 +54,6 @@ def flows(rows):
 
 def handoffs(rows, flow):
     return sorted({r["handoff_pct"] for r in rows if r.get("flow") == flow})
-
-
-def measured_grade(rows, metric, **pin):
-    matched, _ = matching_rows(rows, quality="all", **pin)
-    if not matched:
-        return "missing"
-    return graded_cell(rows, metric, **pin)[0]
 
 
 def fig_handoff_sensitivity(rows, machines, style, out):
@@ -110,9 +101,8 @@ def fig_workload_health(rows, out, machine):
     """Validate achieved handoff and progress over the complete handoff axis."""
     pools = distinct(rows, "pool_frames")
     flow_values = flows(rows)
-    threads = distinct([r for r in rows if r.get("machine") == machine],
-                       "threads")
-    tstyle = {t: STYLES[i % len(STYLES)] for i, t in enumerate(threads)}
+    threads = machine_threads(rows, machine)
+    tstyle = cycle_styles(threads)
     columns = [(flow, pool) for flow in flow_values for pool in pools]
     metrics = [
         ("achieved handoff", "handoff_actual_pct", True),
@@ -161,8 +151,7 @@ def fig_performance_map(rows, out, flow, machine):
     """All pool x handoff x thread cells, including free and throughput."""
     pools = distinct(rows, "pool_frames")
     hs = handoffs(rows, flow)
-    threads = distinct([r for r in rows if r.get("machine") == machine],
-                       "threads")
+    threads = machine_threads(rows, machine)
     combos = [(pool, h) for pool in pools for h in hs]
     ylabels = [f"p{int(pool)} · h{h:g}%" for pool, h in combos]
     fig, axes = plt.subplots(len(METRICS), len(CACHED_TIERS),
@@ -226,7 +215,7 @@ def main():
     prepare_output_dir(outdir)
     rows = load(src)
     machines = distinct(rows, "machine")
-    style = {m: STYLES[i % len(STYLES)] for i, m in enumerate(machines)}
+    style = cycle_styles(machines)
 
     fig_handoff_sensitivity(rows, machines, style,
                             outdir / "handoff_sensitivity")
