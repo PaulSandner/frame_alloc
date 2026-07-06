@@ -10,15 +10,11 @@
 //! `#[path = "common/extern_llfree.rs"]`-included by the benchmark binaries; it
 //! never touches `src/`, which stays `no_std` + dependency-free + alloc-free.
 //!
-//! # Why it is the right peer, not just an anchor
-//!
 //! Unlike the two structural anchors — the `BTreeSet` buddy
 //! ([`LockedExternBuddy`](super::extern_buddy::LockedExternBuddy)) and the O(1)
 //! TLSF heap ([`LockedExternTlsf`](super::extern_tlsf::LockedExternTlsf)), both
 //! of which serialise every operation behind a single lock — LLFree is a
-//! *lock-free, cache-friendly, multicore* page-frame allocator: exactly the
-//! design point this crate's [`DepotAllocator`](frame_alloc) magazine/depot tier
-//! targets. It is therefore the honest rival for the concurrency story, and the
+//! *lock-free, cache-friendly, multicore* page-frame allocator, the
 //! sweep labels it `llfree`/`lf` (lock-free) to set it apart from the `lk`
 //! (locked) anchors.
 //!
