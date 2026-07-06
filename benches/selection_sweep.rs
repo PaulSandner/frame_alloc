@@ -13,8 +13,11 @@
 //! * `depot-lazy-c<C>-d<N>` — magazine + shared depot tier at the fixed grid
 //!   capacities `CAP`/`DEPOT_CAP`, under the default `LazyFlush` policy.
 //!
-//! External anchors: `LockedExternBuddy` (heap-metadata buddy) and
-//! `LockedExternTlsf` (O(1) TLSF).
+//! External baselines: two single-lock structural anchors — `LockedExternBuddy`
+//! (heap-metadata buddy) and `LockedExternTlsf` (O(1) TLSF) — plus `ExternLlfree`,
+//! the lock-free multicore page-frame allocator LLFree (USENIX ATC'23), the direct
+//! scalability rival to the depot tier. LLFree keeps its metadata out-of-band, so
+//! it runs at every pool size (committed and sparse) like `bitmap`/`summary`.
 //!
 //! ## First-touch fairness & the sparse pool
 //!
@@ -61,6 +64,8 @@ use std::time::Instant;
 
 #[path = "common/extern_buddy.rs"]
 mod extern_buddy;
+#[path = "common/extern_llfree.rs"]
+mod extern_llfree;
 #[path = "common/extern_tlsf.rs"]
 mod extern_tlsf;
 #[path = "common/harness.rs"]
@@ -73,6 +78,7 @@ mod sweep;
 mod workload;
 
 use extern_buddy::LockedExternBuddy;
+use extern_llfree::ExternLlfree;
 use extern_tlsf::LockedExternTlsf;
 use harness::{BenchCpuId, IdentityProv};
 use stats::env_usize;
@@ -300,7 +306,7 @@ fn main() {
                         // intrusive-metadata backends (list buddy, freelist) run only
                         // within SLOW_POOL_CAP.
                         // Rotate and reverse candidate blocks by cell.
-                        let mut order = [0usize, 1, 2, 3, 4, 5];
+                        let mut order = [0usize, 1, 2, 3, 4, 5, 6];
                         let olen = order.len();
                         order.rotate_left(cell_idx % olen);
                         if cell_idx.is_multiple_of(2) {
@@ -333,6 +339,21 @@ fn main() {
                                         run_tlsf::<24>(&ctx);
                                     }
                                 }
+                                // LLFree: out-of-band metadata, so it runs at
+                                // every pool in both regimes (like bitmap/summary).
+                                6 if anchors => measure(
+                                    &ctx,
+                                    "llfree",
+                                    "lf",
+                                    || {
+                                        let r = mk_region(region_bytes, committed);
+                                        let a = ExternLlfree::new(r.addr(), BASE, pool);
+                                        (a, r)
+                                    },
+                                    snap_none,
+                                    no_flush,
+                                    emit_rows,
+                                ),
                                 _ => {}
                             }
                         }
