@@ -8,7 +8,7 @@ Measured but excluded cells are demoted to markers or hatched, never erased.
     python3 scripts/depot_sweep/plots/crosscpu_plot.py benches/data/depot_crosscpu/ figures/depot_crosscpu/
 
 Figures:
-  handoff_sensitivity
+  handoff_sensitivity_<machine>
   workload_health_<machine>
   performance_map_<flow>_<machine>
 """
@@ -56,8 +56,12 @@ def handoffs(rows, flow):
     return sorted({r["handoff_pct"] for r in rows if r.get("flow") == flow})
 
 
-def fig_handoff_sensitivity(rows, machines, style, out):
-    """Headline view: absolute performance vs requested cross-CPU handoff."""
+def fig_handoff_sensitivity(rows, out, machine):
+    """Headline view: absolute performance vs requested cross-CPU handoff.
+
+    One figure per machine.  Latency rows (ns) use a log y-scale; throughput
+    keeps a linear scale.
+    """
     pools = distinct(rows, "pool_frames")
     flow_values = flows(rows)
     columns = [(flow, pool) for flow in flow_values for pool in pools]
@@ -65,35 +69,37 @@ def fig_handoff_sensitivity(rows, machines, style, out):
                              figsize=(3.45 * len(columns),
                                      2.7 * len(METRICS)), squeeze=False)
     for ri, (label, cls, metric, _, _, unit) in enumerate(METRICS):
+        logy = unit == "ns"
         for ci, (flow, pool) in enumerate(columns):
             ax = axes[ri][ci]
             hs = handoffs(rows, flow)
-            for machine in machines:
-                for tier, wrapper, color in TIERS:
-                    cells = [
-                        graded_cell(
-                            rows, metric, alloc="summary", wrapper=wrapper,
-                            pool_frames=pool, threads=THREAD_REP, flow=flow,
-                            mix=MIX, handoff_pct=h, machine=machine,
-                            **{"class": cls},
-                        )
-                        for h in hs
-                    ]
-                    legend = tier + (f" · {machine}" if len(machines) > 1 else "")
-                    plot_graded(ax, hs, cells, color, ls=style[machine],
-                                label=legend, show_spread=True)
+            for tier, wrapper, color in TIERS:
+                cells = [
+                    graded_cell(
+                        rows, metric, alloc="summary", wrapper=wrapper,
+                        pool_frames=pool, threads=THREAD_REP, flow=flow,
+                        mix=MIX, handoff_pct=h, machine=machine,
+                        **{"class": cls},
+                    )
+                    for h in hs
+                ]
+                plot_graded(ax, hs, cells, color, label=tier, show_spread=True)
+            if logy:
+                ax.set_yscale("log")
             ax.grid(True, ls=":", lw=0.5, alpha=0.6)
             if ri == 0:
                 ax.set_title(f"{flow}\npool {int(pool)}", fontsize=9)
             if ri == len(METRICS) - 1:
                 ax.set_xlabel("requested handoff (%)")
             if ci == 0:
-                ax.set_ylabel(f"{label}\n{unit}", fontsize=8)
+                unit_note = f"{unit}, log" if logy else unit
+                ax.set_ylabel(f"{label}\n{unit_note}", fontsize=8)
     handles, _ = axes[0][0].get_legend_handles_labels()
     axes[0][0].legend(handles=handles + grade_proxies(), fontsize=6,
                       frameon=False)
-    fig.suptitle(f"Cross-CPU handoff sensitivity at {int(THREAD_REP)} threads "
-                 f"(cap={CAP}, dcap={DCAP}, {MIX})", fontsize=11)
+    fig.suptitle(f"Cross-CPU handoff sensitivity ({machine}) at "
+                 f"{int(THREAD_REP)} threads (cap={CAP}, dcap={DCAP}, {MIX})",
+                 fontsize=11)
     finish(fig, out)
 
 
@@ -215,11 +221,10 @@ def main():
     prepare_output_dir(outdir)
     rows = load(src)
     machines = distinct(rows, "machine")
-    style = cycle_styles(machines)
 
-    fig_handoff_sensitivity(rows, machines, style,
-                            outdir / "handoff_sensitivity")
     for machine in machines:
+        fig_handoff_sensitivity(
+            rows, outdir / f"handoff_sensitivity_{machine}", machine)
         fig_workload_health(rows, outdir / f"workload_health_{machine}",
                             machine)
         for flow in flows(rows):

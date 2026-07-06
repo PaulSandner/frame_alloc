@@ -8,7 +8,7 @@ into a large family of near-duplicate files.
     python3 scripts/depot_sweep/plots/backend_plot.py benches/data/depot_backend/ figures/depot_backend/
 
 Figures:
-  backend_sensitivity
+  backend_sensitivity_<machine>
   performance_map_<tier>_<machine>
   workload_health_<machine>
   flush_mechanism
@@ -55,8 +55,12 @@ def available_backends(rows):
     return [backend for backend in BACKENDS if backend in present]
 
 
-def fig_backend_sensitivity(rows, machines, style, out):
-    """Headline: absolute cost and throughput over the actual backend axis."""
+def fig_backend_sensitivity(rows, out, machine):
+    """Headline: absolute cost and throughput over the actual backend axis.
+
+    One figure per machine.  Every row uses a log y-scale (throughput included)
+    so tiers spanning an order of magnitude stay legible against bare.
+    """
     backends = available_backends(rows)
     pools = distinct(rows, "pool_frames")
     fig, axes = plt.subplots(len(METRICS), len(pools),
@@ -66,33 +70,37 @@ def fig_backend_sensitivity(rows, machines, style, out):
     for ri, (label, cls, metric, _, _, unit) in enumerate(METRICS):
         for ci, pool in enumerate(pools):
             ax = axes[ri][ci]
-            for machine in machines:
-                for tier, wrapper, color in TIERS:
-                    cells = [
-                        graded_cell(
-                            rows, metric, alloc=backend, wrapper=wrapper,
-                            pool_frames=pool, threads=THREAD_REP,
-                            util_peak_pct=UTIL_REP, machine=machine,
-                            **{"class": cls},
-                        )
-                        for backend in backends
-                    ]
-                    legend = tier + (f" · {machine}" if len(machines) > 1 else "")
-                    plot_graded(ax, xs, cells, color, ls=style[machine],
-                                label=legend, show_spread=True)
+            has_positive = False
+            for tier, wrapper, color in TIERS:
+                cells = [
+                    graded_cell(
+                        rows, metric, alloc=backend, wrapper=wrapper,
+                        pool_frames=pool, threads=THREAD_REP,
+                        util_peak_pct=UTIL_REP, machine=machine,
+                        **{"class": cls},
+                    )
+                    for backend in backends
+                ]
+                has_positive |= any(c[1] == c[1] and c[1] > 0 for c in cells)
+                plot_graded(ax, xs, cells, color, label=tier, show_spread=True)
+            # An all-missing cell leaves the axis with no positive data, which a
+            # log scale cannot draw; such an axis is empty anyway, so leave it
+            # linear.
+            if has_positive:
+                ax.set_yscale("log")
             cat_axis(ax, backends)
             if ri == 0:
                 ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
             if ri == len(METRICS) - 1:
                 ax.set_xlabel("allocator backend")
             if ci == 0:
-                ax.set_ylabel(f"{label}\n{unit}", fontsize=8)
+                ax.set_ylabel(f"{label}\n{unit}, log", fontsize=8)
     handles, _ = axes[0][0].get_legend_handles_labels()
     axes[0][0].legend(handles=handles + grade_proxies(), fontsize=6,
                       frameon=False)
-    fig.suptitle(f"Allocator-backend sensitivity at fill {UTIL_REP}% and "
-                 f"{int(THREAD_REP)} threads (cap={CAP}, dcap={DCAP})",
-                 fontsize=11)
+    fig.suptitle(f"Allocator-backend sensitivity ({machine}) at fill "
+                 f"{UTIL_REP}% and {int(THREAD_REP)} threads "
+                 f"(cap={CAP}, dcap={DCAP})", fontsize=11)
     finish(fig, out)
 
 
@@ -269,9 +277,9 @@ def main():
     machines = distinct(rows, "machine")
     style = cycle_styles(machines)
 
-    fig_backend_sensitivity(rows, machines, style,
-                            outdir / "backend_sensitivity")
     for machine in machines:
+        fig_backend_sensitivity(
+            rows, outdir / f"backend_sensitivity_{machine}", machine)
         for tier, wrapper, _ in CACHED_TIERS:
             fig_performance_map(
                 rows, outdir / f"performance_map_{tier}_{machine}",

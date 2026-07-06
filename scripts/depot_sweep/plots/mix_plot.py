@@ -8,7 +8,7 @@ shows the only other swept knob.  Excluded measured cells remain marked.
     python3 scripts/depot_sweep/plots/mix_plot.py benches/data/depot_mix/ figures/depot_mix/
 
 Figures:
-  mix_sensitivity
+  mix_sensitivity_<machine>
   performance_map_<machine>
   workload_health_<machine>
   cap_sensitivity
@@ -33,6 +33,7 @@ from common import (CAP, DCAP, FULL_COLOR, TIER_COLOR, cat_axis, cellval,
 CAP_VALS = ("64", "128", "512")
 MIX_ORDER = ("kernel", "huge")
 THREAD_REP = 8.0
+MIX_POOL = 65536.0
 
 TIERS = [
     ("bare", "bare", TIER_COLOR["bare"]),
@@ -57,42 +58,44 @@ def mixes(rows):
     return distinct(rows, "mix", order=MIX_ORDER)
 
 
-def fig_mix_sensitivity(rows, machines, style, out):
-    """Headline: absolute performance over the workload-mix axis."""
+def fig_mix_sensitivity(rows, out, machine):
+    """Headline: absolute performance over the thread axis, one row per mix.
+
+    Pool is pinned to MIX_POOL so the thread scaling of each metric reads
+    directly; the two workload mixes stack as rows for side-by-side comparison.
+    """
     mix_values = mixes(rows)
-    pools = distinct(rows, "pool_frames")
-    xs = range(len(mix_values))
-    fig, axes = plt.subplots(len(METRICS), len(pools),
-                             figsize=(3.2 * len(pools), 2.65 * len(METRICS)),
+    threads = machine_threads(rows, machine)
+    xs = range(len(threads))
+    fig, axes = plt.subplots(len(mix_values), len(METRICS),
+                             figsize=(3.0 * len(METRICS), 2.9 * len(mix_values)),
                              squeeze=False, sharex=True)
-    for ri, (label, cls, metric, _, _, unit) in enumerate(METRICS):
-        for ci, pool in enumerate(pools):
+    for ri, mix in enumerate(mix_values):
+        for ci, (label, cls, metric, _, _, unit) in enumerate(METRICS):
             ax = axes[ri][ci]
-            for machine in machines:
-                for tier, wrapper, color in TIERS:
-                    cells = [
-                        graded_cell(
-                            rows, metric, alloc="summary", wrapper=wrapper,
-                            pool_frames=pool, threads=THREAD_REP, mix=mix,
-                            flow="directional", handoff_pct=50.0,
-                            machine=machine, **{"class": cls},
-                        )
-                        for mix in mix_values
-                    ]
-                    legend = tier + (f" · {machine}" if len(machines) > 1 else "")
-                    plot_graded(ax, xs, cells, color, ls=style[machine],
-                                label=legend, show_spread=True)
-            cat_axis(ax, mix_values)
+            for tier, wrapper, color in TIERS:
+                cells = [
+                    graded_cell(
+                        rows, metric, alloc="summary", wrapper=wrapper,
+                        pool_frames=MIX_POOL, threads=thread, mix=mix,
+                        flow="directional", handoff_pct=50.0,
+                        machine=machine, **{"class": cls},
+                    )
+                    for thread in threads
+                ]
+                plot_graded(ax, xs, cells, color, label=tier, show_spread=True)
+            cat_axis(ax, [int(t) for t in threads])
             if ri == 0:
-                ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
-            if ri == len(METRICS) - 1:
-                ax.set_xlabel("workload mix")
+                ax.set_title(f"{label}\n{unit}", fontsize=8)
+            if ri == len(mix_values) - 1:
+                ax.set_xlabel("threads")
             if ci == 0:
-                ax.set_ylabel(f"{label}\n{unit}", fontsize=8)
+                ax.set_ylabel(f"{mix} mix", fontsize=9)
     handles, _ = axes[0][0].get_legend_handles_labels()
     axes[0][0].legend(handles=handles + grade_proxies(), fontsize=6,
                       frameon=False)
-    fig.suptitle(f"Workload-mix sensitivity at {int(THREAD_REP)} threads "
+    fig.suptitle(f"Workload-mix sensitivity ({machine}) at pool "
+                 f"{int(MIX_POOL)} frames "
                  f"(cap={CAP}, dcap={DCAP}, directional, handoff=50%)",
                  fontsize=11)
     finish(fig, out)
@@ -153,6 +156,7 @@ def fig_performance_map(rows, out, machine):
             fig.colorbar(im, ax=ax, fraction=0.045, pad=0.03,
                          label="speed-up vs bare (%)")
     fig.suptitle(f"Complete workload-mix performance map ({machine}); "
+                 "each cell is speed-up relative to bare (%); "
                  "hatched cells were measured but are not comparable",
                  fontsize=11)
     finish(fig, out)
@@ -231,6 +235,7 @@ def fig_cap_sensitivity(rows, machines, style, out):
     metrics = [
         ("base alloc p99", "base alloc", "p99_ns", "ns"),
         ("huge alloc p99", "huge alloc", "p99_ns", "ns"),
+        ("multi alloc p99", "multi alloc", "p99_ns", "ns"),
         ("successful throughput", "multi alloc", "success_mops",
          "million ops/s"),
     ]
@@ -329,8 +334,9 @@ def main():
     machines = distinct(rows, "machine")
     style = cycle_styles(machines)
 
-    fig_mix_sensitivity(rows, machines, style, outdir / "mix_sensitivity")
     for machine in machines:
+        fig_mix_sensitivity(rows, outdir / f"mix_sensitivity_{machine}",
+                            machine)
         fig_performance_map(rows, outdir / f"performance_map_{machine}",
                             machine)
         fig_workload_health(rows, outdir / f"workload_health_{machine}",

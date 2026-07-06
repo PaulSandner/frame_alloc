@@ -22,7 +22,7 @@ loader/helpers. Pure matplotlib + numpy + stdlib csv (no pandas):
     python3 scripts/depot_sweep/plots/saturation_plot.py benches/data/depot_sat/ figures/depot_sat/
 
 Figures: capacity_health_<machine>, capacity_absolute_throughput,
-        capacity_cliff, tuning/flush_comparison
+        fail_latency_<machine>, capacity_cliff, tuning/flush_comparison
 """
 import sys
 from math import nan
@@ -53,6 +53,11 @@ def cell_fraction(rows, predicate, **eq):
 # Representative near-saturation fill for the flush comparison (shipping
 # cap/dcap come from `common`; util_peak_pct is the swept axis here).
 UTIL_HIGH = "95"
+# Fill pinned for the failure-latency figure: allocation failures are only
+# sampled meaningfully once the pool is nearly full — at 95% the base/multi
+# "* fail" classes barely fire, so use the highest swept fill.
+UTIL_FAIL = "99"
+FAIL_CLASSES = ("base alloc fail", "multi alloc fail", "huge alloc fail")
 # Representative thread count for `workload_health`.
 THREAD_REP = 4.0
 
@@ -125,13 +130,67 @@ def fig_capacity_health(rows, out, machine):
                                "machine": machine, "class": "base alloc"}
                         matched, _ = matching_rows(rows, quality="all", **pin)
                         if matched:
-                            mark_excluded_cell(ax, ti, yi, "saturated")
+                            # Keep the number visible like plot.py's excluded
+                            # heatmap cells: the all-reps empirical median (incl.
+                            # prefill-failed reps) sits in the centre, the ×
+                            # grade symbol in the corner.
+                            empirical = cellval(rows, metric, quality="all", **pin)
+                            label = (f"{empirical:.0f}" if empirical == empirical
+                                     else None)
+                            mark_excluded_cell(ax, ti, yi, "saturated", label)
             fig.colorbar(im, ax=ax, fraction=0.035, pad=0.03, label="percent")
     fig.suptitle(f"Capacity-saturation health ({machine}, cap={CAP}, "
                  f"dcap={DCAP}, directional, kernel, handoff=50%); these "
                  "diagnostics include saturated status-ok cells; × hatch = "
                  "measured but zero status-ok repetitions (e.g. prefill "
-                 "failed every rep); blank = cell never run", fontsize=11)
+                 "failed every rep), number is the all-reps empirical value; "
+                 "blank = cell never run", fontsize=11)
+    finish(fig, out)
+
+
+def fig_fail_latency(rows, out, machine):
+    """Failure-path p99 latency — the cost of a *rejected* allocation — vs
+    threads, one line per tier, faceted by pool, one row per size class.
+    Mirrors plot.py's `alloc_comparison` (`fig_class_comparison`): log y and
+    graded points (solid healthy, dashed low-confidence, x saturated, floor
+    triangle when the metric is unavailable). Pinned at the highest swept fill
+    (`UTIL_FAIL`%), where the pool is full enough that allocations actually
+    fail and the "* fail" classes are sampled."""
+    pools = distinct(rows, "pool_frames")
+    threads = machine_threads(rows, machine)
+    fig, axes = plt.subplots(len(FAIL_CLASSES), len(pools),
+                             figsize=(3.4 * len(pools), 2.7 * len(FAIL_CLASSES)),
+                             squeeze=False, sharex=True)
+    for ri, cls in enumerate(FAIL_CLASSES):
+        for ci, pool in enumerate(pools):
+            ax = axes[ri][ci]
+            had_data = False
+            base = {"class": cls, "flow": "directional", "mix": "kernel",
+                    "handoff_pct": 50.0, "util_peak_pct": UTIL_FAIL,
+                    "pool_frames": pool, "machine": machine}
+            for tlabel, wrapper in TIERS:
+                cells = [graded_cell(rows, "p99_ns", wrapper=wrapper,
+                                     threads=t, **base) for t in threads]
+                had_data |= any(c[1] == c[1] for c in cells)
+                plot_graded(ax, range(len(threads)), cells,
+                            TIER_COLOR_EXT[tlabel], label=tlabel,
+                            show_spread=True)
+            if had_data:
+                ax.set_yscale("log")
+            cat_axis(ax, [int(t) for t in threads])
+            if ri == 0:
+                ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
+            if ri == len(FAIL_CLASSES) - 1:
+                ax.set_xlabel("threads")
+            if ci == 0:
+                ax.set_ylabel(f"{cls}\np99 (ns)")
+    axes[0][0].legend(handles=axes[0][0].get_legend_handles_labels()[0]
+                      + grade_proxies(), fontsize=7, frameon=False)
+    fig.suptitle(f"Allocation-failure latency ({machine}): rejected-call p99 "
+                 f"vs threads, by pool and size class (log y; solid healthy, "
+                 f"dashed low-confidence, x saturated; cap={CAP}, dcap={DCAP}, "
+                 f"directional, kernel, handoff=50%, fill={UTIL_FAIL}%)",
+                 fontsize=11)
     finish(fig, out)
 
 
@@ -139,7 +198,11 @@ def fig_capacity_absolute_throughput(rows, out, machine):
     """Absolute successful throughput near saturation, rows = target fill,
     cols = pool, lines = every tier. All four tiers absolute (not a
     bare/wrapper pair): a tiny denominator at 99% fill would otherwise turn a
-    real throughput collapse into a misleading relative speed-up."""
+    real throughput collapse into a misleading relative speed-up. Points are
+    graded like the depot_sweep comparisons (`plot.py`'s alloc_comparison):
+    solid healthy, dashed low-confidence, x saturated, floor triangle when the
+    metric is unavailable — so fill-not-reached / undersampled cells stay
+    visible instead of dropping out as line gaps."""
     pools = distinct(rows, "pool_frames")
     threads = machine_threads(rows, machine)
     utils = distinct(rows, "util_peak_pct")
@@ -152,11 +215,11 @@ def fig_capacity_absolute_throughput(rows, out, machine):
             common = {"pool_frames": pool, "util_peak_pct": str(util),
                       "machine": machine, "class": "multi alloc"}
             for tlabel, wrapper in TIERS:
-                ys = [cellval(rows, "success_mops", quality="status",
-                              wrapper=wrapper, threads=t, **common)
-                     for t in threads]
-                ax.plot(range(len(threads)), ys, marker="o", ms=3,
-                        color=TIER_COLOR_EXT[tlabel], label=tlabel)
+                cells = [graded_cell(rows, "success_mops", wrapper=wrapper,
+                                     threads=t, **common) for t in threads]
+                plot_graded(ax, range(len(threads)), cells,
+                            TIER_COLOR_EXT[tlabel], label=tlabel,
+                            show_spread=True)
             cat_axis(ax, [int(t) for t in threads])
             if ri == 0:
                 ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
@@ -164,10 +227,11 @@ def fig_capacity_absolute_throughput(rows, out, machine):
                 ax.set_xlabel("threads")
             if ci == 0:
                 ax.set_ylabel(f"fill target {util}%\nsuccessful Mops")
-    axes[0][0].legend(fontsize=7, frameon=False)
+    axes[0][0].legend(handles=axes[0][0].get_legend_handles_labels()[0]
+                      + grade_proxies(), fontsize=7, frameon=False)
     fig.suptitle(f"Absolute successful allocator throughput near saturation "
-                 f"({machine}); saturated cells retained—interpret with "
-                 "capacity_health", fontsize=11)
+                 f"({machine}); graded (solid healthy, dashed low-confidence, "
+                 "x saturated)—interpret with capacity_health", fontsize=11)
     finish(fig, out)
 
 
@@ -290,6 +354,7 @@ def fig_flush_comparison(rows, machines, style, out):
     policies = [("depot-lazy", "lazy", TIER_COLOR["depot-lazy"]),
                 ("depot-full", "full", FULL_COLOR)]
     metrics = [("throughput", "success_mops", "base alloc", "million ops/s", False),
+               ("huge p99", "p99_ns", "huge alloc", "p99 (ns)", True),
                ("huge worst-case", "max_ns", "huge alloc", "max (ns)", True),
                ("flush per huge", "flush_per_huge", "base alloc", "frames", False)]
     fig, axes = plt.subplots(len(metrics), len(pools),
@@ -345,6 +410,7 @@ def main():
         fig_capacity_health(rows, outdir / f"capacity_health{sfx}", m)
         fig_capacity_absolute_throughput(
             rows, outdir / f"capacity_absolute_throughput{sfx}", m)
+        fig_fail_latency(rows, outdir / f"fail_latency{sfx}", m)
     fig_capacity_cliff(rows, machines, style, outdir / "capacity_cliff")
     fig_flush_comparison(rows, machines, style,
                          outdir / "tuning" / "flush_comparison")

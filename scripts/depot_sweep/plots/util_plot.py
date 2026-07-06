@@ -9,7 +9,7 @@ line plots demote them to open/cross markers and heatmaps hatch them.
     python3 scripts/depot_sweep/plots/util_plot.py benches/data/depot_util/ figures/depot_util/
 
 Figures:
-  fill_sensitivity
+  fill_sensitivity_<machine>
   performance_map_<machine>
   workload_health_<machine>
   flush_sensitivity
@@ -51,8 +51,12 @@ METRICS = [
 ]
 
 
-def fig_fill_sensitivity(rows, machines, style, out):
-    """Headline view: absolute performance vs the axis this sweep varies."""
+def fig_fill_sensitivity(rows, out, machine):
+    """Headline view: absolute performance vs the axis this sweep varies.
+
+    One figure per machine.  Every row uses a log y-scale so tiers spanning an
+    order of magnitude stay legible against bare's near-saturation blow-up.
+    """
     pools = distinct(rows, "pool_frames")
     fills = distinct(rows, "util_peak_pct")
     x = [float(v) for v in fills]
@@ -62,33 +66,37 @@ def fig_fill_sensitivity(rows, machines, style, out):
     for ri, (label, cls, metric, _, _, unit) in enumerate(METRICS):
         for ci, pool in enumerate(pools):
             ax = axes[ri][ci]
-            for machine in machines:
-                for tier, wrapper, color in TIERS:
-                    cells = [
-                        graded_cell(
-                            rows, metric, alloc="summary", wrapper=wrapper,
-                            pool_frames=pool, threads=THREAD_REP,
-                            util_peak_pct=fill, machine=machine,
-                            **{"class": cls},
-                        )
-                        for fill in fills
-                    ]
-                    legend = tier + (f" · {machine}" if len(machines) > 1 else "")
-                    plot_graded(ax, x, cells, color, ls=style[machine],
-                                label=legend, show_spread=True)
+            has_positive = False
+            for tier, wrapper, color in TIERS:
+                cells = [
+                    graded_cell(
+                        rows, metric, alloc="summary", wrapper=wrapper,
+                        pool_frames=pool, threads=THREAD_REP,
+                        util_peak_pct=fill, machine=machine,
+                        **{"class": cls},
+                    )
+                    for fill in fills
+                ]
+                has_positive |= any(c[1] == c[1] and c[1] > 0 for c in cells)
+                plot_graded(ax, x, cells, color, label=tier, show_spread=True)
+            # An all-missing cell leaves the axis with no positive data, which a
+            # log scale cannot draw; such an axis is empty anyway, so leave it
+            # linear.
+            if has_positive:
+                ax.set_yscale("log")
             ax.grid(True, ls=":", lw=0.5, alpha=0.6)
             if ri == 0:
                 ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
             if ri == len(METRICS) - 1:
                 ax.set_xlabel("target fill (%)")
             if ci == 0:
-                ax.set_ylabel(f"{label}\n{unit}", fontsize=8)
+                ax.set_ylabel(f"{label}\n{unit}, log", fontsize=8)
     handles, _ = axes[0][0].get_legend_handles_labels()
     axes[0][0].legend(handles=handles + grade_proxies(), fontsize=6,
                       frameon=False)
-    fig.suptitle(f"Target-fill sensitivity at {int(THREAD_REP)} threads "
-                 f"(cap={CAP}, dcap={DCAP}, directional, kernel, handoff=50%)",
-                 fontsize=11)
+    fig.suptitle(f"Target-fill sensitivity ({machine}) at {int(THREAD_REP)} "
+                 f"threads (cap={CAP}, dcap={DCAP}, directional, kernel, "
+                 f"handoff=50%)", fontsize=11)
     finish(fig, out)
 
 
@@ -222,6 +230,7 @@ def fig_flush_sensitivity(rows, machines, style, out):
     metrics = [
         ("successful throughput", "success_mops", "base alloc", "million ops/s",
          False),
+        ("huge alloc p99", "p99_ns", "huge alloc", "p99 (ns)", True),
         ("huge alloc worst case", "max_ns", "huge alloc", "max (ns)", True),
         ("frames flushed / huge", "flush_per_huge", "base alloc", "frames",
          False),
@@ -273,8 +282,9 @@ def main():
     machines = distinct(rows, "machine")
     style = cycle_styles(machines)
 
-    fig_fill_sensitivity(rows, machines, style, outdir / "fill_sensitivity")
     for machine in machines:
+        fig_fill_sensitivity(rows, outdir / f"fill_sensitivity_{machine}",
+                             machine)
         fig_performance_map(rows, outdir / f"performance_map_{machine}",
                             machine)
         fig_workload_health(rows, outdir / f"workload_health_{machine}",
