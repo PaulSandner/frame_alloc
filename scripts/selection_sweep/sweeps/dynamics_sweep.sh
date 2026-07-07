@@ -13,10 +13,10 @@
 #   echo 1 | sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo
 #   echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
 #
-# Run all steps:     ./scripts/selection_sweep/dynamics_sweep.sh            (or: all)
-# One step:          ./scripts/selection_sweep/dynamics_sweep.sh bench|plot
-# Override machine:  MACHINE=desktop ./scripts/selection_sweep/dynamics_sweep.sh all
-# Override any axis:  SEL_UTIL_CYCLES=0,16 ./scripts/selection_sweep/dynamics_sweep.sh
+# Run all steps:     ./scripts/selection_sweep/sweeps/dynamics_sweep.sh            (or: all)
+# One step:          ./scripts/selection_sweep/sweeps/dynamics_sweep.sh bench|plot
+# Override machine:  MACHINE=desktop ./scripts/selection_sweep/sweeps/dynamics_sweep.sh all
+# Override any axis:  SEL_UTIL_CYCLES=0,16 ./scripts/selection_sweep/sweeps/dynamics_sweep.sh
 #
 # Honors every SEL_* knob (see benches/selection_sweep.rs) and BENCH_MAX_THREADS /
 # BENCH_CELL_BUDGET_S.

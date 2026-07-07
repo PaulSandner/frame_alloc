@@ -32,14 +32,14 @@
 #   echo 1 | sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo
 #   echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
 #
-# Run:               ./scripts/selection_sweep/frag_sweep.sh           (or: all)
-# One step:          ./scripts/selection_sweep/frag_sweep.sh bench|plot
-# Override machine:  MACHINE=desktop ./scripts/selection_sweep/frag_sweep.sh
-# Override any axis: SEL_MIX=kernel SEL_UTIL_PEAK=80,99 ./scripts/selection_sweep/frag_sweep.sh
+# Run:               ./scripts/selection_sweep/sweeps/frag_sweep.sh           (or: all)
+# One step:          ./scripts/selection_sweep/sweeps/frag_sweep.sh bench|plot
+# Override machine:  MACHINE=desktop ./scripts/selection_sweep/sweeps/frag_sweep.sh
+# Override any axis: SEL_MIX=kernel SEL_UTIL_PEAK=80,99 ./scripts/selection_sweep/sweeps/frag_sweep.sh
 # Quick smoke:       SEL_OPS=2000 SEL_REPS=1 SEL_POOLS=65536 SEL_UTIL_PEAK=80,99 \
-#                      SEL_MIX=kernel ./scripts/selection_sweep/frag_sweep.sh bench
+#                      SEL_MIX=kernel ./scripts/selection_sweep/sweeps/frag_sweep.sh bench
 set -euo pipefail
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
 
 HERE=scripts/selection_sweep
 DATA=benches/data/selection_frag

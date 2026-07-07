@@ -19,16 +19,17 @@
 #   echo 1 | sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo
 #   echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
 #
-# Run all steps:     ./scripts/selection_sweep/sweep.sh            (or: all)
-# One step:          ./scripts/selection_sweep/sweep.sh bench|plot
-# Override machine:  MACHINE=desktop ./scripts/selection_sweep/sweep.sh all
+# Run all steps:     ./scripts/selection_sweep/sweeps/sweep.sh            (or: all)
+# One step:          ./scripts/selection_sweep/sweeps/sweep.sh bench|plot
+# Override machine:  MACHINE=desktop ./scripts/sweeps/selection_sweep/sweep.sh all
 # Quick smoke:       SEL_OPS=2000 SEL_REPS=1 SEL_POOLS=4096,65536 SEL_THREADS=1,4 \
-#                      ./scripts/selection_sweep/sweep.sh bench
+#                      ./scripts/sweeps/selection_sweep/sweep.sh bench
 #
 # Honors every SEL_* knob (see benches/selection_sweep.rs) and BENCH_MAX_THREADS /
 # BENCH_CELL_BUDGET_S.
 set -euo pipefail
-cd "$(dirname "$0")/../.."
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR/../../.."
 
 HERE=scripts/selection_sweep
 DATA=benches/data/selection_sweep
