@@ -1,0 +1,580 @@
+#!/usr/bin/env python3
+"""Shared loader, grading, and rendering helpers for selection_sweep plots."""
+import csv
+import json
+import os
+import sys
+from math import nan
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+os.environ.setdefault(
+    "MPLCONFIGDIR",
+    str(Path(os.environ.get("TMPDIR", "/tmp")) / "matplotlib"),
+)
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from matplotlib.colors import to_rgb
+
+from plot_util import Grader
+
+NUM = (
+    "pool_frames", "threads", "cross_cpu", "handoff_actual_pct",
+    "free_handoffs", "free_decisions", "rep", "seed", "observed", "samples",
+    "p50_ns", "p99_ns", "p999_ns", "max_ns",
+    "attempt_mops", "success_mops", "workload_iter_mops",
+    "base_alloc_attempts", "base_alloc_successes",
+    "multi_alloc_attempts", "multi_alloc_successes",
+    "huge_alloc_attempts", "huge_alloc_successes",
+    "hp_success_pct", "alloc_fail", "prefill_fill_pct", "mean_fill_pct",
+    "p50_fill_pct", "p95_fill_pct", "peak_fill_pct", "final_fill_pct",
+    "int_frag_bytes", "ext_frag_ratio", "flush_per_huge", "util_peak_pct",
+    "int_frag_ratio", "frag_index", "seq_frames",
+)
+
+MIN_OPERATION_SUCCESS_PCT = 95.0
+MAX_TARGET_FILL_ERROR_PP = 5.0
+MAX_COMPARISON_FILL_DELTA_PP = 3.0
+MIN_HEALTHY_REP_FRACTION = 0.80
+MIN_METRIC_REPS = 3
+PERCENTILE_MIN_SAMPLES = {
+    "p50_ns": 100,
+    "p99_ns": 1_000,
+    "p999_ns": 10_000,
+}
+LATENCY_FIELDS = ("p50_ns", "p99_ns", "p999_ns", "max_ns")
+SATURATION_FILL_PP = 2 * MAX_TARGET_FILL_ERROR_PP
+
+INDEX_FIELDS = (
+    "alloc", "wrapper", "pool_frames", "threads", "mix", "cross_cpu",
+    "class", "machine", "util_peak_pct", "rep", "seed",
+)
+
+GRADER = Grader(
+    index_fields=INDEX_FIELDS,
+    status_field="_status_ok",
+    performance_field="_performance_ok",
+    rep_field="rep",
+    min_metric_reps=MIN_METRIC_REPS,
+    min_healthy_rep_fraction=MIN_HEALTHY_REP_FRACTION,
+    sample_floor_field="samples",
+    sample_floors=PERCENTILE_MIN_SAMPLES,
+    comparability_field="mean_fill_pct",
+    comparability_tolerance=MAX_COMPARISON_FILL_DELTA_PP,
+    saturation_when_any=(
+        ("operation_success_pct", "below", MIN_OPERATION_SUCCESS_PCT),
+        ("fill_error_pp", "abs_above", SATURATION_FILL_PP),
+    ),
+)
+
+matching_rows = GRADER.matching_rows
+cellval = GRADER.cellval
+graded_cell = GRADER.graded_cell
+relative_cell = GRADER.relative_cell
+graded_relative_cell = GRADER.graded_relative_cell
+perf_eligible = GRADER.perf_eligible
+
+ALLOC_ORDER = (
+    "summary", "bitmap", "llfree", "ext-buddy", "list", "freelist", "tlsf",
+)
+ALLOC_COLOR = {
+    "summary": "#2ca02c",
+    "bitmap": "#1f77b4",
+    "llfree": "#d62728",
+    "ext-buddy": "#9467bd",
+    "list": "#ff7f0e",
+    "freelist": "#8c564b",
+    "tlsf": "#7f7f7f",
+}
+FALLBACK_COLORS = (
+    "#17becf", "#bcbd22", "#e377c2", "#4c78a8", "#f58518", "#54a24b",
+)
+WRAPPER_LINE = {
+    "bare": ":",
+    "lf": "-.",
+    "lk": "--",
+}
+
+PERF_METRICS = [
+    ("base alloc p99", "base alloc", "p99_ns", "ns", False, True),
+    ("multi alloc p99", "multi alloc", "p99_ns", "ns", False, True),
+    ("huge alloc p99", "huge alloc", "p99_ns", "ns", False, True),
+    ("base free p99", "base free", "p99_ns", "ns", False, True),
+    ("successful throughput", "multi alloc", "success_mops",
+     "million ops/s", True, False),
+]
+
+HEALTH_METRICS = [
+    ("successful operations", "operation_success_pct", "%",
+     MIN_OPERATION_SUCCESS_PCT, False),
+    ("huge allocation success", "hp_success_pct", "%", None, False),
+    ("achieved mean fill", "mean_fill_pct", "%", None, True),
+    ("achieved cross-CPU", "handoff_actual_pct", "%", None, False),
+]
+
+SIDE_METRICS = [
+    ("sequestered frames", "seq_frames_pct", "% of pool", True),
+    ("internal fragmentation", "int_frag_pct", "% of occupied", False),
+    ("external fragmentation", "ext_frag_pct", "% of free memory", False),
+]
+
+EXCLUDED_MARK = {"saturated": "x", "low": "~", "healthy": "!="}
+
+
+def load_instant_floor_ns(csv_path):
+    meta = csv_path.with_suffix(".meta.json")
+    if not meta.exists():
+        return None
+    try:
+        with open(meta) as f:
+            value = json.load(f).get("measurement", {}).get("instant_floor_ns")
+    except (OSError, json.JSONDecodeError):
+        return None
+    return float(value) if value is not None else None
+
+
+def load(path):
+    path = Path(path)
+    files = sorted(path.glob("*.csv")) if path.is_dir() else [path]
+    if not files:
+        sys.exit(f"no CSV found at {path}")
+    rows = []
+    for fp in files:
+        instant_floor = load_instant_floor_ns(fp)
+        with open(fp, newline="") as f:
+            for r in csv.DictReader(f):
+                for k in NUM:
+                    v = r.get(k)
+                    r[k] = float(v) if v not in (None, "") else None
+                if not r.get("machine"):
+                    r["machine"] = fp.stem
+                r["_instant_floor_ns"] = instant_floor
+                r["_status_ok"] = r.get("status") in (None, "", "ok")
+                if r.get("status") == "undersampled" or r.get("samples") == 0:
+                    for k in LATENCY_FIELDS:
+                        r[k] = None
+
+                attempt = r.get("attempt_mops")
+                success = r.get("success_mops")
+                r["operation_success_pct"] = (
+                    100.0 * success / attempt
+                    if attempt and success is not None else None
+                )
+                for prefix in ("base", "multi", "huge"):
+                    attempts = r.get(f"{prefix}_alloc_attempts")
+                    successes = r.get(f"{prefix}_alloc_successes")
+                    r[f"{prefix}_success_pct"] = (
+                        100.0 * successes / attempts
+                        if attempts and successes is not None else None
+                    )
+
+                pool = r.get("pool_frames")
+                seq = r.get("seq_frames")
+                r["seq_frames_pct"] = (
+                    100.0 * seq / pool if seq is not None and pool else None
+                )
+                for src, dst in (("int_frag_ratio", "int_frag_pct"),
+                                 ("ext_frag_ratio", "ext_frag_pct")):
+                    val = r.get(src)
+                    r[dst] = 100.0 * val if val is not None else None
+
+                target = r.get("util_peak_pct")
+                mean_fill = r.get("mean_fill_pct")
+                r["fill_error_pp"] = (
+                    mean_fill - target
+                    if mean_fill is not None and target is not None else None
+                )
+                fill_ok = (r["fill_error_pp"] is None or
+                           abs(r["fill_error_pp"]) <=
+                           MAX_TARGET_FILL_ERROR_PP)
+                progress_ok = (
+                    r["operation_success_pct"] is None or
+                    r["operation_success_pct"] >= MIN_OPERATION_SUCCESS_PCT
+                )
+                if str(r.get("class", "")).endswith(" fail"):
+                    r["_performance_ok"] = r["_status_ok"]
+                else:
+                    r["_performance_ok"] = (r["_status_ok"] and fill_ok
+                                            and progress_ok)
+                rows.append(r)
+    return rows
+
+
+def distinct(rows, key, order=None):
+    vals = {r[key] for r in rows if r.get(key) not in (None, "")}
+    if order is not None:
+        return [v for v in order if v in vals]
+    try:
+        return sorted(vals, key=float)
+    except (TypeError, ValueError):
+        return sorted(vals)
+
+
+def machine_threads(rows, machine):
+    return distinct([r for r in rows if r.get("machine") == machine],
+                    "threads")
+
+
+def op_rows(rows, machine, mix, cross, util):
+    return [
+        r for r in rows
+        if r.get("machine") == machine
+        and r.get("mix") == mix
+        and r.get("cross_cpu") == cross
+        and r.get("util_peak_pct") == util
+    ]
+
+
+def op_pools(rows, machine, mix, cross, util):
+    return distinct(op_rows(rows, machine, mix, cross, util), "pool_frames")
+
+
+def op_threads(rows, machine, mix, cross, util):
+    return distinct(op_rows(rows, machine, mix, cross, util), "threads")
+
+
+def fmt_num(v):
+    if v is None or v != v:
+        return "na"
+    if abs(v - round(v)) < 1e-9:
+        return str(int(round(v)))
+    return f"{v:g}"
+
+
+def safe_num(v):
+    s = fmt_num(v)
+    return s.replace(".", "p").replace("-", "m")
+
+
+def candidate_sort_key(candidate):
+    alloc, wrapper = candidate
+    try:
+        alloc_rank = ALLOC_ORDER.index(alloc)
+    except ValueError:
+        alloc_rank = len(ALLOC_ORDER)
+    if wrapper.startswith("depot-"):
+        wrapper_rank = 0
+    elif wrapper == "bare":
+        wrapper_rank = 1
+    elif wrapper in ("lf", "lk"):
+        wrapper_rank = 0
+    else:
+        wrapper_rank = 2
+    return alloc_rank, wrapper_rank, alloc, wrapper
+
+
+def candidates(rows, machine, mix, cross, util=None):
+    cs = {
+        (r["alloc"], r["wrapper"])
+        for r in rows
+        if r.get("machine") == machine
+        and r.get("mix") == mix
+        and r.get("cross_cpu") == cross
+        and (util is None or r.get("util_peak_pct") == util)
+        and r.get("alloc") and r.get("wrapper")
+    }
+    return sorted(cs, key=candidate_sort_key)
+
+
+def wrapper_desc(wrapper):
+    if wrapper == "bare":
+        return "bare"
+    if wrapper.startswith("depot-"):
+        return "depot"
+    if wrapper == "lf":
+        return "lf"
+    if wrapper == "lk":
+        return "locked"
+    return wrapper
+
+
+def candidate_label(candidate):
+    alloc, wrapper = candidate
+    if alloc in ("llfree", "ext-buddy", "tlsf") and wrapper in ("lf", "lk"):
+        return alloc
+    return f"{alloc}+{wrapper_desc(wrapper)}"
+
+
+def candidate_short(candidate):
+    alloc, wrapper = candidate
+    base = {
+        "summary": "sum",
+        "bitmap": "bit",
+        "llfree": "llf",
+        "ext-buddy": "xbud",
+        "list": "list",
+        "freelist": "free",
+        "tlsf": "tlsf",
+    }.get(alloc, alloc[:5])
+    if wrapper.startswith("depot-"):
+        return f"{base}+d"
+    if wrapper == "bare":
+        return f"{base}+b"
+    return base
+
+
+def lighten(color, amount=0.45):
+    r, g, b = to_rgb(color)
+    return (r + (1 - r) * amount, g + (1 - g) * amount,
+            b + (1 - b) * amount)
+
+
+def candidate_color(candidate):
+    alloc, wrapper = candidate
+    color = ALLOC_COLOR.get(alloc)
+    if color is None:
+        color = FALLBACK_COLORS[sum(ord(ch) for ch in alloc)
+                                % len(FALLBACK_COLORS)]
+    if wrapper == "bare":
+        return lighten(color)
+    return color
+
+
+def candidate_line(candidate):
+    _, wrapper = candidate
+    if wrapper.startswith("depot-"):
+        return "-"
+    return WRAPPER_LINE.get(wrapper, "-")
+
+
+def cat_axis(ax, labels):
+    ax.set_xticks(range(len(labels)))
+    ax.set_xticklabels(labels)
+    ax.set_xlim(-0.25, len(labels) - 0.75)
+    ax.grid(True, ls=":", lw=0.5, alpha=0.6)
+
+
+def plot_graded(ax, xs, cells, color, ls="-", label=None, show_spread=False):
+    grades = [c[0] for c in cells]
+    vals = [c[1] for c in cells]
+    soft = [v if g in ("healthy", "low") else nan
+            for g, v in zip(grades, vals)]
+    hard = [v if g == "healthy" else nan for g, v in zip(grades, vals)]
+    ax.plot(xs, soft, ls="--", color=color, lw=1.1, alpha=0.45, zorder=2)
+    ax.plot(xs, hard, ls=ls, marker="o", ms=4, color=color, zorder=3,
+            label=label)
+    low = [(x, c) for x, c in zip(xs, cells) if c[0] == "low"]
+    if low:
+        lx = [x for x, _ in low]
+        ly = [c[1] for _, c in low]
+        ax.scatter(lx, ly, facecolors="white", edgecolors=color, marker="o",
+                   s=30, linewidths=1.1, zorder=3)
+        if show_spread:
+            elo = [max(0.0, c[1] - c[2]) if c[2] == c[2] else 0.0
+                   for _, c in low]
+            ehi = [max(0.0, c[3] - c[1]) if c[3] == c[3] else 0.0
+                   for _, c in low]
+            if any(e > 0 for e in elo + ehi):
+                ax.errorbar(lx, ly, yerr=[elo, ehi], fmt="none",
+                            ecolor=color, alpha=0.4, elinewidth=0.8,
+                            capsize=2, zorder=2)
+    saturated = [(x, v) for x, v, g in zip(xs, vals, grades)
+                 if g == "saturated" and v == v]
+    if saturated:
+        ax.scatter([x for x, _ in saturated], [v for _, v in saturated],
+                   marker="x", color=color, s=42, linewidths=1.4,
+                   alpha=0.75, zorder=3)
+    unavailable = [x for x, v, g in zip(xs, vals, grades)
+                   if g != "missing" and v != v]
+    if unavailable:
+        ax.scatter(unavailable, [0.025] * len(unavailable), marker="v", s=34,
+                   facecolors="none", edgecolors=color, linewidths=1.1,
+                   transform=ax.get_xaxis_transform(), clip_on=False,
+                   zorder=4)
+
+
+def grade_proxies():
+    return [
+        plt.Line2D([], [], color="#555", ls="-", marker="o", ms=4,
+                   label="healthy"),
+        plt.Line2D([], [], color="#555", ls="--", marker="o", ms=5,
+                   mfc="white", alpha=0.8, label="low-confidence"),
+        plt.Line2D([], [], color="#555", ls="none", marker="x",
+                   label="saturated"),
+        plt.Line2D([], [], color="#555", ls="none", marker="v", mfc="white",
+                   label="measured, unavailable metric"),
+    ]
+
+
+def mark_excluded_cell(ax, ti, pi, grade, value_label=None):
+    sym = EXCLUDED_MARK.get(grade)
+    if sym is None:
+        return
+    ax.add_patch(plt.Rectangle((ti - 0.5, pi - 0.5), 1, 1, facecolor="none",
+                               edgecolor="#b0b0b0", hatch="///", lw=0,
+                               zorder=2))
+    if value_label is None:
+        ax.text(ti, pi, sym, ha="center", va="center", fontsize=9,
+                color="#333", zorder=3)
+    else:
+        ax.text(ti, pi, value_label, ha="center", va="center", fontsize=7,
+                color="#333", zorder=3)
+        ax.text(ti - 0.34, pi - 0.30, sym, ha="left", va="top", fontsize=6,
+                color="#333", zorder=4)
+
+
+def mark_relative_excluded_cell(ax, ti, pi, rows, metric, baseline, candidate,
+                                higher_better):
+    grade, value, _, _ = graded_relative_cell(
+        rows, metric, baseline, candidate, higher_better)
+    label = f"{value:+.0f}" if value == value else None
+    mark_excluded_cell(ax, ti, pi, grade, label)
+
+
+def finish(fig, out):
+    fig.tight_layout(rect=(0, 0, 1, 0.97))
+    for ext in ("svg", "pdf"):
+        fig.savefig(f"{out}.{ext}", bbox_inches="tight")
+    plt.close(fig)
+    print(f"wrote {out}.svg / .pdf")
+
+
+def prepare_output_dir(outdir):
+    outdir = Path(outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+    for pattern in ("*.svg", "*.pdf"):
+        for path in outdir.rglob(pattern):
+            path.unlink()
+    for path in sorted((p for p in outdir.rglob("*") if p.is_dir()),
+                       key=lambda p: len(p.parts), reverse=True):
+        try:
+            path.rmdir()
+        except OSError:
+            pass
+    return outdir
+
+
+def metric_value_label(metric, value):
+    if value != value:
+        return ""
+    if metric == "success_mops":
+        return f"{value:.1f}"
+    if abs(value) >= 1_000_000:
+        return f"{value / 1_000_000:.1f}M"
+    if abs(value) >= 10_000:
+        return f"{value / 1_000:.0f}k"
+    if abs(value) >= 1_000:
+        return f"{value / 1_000:.1f}k"
+    return f"{value:.0f}"
+
+
+def instant_floor_ns(rows, machine):
+    values = [
+        r.get("_instant_floor_ns") for r in rows
+        if r.get("machine") == machine and r.get("_instant_floor_ns") is not None
+    ]
+    return values[0] if values else None
+
+
+def winner_value_label(metric, value, floor_ns):
+    if (floor_ns is not None and metric in LATENCY_FIELDS and
+            value == value and value <= 2 * floor_ns):
+        return "floor"
+    return metric_value_label(metric, value)
+
+
+def common_pin(machine, mix, cross, util, pool=None, thread=None, cls=None):
+    pin = dict(machine=machine, mix=mix, cross_cpu=cross, util_peak_pct=util)
+    if pool is not None:
+        pin["pool_frames"] = pool
+    if thread is not None:
+        pin["threads"] = thread
+    if cls is not None:
+        pin["class"] = cls
+    return pin
+
+
+def best_candidate(rows, cs, metric, cls, higher_better, pin):
+    best = None
+    best_val = nan
+    for cand in cs:
+        alloc, wrapper = cand
+        value = cellval(rows, metric, alloc=alloc, wrapper=wrapper,
+                        **pin, **{"class": cls})
+        if value != value:
+            continue
+        if best is None:
+            best, best_val = cand, value
+        elif higher_better and value > best_val:
+            best, best_val = cand, value
+        elif not higher_better and value < best_val:
+            best, best_val = cand, value
+    return best, best_val
+
+
+def winner_candidates(rows, cs, metric, cls, higher_better, pin):
+    scored = []
+    for cand in cs:
+        alloc, wrapper = cand
+        value = cellval(rows, metric, alloc=alloc, wrapper=wrapper,
+                        **pin, **{"class": cls})
+        if value == value:
+            scored.append((value, cand))
+    if not scored:
+        return [], nan
+    best_val = (max(v for v, _ in scored) if higher_better
+                else min(v for v, _ in scored))
+    return [cand for value, cand in scored if value == best_val], best_val
+
+
+def draw_candidate_split_cell(ax, x, y, winners):
+    if len(winners) <= 1:
+        return
+    width = 1.0 / len(winners)
+    for i, cand in enumerate(winners):
+        ax.add_patch(plt.Rectangle(
+            (x - 0.5 + i * width, y - 0.5), width, 1.0,
+            facecolor=candidate_color(cand), edgecolor="none", zorder=2))
+    ax.add_patch(plt.Rectangle(
+        (x - 0.5, y - 0.5), 1.0, 1.0, facecolor="none",
+        edgecolor="#ffffff", lw=0.35, alpha=0.8, zorder=3))
+
+
+def text_color_for(color):
+    r, g, b = to_rgb(color)
+    lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    return "white" if lum < 0.47 else "black"
+
+
+def metric_has_data(rows, metric, cand, machine, mix, cross, util=None):
+    alloc, wrapper = cand
+    return any(
+        r.get(metric) is not None
+        for r in rows
+        if r.get("machine") == machine
+        and r.get("mix") == mix
+        and r.get("cross_cpu") == cross
+        and (util is None or r.get("util_peak_pct") == util)
+        and r.get("alloc") == alloc
+        and r.get("wrapper") == wrapper
+    )
+
+
+def operating_points(rows, machine):
+    points = {
+        (r.get("mix"), r.get("cross_cpu"), r.get("util_peak_pct"))
+        for r in rows
+        if r.get("machine") == machine
+        and r.get("mix") not in (None, "")
+        and r.get("cross_cpu") is not None
+        and r.get("util_peak_pct") is not None
+    }
+    mix_order = {m: i for i, m in enumerate(("base", "kernel", "huge"))}
+    return sorted(points, key=lambda p: (mix_order.get(p[0], 99),
+                                         float(p[1]), float(p[2])))
+
+
+def tag_for(rows, machines, machine, mix, cross, util):
+    all_cross = distinct(rows, "cross_cpu")
+    all_util = distinct(rows, "util_peak_pct")
+    parts = [mix]
+    if len(all_cross) > 1:
+        parts.append(f"c{safe_num(cross)}")
+    if len(all_util) > 1:
+        parts.append(f"u{safe_num(util)}")
+    if len(machines) > 1:
+        parts.append(str(machine))
+    return "_".join(parts)

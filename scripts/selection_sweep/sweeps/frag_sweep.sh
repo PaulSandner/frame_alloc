@@ -50,7 +50,7 @@ META="$DATA/$MACHINE.meta.json"
 
 # Frag-focused grid — every value overridable from the environment. util_cycles=0
 # controls each run around a fixed target, so SEL_UTIL_PEAK becomes the fill axis.
-export SEL_POOLS="${SEL_POOLS:-4096,8192,16384,32768,65536}"
+export SEL_POOLS="${SEL_POOLS:-4096,8192,16384,32768,65536,262144,1048576}"
 export SEL_UTIL_PEAK="${SEL_UTIL_PEAK:-50,70,80,90,95,99}"
 export SEL_UTIL_CYCLES="${SEL_UTIL_CYCLES:-0}"
 export SEL_MIX="${SEL_MIX:-base,kernel,huge}"
@@ -115,7 +115,7 @@ run_meta() {
 
 run_plot() {
     echo "== render figures (all machines in $DATA) -> figures/selection_frag/ =="
-    python3 "$HERE/frag_plot.py" "$DATA" figures/selection_frag/
+    python3 "$HERE/plots/frag_plot.py" "$DATA" figures/selection_frag/
 }
 
 case "${1:-all}" in

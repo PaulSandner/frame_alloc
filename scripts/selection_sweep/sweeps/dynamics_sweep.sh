@@ -21,7 +21,8 @@
 # Honors every SEL_* knob (see benches/selection_sweep.rs) and BENCH_MAX_THREADS /
 # BENCH_CELL_BUDGET_S.
 set -euo pipefail
-cd "$(dirname "$0")/../.."
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR/../../.."
 
 HERE=scripts/selection_sweep
 DATA=benches/data/selection_dynamics
@@ -100,7 +101,8 @@ run_meta() {
 }
 
 run_plot() {
-    echo "== figures for selection_dynamics are WIP (no plot script yet) -> figures/selection_dynamics/ =="
+    echo "== render figures (all machines in $DATA) -> figures/selection_dynamics/ =="
+    python3 "$HERE/plots/dynamics_plot.py" "$DATA" figures/selection_dynamics/
 }
 
 case "${1:-all}" in

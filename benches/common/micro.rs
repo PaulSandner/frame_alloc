@@ -24,7 +24,7 @@
 //! Cold flushes evict exactly the metadata the op *traverses*: the bitmap span
 //! for bitmap-based allocators ([`flush_span`]), the intrusive node lines for
 //! list-based ones ([`flush_addrs`]). Small fixed metadata (the allocator
-//! struct itself, list heads) stays warm. `clflush` is x86-64 only; elsewhere 
+//! struct itself, list heads) stays warm. `clflush` is x86-64 only; elsewhere
 //! cold degrades to warm.
 
 #![allow(dead_code)]
@@ -60,7 +60,7 @@ impl Temp {
 }
 
 /// Where the interesting free entity sits relative to the metadata scan the op
-/// performs - how deep the scan runs. 
+/// performs - how deep the scan runs.
 #[derive(Clone, Copy)]
 pub enum Placement {
     /// Scan terminates (nearly) immediately - the best case.

@@ -12,14 +12,21 @@ Pure matplotlib + numpy + stdlib csv (no pandas): `pip install matplotlib`.
 Shared loading/grading/rendering come from `common`; this file holds only the
 depot_sweep headline figures.
 
-Figures (each `_<machine>` when >1 machine): alloc_comparison, free_comparison,
-        tail_comparison (base/multi p99.9), throughput_comparison, workload_health,
-        footprint, scaling/{speedup,throughput}_heatmap,
+Figures (each `_<mix>` and `_<machine>` when >1 machine):
+        latency/{alloc,free,tail}_comparison (tail = base/multi p99.9),
+        throughput/throughput_comparison, workload_health/workload_health,
+        footprint/footprint, scaling/{speedup,throughput}_heatmap,
         tuning/{depot_cap,mag_cap,dcap}_sensitivity, tuning/flush_comparison
 """
+import os
 import sys
 from math import nan
 from pathlib import Path
+
+os.environ.setdefault(
+    "MPLCONFIGDIR",
+    str(Path(os.environ.get("TMPDIR", "/tmp")) / "matplotlib"),
+)
 
 import matplotlib
 
@@ -31,12 +38,11 @@ from common import (CAP, DCAP, FULL_COLOR, MAX_TARGET_FILL_ERROR_PP,
                     MIN_HEALTHY_REP_FRACTION, MIN_OPERATION_SUCCESS_PCT,
                     TIER_COLOR, cat_axis, cellval, distinct, finish,
                     grade_proxies, graded_cell, heat_cmap, load,
-                    machine_threads, mark_relative_excluded_cell, perf_eligible, plot_graded,
+                    mark_relative_excluded_cell, perf_eligible, plot_graded,
                     prepare_output_dir, relative_cell)
 
 THROUGHPUT_NAME = "successful operations"
 
-MIX = "kernel"
 FLOW = "directional"
 HANDOFF = 50.0
 CAP_VALS = ["64", "128", "256", "512"]
@@ -45,14 +51,31 @@ DCAP_VALS = ["256", "512", "1024"]
 FLOW_VARIANTS = [("directional", HANDOFF), ("symmetric", 20.0)]
 
 
-def flow_variants(rows):
+def rows_for(rows, machine, mix):
+    return [r for r in rows if r.get("machine") == machine and r.get("mix") == mix]
+
+
+def mixes(rows):
+    return distinct(rows, "mix", order=("kernel", "huge"))
+
+
+def mix_threads(rows, machine, mix):
+    return distinct(rows_for(rows, machine, mix), "threads")
+
+
+def mix_pools(rows, machine, mix):
+    return distinct(rows_for(rows, machine, mix), "pool_frames")
+
+
+def flow_variants(rows, machine, mix):
     """The FLOW_VARIANTS actually present in the data (handoff 0% only exists as
     symmetric, so a sweep that lacks it drops gracefully)."""
-    present = {(r.get("flow"), r.get("handoff_pct")) for r in rows}
+    present = {(r.get("flow"), r.get("handoff_pct"))
+               for r in rows_for(rows, machine, mix)}
     return [(f, h) for f, h in FLOW_VARIANTS if (f, h) in present]
 
 
-def fig_class_comparison(rows, machine, out, classes, op,
+def fig_class_comparison(rows, machine, mix, out, classes, op,
                          metric="p99_ns", metric_label="p99"):
     """`metric` vs threads, one line per tier, faceted by pool, one row per size
     class.
@@ -65,8 +88,8 @@ def fig_class_comparison(rows, machine, out, classes, op,
     it is restricted to base/multi, the classes that reach its sample floor (huge
     is too rare; its deep tail lives in `max`). Empirical values below the
     comparison-grade sample floor stay visible as open, low-confidence markers."""
-    pools = distinct(rows, "pool_frames")
-    threads = machine_threads(rows, machine)
+    pools = mix_pools(rows, machine, mix)
+    threads = mix_threads(rows, machine, mix)
     tiers = [("bare", "bare"), ("mag", f"mag-c{CAP}"),
              ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}")]
     fig, axes = plt.subplots(len(classes), len(pools),
@@ -76,7 +99,7 @@ def fig_class_comparison(rows, machine, out, classes, op,
         for ci, pool in enumerate(pools):
             ax = axes[ri][ci]
             had_data = False
-            base = {"class": cls, "flow": FLOW, "mix": MIX,
+            base = {"class": cls, "flow": FLOW, "mix": mix,
                     "handoff_pct": HANDOFF, "pool_frames": pool, "machine": machine}
             for label, wrapper in tiers:
                 cells = [graded_cell(rows, metric, wrapper=wrapper,
@@ -98,16 +121,16 @@ def fig_class_comparison(rows, machine, out, classes, op,
     fig.suptitle(f"Tier comparison ({op}): successful-call {metric_label} latency, "
                  f"pool and size class (log y; solid = healthy, dashed = "
                  f"low-confidence, x = saturated; {FLOW}, cap={CAP}, dcap={DCAP}, "
-                 f"{MIX}, handoff={HANDOFF:g}%, {machine})", fontsize=11)
+                 f"{mix}, handoff={HANDOFF:g}%, {machine})", fontsize=11)
     finish(fig, out)
 
 
-def fig_throughput_comparison(rows, machine, out):
+def fig_throughput_comparison(rows, machine, mix, out):
     """Successful allocator calls/s vs threads, one line per tier (bare / mag /
     depot-lazy), faceted by pool (cols) and flow variant (rows)."""
-    pools = distinct(rows, "pool_frames")
-    variants = flow_variants(rows)
-    threads = machine_threads(rows, machine)
+    pools = mix_pools(rows, machine, mix)
+    variants = flow_variants(rows, machine, mix)
+    threads = mix_threads(rows, machine, mix)
     tiers = [("bare", "bare"), ("mag", f"mag-c{CAP}"),
              ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}")]
     fig, axes = plt.subplots(len(variants), len(pools),
@@ -116,7 +139,7 @@ def fig_throughput_comparison(rows, machine, out):
     for ri, (flow, handoff) in enumerate(variants):
         for ci, pool in enumerate(pools):
             ax = axes[ri][ci]
-            base = {"class": "multi alloc", "flow": flow, "mix": MIX,
+            base = {"class": "multi alloc", "flow": flow, "mix": mix,
                     "handoff_pct": handoff, "pool_frames": pool,
                     "machine": machine}
             for label, wrapper in tiers:
@@ -135,18 +158,18 @@ def fig_throughput_comparison(rows, machine, out):
                       + grade_proxies(), fontsize=7, frameon=False)
     fig.suptitle(f"Tier comparison: {THROUGHPUT_NAME} (solid = healthy; dashed = "
                  "low-confidence; x = saturated), pool and flow variant "
-                 f"(cap={CAP}, dcap={DCAP}, {MIX}, {machine})", fontsize=11)
+                 f"(cap={CAP}, dcap={DCAP}, {mix}, {machine})", fontsize=11)
     finish(fig, out)
 
-def fig_speedup_heatmap(rows, out, classes, op, machine):
+def fig_speedup_heatmap(rows, out, classes, op, machine, mix):
     """% speed-up vs bare on the pool x threads plane. Rows = size class (base,
     where the cache earns its keep; multi, its weakest class; huge), cols =
     cached tier. One figure per machine."""
-    pools = distinct(rows, "pool_frames")
-    threads = machine_threads(rows, machine)
+    pools = mix_pools(rows, machine, mix)
+    threads = mix_threads(rows, machine, mix)
     tiers = [("mag", f"mag-c{CAP}"),
              ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}")]
-    base = {"flow": FLOW, "mix": MIX, "handoff_pct": HANDOFF, "machine": machine}
+    base = {"flow": FLOW, "mix": mix, "handoff_pct": HANDOFF, "machine": machine}
     fig, axes = plt.subplots(len(classes), len(tiers),
                              figsize=(4.2 * len(tiers), 3.4 * len(classes)),
                              squeeze=False)
@@ -192,19 +215,19 @@ def fig_speedup_heatmap(rows, out, classes, op, machine):
                          label="speed-up vs bare (%)")
     fig.suptitle(f"Speed-up vs bare on the pool x threads plane "
                  f"({op} p99, cap={CAP}, dcap={DCAP}, flow={FLOW}, "
-                 f"handoff={HANDOFF:g}%, {MIX}, {machine}); healthy cells only, "
+                 f"handoff={HANDOFF:g}%, {mix}, {machine}); healthy cells only, "
                  "excluded hatched (x saturated, ~ low-conf, != incomparable); "
                  "colour clamped to +/-100%", fontsize=11)
     finish(fig, out)
 
 
-def fig_throughput_heatmap(rows, out, machine):
+def fig_throughput_heatmap(rows, out, machine, mix):
     """Successful-call throughput speed-up vs bare on the pool x threads plane, rows =
     flow variant (directional / symmetric at the shipping handoff, plus the
     symmetric 0%-handoff baseline), cols = cached tier. One figure per machine."""
-    pools = distinct(rows, "pool_frames")
-    variants = flow_variants(rows)
-    threads = machine_threads(rows, machine)
+    pools = mix_pools(rows, machine, mix)
+    variants = flow_variants(rows, machine, mix)
+    threads = mix_threads(rows, machine, mix)
     tiers = [("mag", f"mag-c{CAP}"),
              ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}")]
     clamp = 150.0
@@ -213,7 +236,7 @@ def fig_throughput_heatmap(rows, out, machine):
                              figsize=(4.2 * len(tiers), 3.4 * len(variants)),
                              squeeze=False)
     for ri, (flow, handoff) in enumerate(variants):
-        base = {"class": "multi alloc", "flow": flow, "mix": MIX,
+        base = {"class": "multi alloc", "flow": flow, "mix": mix,
                 "handoff_pct": handoff, "machine": machine}
         for ci, (label, wrapper) in enumerate(tiers):
             ax = axes[ri][ci]
@@ -254,14 +277,14 @@ def fig_throughput_heatmap(rows, out, machine):
             fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04,
                          label=f"{tp_name} vs bare (%)")
     fig.suptitle(f"{tp_name} vs bare on the pool x threads plane "
-                 f"(cap={CAP}, dcap={DCAP}, {MIX}, {machine}); healthy cells only, "
+                 f"(cap={CAP}, dcap={DCAP}, {mix}, {machine}); healthy cells only, "
                  "excluded hatched (x saturated, ~ low-conf, != incomparable); "
                  f"colour clamped to +/-{clamp:.0f}%",
                  fontsize=11)
     finish(fig, out)
 
 
-def fig_quality_comparison(rows, machine, out):
+def fig_quality_comparison(rows, machine, mix, out):
     """Why cells are excluded from the performance figures, at the operating point.
 
     Three rows, one per continuous gate/characterisation quantity: op-success
@@ -269,11 +292,12 @@ def fig_quality_comparison(rows, machine, out):
     handoff (workload shape, not a gate). A hollow ring marks every (tier,
     threads) cell that the performance gate drops, so a ~100%-success point that
     still vanishes downstream points the reader to the row that failed it."""
-    pools = distinct(rows, "pool_frames")
-    threads = machine_threads(rows, machine)
+    pools = mix_pools(rows, machine, mix)
+    threads = mix_threads(rows, machine, mix)
     tiers = [("bare", "bare"), ("mag", f"mag-c{CAP}"),
              ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}")]
-    util_target = next((float(t) for t in distinct(rows, "util_peak_pct")), None)
+    util_target = next((float(t) for t in distinct(rows_for(rows, machine, mix),
+                                                   "util_peak_pct")), None)
     metrics = [
         ("successful operations", "operation_success_pct", "%",
          MIN_OPERATION_SUCCESS_PCT),
@@ -292,7 +316,7 @@ def fig_quality_comparison(rows, machine, out):
                 ax.axhspan(ref - MAX_TARGET_FILL_ERROR_PP,
                            ref + MAX_TARGET_FILL_ERROR_PP,
                            color="#2ca02c", alpha=0.10, lw=0)
-            common = {"class": "base alloc", "flow": FLOW, "mix": MIX,
+            common = {"class": "base alloc", "flow": FLOW, "mix": mix,
                       "handoff_pct": HANDOFF, "pool_frames": pool,
                       "machine": machine}
             for tier, wrapper in tiers:
@@ -329,7 +353,7 @@ def fig_quality_comparison(rows, machine, out):
     handles, _ = axes[0][0].get_legend_handles_labels()
     axes[0][0].legend(handles=handles, fontsize=7, frameon=False)
     fig.suptitle("Workload health at the operating point "
-                 f"({FLOW}, handoff {HANDOFF:g}%, cap={CAP}, dcap={DCAP}, {MIX}, "
+                 f"({FLOW}, handoff {HANDOFF:g}%, cap={CAP}, dcap={DCAP}, {mix}, "
                  "base alloc). Dotted = row target; green band = fill acceptance "
                  "window; hollow ring = cell excluded from the performance figures "
                  f"(needs >= {MIN_HEALTHY_REP_FRACTION:.0%} of reps with fill "
@@ -339,7 +363,7 @@ def fig_quality_comparison(rows, machine, out):
     finish(fig, out)
 
 
-def fig_footprint(rows, machine, out):
+def fig_footprint(rows, machine, mix, out):
     """Cache footprint: base frames the front-end holds out of the pool.
 
     The counterpart cost to every speed-up figure — a warm cache is fast because
@@ -348,8 +372,8 @@ def fig_footprint(rows, machine, out):
     same as a fraction of the pool, so a fixed depth reads as an expensive hold on
     a small pool and a cheap one on a large pool. Cols = pool, x = threads, one
     line per tier (bare sequesters nothing and is omitted)."""
-    pools = distinct(rows, "pool_frames")
-    threads = machine_threads(rows, machine)
+    pools = mix_pools(rows, machine, mix)
+    threads = mix_threads(rows, machine, mix)
     tiers = [("mag", f"mag-c{CAP}", TIER_COLOR["mag"]),
              ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}", TIER_COLOR["depot-lazy"]),
              ("depot-full", f"depot-full-c{CAP}-d{DCAP}", FULL_COLOR)]
@@ -364,7 +388,7 @@ def fig_footprint(rows, machine, out):
             had_data = False
             for tlabel, wrapper, color in tiers:
                 cells = [graded_cell(rows, metric, wrapper=wrapper, threads=t,
-                                     **{"class": "base alloc"}, flow=FLOW, mix=MIX,
+                                     **{"class": "base alloc"}, flow=FLOW, mix=mix,
                                      handoff_pct=HANDOFF, pool_frames=pool,
                                      machine=machine) for t in threads]
                 had_data |= any(c[1] == c[1] for c in cells)
@@ -382,12 +406,12 @@ def fig_footprint(rows, machine, out):
     axes[0][0].legend(handles=axes[0][0].get_legend_handles_labels()[0]
                       + grade_proxies(), fontsize=7, frameon=False)
     fig.suptitle(f"Cache footprint — base frames sequestered by the front-end "
-                 f"(c{CAP}-d{DCAP}, {FLOW}, {MIX}, handoff={HANDOFF:g}%, {machine}): "
+                 f"(c{CAP}-d{DCAP}, {FLOW}, {mix}, handoff={HANDOFF:g}%, {machine}): "
                  "lower is cheaper", fontsize=11)
     finish(fig, out)
 
 
-def fig_flush_comparison(rows, machine, out):
+def fig_flush_comparison(rows, machine, mix, out):
     """Depot flush policy at the shipping cap/dcap: LazyFlush vs FullFlush.
 
     The policy governs the contiguous-flush path. Rows expose the trade it makes:
@@ -398,8 +422,8 @@ def fig_flush_comparison(rows, machine, out):
     `flush_per_huge` (frames drained per huge). p99.9 rides the base class because
     huge allocations are too rare to fill the p99.9 reservoir. Cols = pool. Both
     policies are graded (solid healthy / dashed low-confidence / x saturated)."""
-    pools = distinct(rows, "pool_frames")
-    threads = machine_threads(rows, machine)
+    pools = mix_pools(rows, machine, mix)
+    threads = mix_threads(rows, machine, mix)
     policies = [("depot-lazy", "lazy", TIER_COLOR["depot-lazy"]),
                 ("depot-full", "full", FULL_COLOR)]
     # (row label, column, size class the metric is read from, unit, log axis).
@@ -418,7 +442,7 @@ def fig_flush_comparison(rows, machine, out):
             for plabel, flush, color in policies:
                 wrapper = f"depot-{flush}-c{CAP}-d{DCAP}"
                 cells = [graded_cell(rows, metric, wrapper=wrapper, threads=t,
-                                     **{"class": cls}, flow=FLOW, mix=MIX,
+                                     **{"class": cls}, flow=FLOW, mix=mix,
                                      handoff_pct=HANDOFF, pool_frames=pool,
                                      machine=machine) for t in threads]
                 had_data |= any(c[1] == c[1] for c in cells)
@@ -436,22 +460,23 @@ def fig_flush_comparison(rows, machine, out):
     axes[0][0].legend(handles=axes[0][0].get_legend_handles_labels()[0]
                       + grade_proxies(), fontsize=7, frameon=False)
     fig.suptitle(f"Depot flush policy — lazy vs full (c{CAP}-d{DCAP}, {FLOW}, "
-                 f"{MIX}, handoff={HANDOFF:g}%, {machine}): higher throughput and "
+                 f"{mix}, handoff={HANDOFF:g}%, {machine}): higher throughput and "
                  "occupancy, lower huge worst-case tail are better", fontsize=11)
     finish(fig, out)
 
 
-def fig_knob_sensitivity(rows, machine, out, vary, values, fixed,
+def fig_knob_sensitivity(rows, machine, mix, out, vary, values, fixed,
                          tier_pin, tier_label):
     """Compact tuning view with the tuned knob on x and no hidden exclusions."""
-    pools = distinct(rows, "pool_frames")
+    pools = mix_pools(rows, machine, mix)
     # Pin one contention level. The cap/dcap optimum is thread-invariant on this
     # data, so a single thread is representative; prefer 8 (comparable across
     # machines) but fall back to the machine's max when it never ran 8.
-    thr = machine_threads(rows, machine)
+    thr = mix_threads(rows, machine, mix)
     pin_thread = 8.0 if 8.0 in thr else (thr[-1] if thr else 8.0)
     values = [value for value in values
               if any(r.get(vary) == value and r.get("machine") == machine and
+                     r.get("mix") == mix and
                      all(r.get(k) == v for k, v in tier_pin.items())
                      for r in rows)]
     x = [float(value) for value in values]
@@ -469,7 +494,7 @@ def fig_knob_sensitivity(rows, machine, out, vary, values, fixed,
             ax = axes[ri][ci]
             cells = []
             for value in values:
-                pin = dict(mix=MIX, flow=FLOW, handoff_pct=HANDOFF,
+                pin = dict(mix=mix, flow=FLOW, handoff_pct=HANDOFF,
                            pool_frames=pool, threads=pin_thread,
                            machine=machine, **tier_pin, **fixed,
                            **{vary: value}, **{"class": cls})
@@ -492,7 +517,7 @@ def fig_knob_sensitivity(rows, machine, out, vary, values, fixed,
                       frameon=False)
     fixed_text = ", ".join(f"{key}={value}" for key, value in fixed.items())
     fig.suptitle(f"{tier_label} {vary} sensitivity at {int(pin_thread)} threads "
-                 f"({machine})" + (f" ({fixed_text})" if fixed_text else ""),
+                 f"({mix}, {machine})" + (f" ({fixed_text})" if fixed_text else ""),
                  fontsize=11)
     finish(fig, out)
 
@@ -501,44 +526,61 @@ def main():
     src = sys.argv[1] if len(sys.argv) > 1 else "benches/data/depot_sweep"
     outdir = Path(sys.argv[2] if len(sys.argv) > 2 else "figures/depot_sweep")
     prepare_output_dir(outdir)
-    (outdir / "tuning").mkdir(exist_ok=True)
-    (outdir / "scaling").mkdir(exist_ok=True)
+    out = {
+        "latency": outdir / "latency",
+        "throughput": outdir / "throughput",
+        "workload_health": outdir / "workload_health",
+        "footprint": outdir / "footprint",
+        "scaling": outdir / "scaling",
+        "tuning": outdir / "tuning",
+    }
+    for path in out.values():
+        path.mkdir(exist_ok=True)
     rows = load(src)
     machines = distinct(rows, "machine")
 
     alloc_classes = ["base alloc", "multi alloc", "huge alloc"]
     free_classes = ["base free", "multi free", "huge free"]
     for m in machines:
-        sfx = "" if len(machines) == 1 else f"_{m}"
-        fig_class_comparison(rows, m, outdir / f"alloc_comparison{sfx}",
-                             alloc_classes, "alloc")
-        fig_class_comparison(rows, m, outdir / f"free_comparison{sfx}",
-                             free_classes, "free")
-        # Deep-tail companion: p99.9 exposes the cached tiers' rare-refill cost
-        # that the cache-hit-dominated p99 hides. base/multi only — huge is too
-        # rare to reach the p99.9 sample floor (its deep tail lives in `max`).
-        fig_class_comparison(rows, m, outdir / f"tail_comparison{sfx}",
-                             ["base alloc", "multi alloc"], "alloc",
-                             metric="p999_ns", metric_label="p99.9")
-        fig_throughput_comparison(rows, m, outdir / f"throughput_comparison{sfx}")
-        fig_quality_comparison(rows, m, outdir / f"workload_health{sfx}")
-        fig_footprint(rows, m, outdir / f"footprint{sfx}")
-        fig_speedup_heatmap(rows, outdir / "scaling" / f"speedup_heatmap{sfx}",
-                            alloc_classes, "alloc", m)
-        fig_throughput_heatmap(rows,
-                               outdir / "scaling" / f"throughput_heatmap{sfx}", m)
-        fig_knob_sensitivity(
-            rows, m, outdir / "tuning" / f"depot_cap_sensitivity{sfx}",
-            "cap", CAP_VALS, {"dcap": DCAP},
-            {"tier": "depot", "flush": "lazy"}, "depot-lazy")
-        fig_knob_sensitivity(
-            rows, m, outdir / "tuning" / f"mag_cap_sensitivity{sfx}",
-            "cap", CAP_VALS, {}, {"tier": "mag"}, "mag")
-        fig_knob_sensitivity(
-            rows, m, outdir / "tuning" / f"dcap_sensitivity{sfx}",
-            "dcap", DCAP_VALS, {"cap": CAP},
-            {"tier": "depot", "flush": "lazy"}, "depot-lazy")
-        fig_flush_comparison(rows, m, outdir / "tuning" / f"flush_comparison{sfx}")
+        for mix in mixes([r for r in rows if r.get("machine") == m]):
+            tag = f"{mix}" + ("" if len(machines) == 1 else f"_{m}")
+            fig_class_comparison(rows, m, mix,
+                                 out["latency"] / f"alloc_comparison_{tag}",
+                                 alloc_classes, "alloc")
+            fig_class_comparison(rows, m, mix,
+                                 out["latency"] / f"free_comparison_{tag}",
+                                 free_classes, "free")
+            # Deep-tail companion: p99.9 exposes the cached tiers' rare-refill
+            # cost that the cache-hit-dominated p99 hides. base/multi only —
+            # huge is too rare to reach the p99.9 sample floor (its deep tail
+            # lives in `max`).
+            fig_class_comparison(rows, m, mix,
+                                 out["latency"] / f"tail_comparison_{tag}",
+                                 ["base alloc", "multi alloc"], "alloc",
+                                 metric="p999_ns", metric_label="p99.9")
+            fig_throughput_comparison(
+                rows, m, mix, out["throughput"] / f"throughput_comparison_{tag}")
+            fig_quality_comparison(
+                rows, m, mix, out["workload_health"] / f"workload_health_{tag}")
+            fig_footprint(rows, m, mix, out["footprint"] / f"footprint_{tag}")
+            fig_speedup_heatmap(
+                rows, out["scaling"] / f"speedup_heatmap_{tag}",
+                alloc_classes, "alloc", m, mix)
+            fig_throughput_heatmap(
+                rows, out["scaling"] / f"throughput_heatmap_{tag}", m, mix)
+            fig_knob_sensitivity(
+                rows, m, mix, out["tuning"] / f"depot_cap_sensitivity_{tag}",
+                "cap", CAP_VALS, {"dcap": DCAP},
+                {"tier": "depot", "flush": "lazy"}, "depot-lazy")
+            fig_knob_sensitivity(
+                rows, m, mix, out["tuning"] / f"mag_cap_sensitivity_{tag}",
+                "cap", CAP_VALS, {}, {"tier": "mag"}, "mag")
+            fig_knob_sensitivity(
+                rows, m, mix, out["tuning"] / f"dcap_sensitivity_{tag}",
+                "dcap", DCAP_VALS, {"cap": CAP},
+                {"tier": "depot", "flush": "lazy"}, "depot-lazy")
+            fig_flush_comparison(
+                rows, m, mix, out["tuning"] / f"flush_comparison_{tag}")
 
 
 if __name__ == "__main__":

@@ -8,9 +8,7 @@
 #
 # Isolates the thread axis at a single committed pool (<= SLOW_POOL_CAP, so every
 # candidate — including the intrusive freelist/list and in-header tlsf — runs) at a
-# fixed mid-fill target. bare is ON: this is the clean throughput/latency-vs-threads
-# figure where the bare-locked backends and the locked ext-buddy/tlsf anchors flatten
-# while the depot-wrapped candidates keep scaling.
+# fixed mid-fill target. bare is included.
 #
 # Per-machine files (named by $MACHINE, default: hostname slug) so a second
 # machine's run drops in beside the first; `plot` unions all of them.
@@ -27,7 +25,8 @@
 # Honors every SEL_* knob (see benches/selection_sweep.rs) and BENCH_MAX_THREADS /
 # BENCH_CELL_BUDGET_S.
 set -euo pipefail
-cd "$(dirname "$0")/../.."
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR/../../.."
 
 HERE=scripts/selection_sweep
 DATA=benches/data/selection_scaling
@@ -98,7 +97,8 @@ run_meta() {
 }
 
 run_plot() {
-    echo "== figures for selection_scaling are WIP (no plot script yet) -> figures/selection_scaling/ =="
+    echo "== render figures (all machines in $DATA) -> figures/selection_scaling/ =="
+    python3 "$HERE/plots/scaling_plot.py" "$DATA" figures/selection_scaling/
 }
 
 case "${1:-all}" in

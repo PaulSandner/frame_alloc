@@ -10,8 +10,8 @@
 //! `#[path = "common/extern_llfree.rs"]`-included by the benchmark binaries; it
 //! never touches `src/`, which stays `no_std` + dependency-free + alloc-free.
 //!
-//! Unlike the two structural anchors LLFree is a *lock-free, cache-friendly, multicore* 
-//! page-frame allocator, the sweep labels it `llfree`/`lf` (lock-free) to set it apart 
+//! Unlike the two structural anchors LLFree is a *lock-free, cache-friendly, multicore*
+//! page-frame allocator, the sweep labels it `llfree`/`lf` (lock-free) to set it apart
 //! from the `lk` (locked) anchors.
 //!
 //! # Structural fit

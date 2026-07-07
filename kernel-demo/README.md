@@ -100,13 +100,10 @@ timeout 20 qemu-system-x86_64 \
 
 Three toolchain details are important - all configured in `.cargo/config.toml`:
 
-- **Non-PIE link (the critical one).** Modern `x86_64-unknown-none` defaults to a
+- **Non-PIE link.** Modern `x86_64-unknown-none` defaults to a
   position-independent executable (every segment based at vaddr 0). The
-  `bootloader` 0.9 ELF loader can't relocate a PIE kernel - it maps every segment
-  at `0x0` and panics with *"failed to map segment starting at Page(0x0) …
-  PageAlreadyMapped"*. We force a fixed, non-PIE load base with
-  `rustflags = ["-C", "relocation-model=static", "-C", "link-arg=-no-pie"]`. Verify
-  with `readelf -h …/kernel-demo` -> `Type: EXEC` (not `DYN`).
+  `bootloader` 0.9 ELF loader can't relocate a PIE kernel. We force a fixed, non-PIE load base with
+  `rustflags = ["-C", "relocation-model=static", "-C", "link-arg=-no-pie"]`. 
 - **Built-in target, not a `.json` spec.** Recent nightlies gate custom JSON target
   specs behind `-Zjson-target-spec`, so we use the built-in `x86_64-unknown-none`
   (already soft-float, no-SSE, no red zone - no custom spec needed).

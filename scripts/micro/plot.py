@@ -109,9 +109,19 @@ def style_axes(ax):
 
 
 def draw_floor(ax, floors):
-    """Dashed Instant-floor reference line(s) - one per distinct machine floor."""
-    for f in sorted(set(floors.values())):
+    """Dashed Instant-floor reference line(s), one per distinct machine floor.
+    With >1 machine, tag each line with the machine(s) it belongs to at the
+    right edge, since a floor otherwise carries no machine encoding."""
+    by_val = {}
+    for m, f in floors.items():
+        by_val.setdefault(f, []).append(m)
+    multi = len(floors) > 1
+    for f in sorted(by_val):
         ax.axhline(f, **FLOOR_STYLE)
+        if multi:
+            ax.text(0.995, f, ", ".join(sorted(by_val[f])),
+                    transform=ax.get_yaxis_transform(), ha="right", va="bottom",
+                    fontsize=6.5, color="#888", clip_on=True)
     return bool(floors)
 
 
@@ -369,7 +379,7 @@ def main():
             his = [by_case[c][2] for c in cases]
             p99 = [by_case[c][3] for c in cases]
             bars(ax, cases, meds, los, his, COLOR["freelist"], p99=p99)
-            draw_floor(ax, floors)
+            draw_floor(ax, {m: floors[m]} if m in floors else {})
             ax.set_xlabel("adjacent free neighbours")
             ax.set_ylabel("ns / free (median)")
             handles = [Line2D([], [], color="#333", marker="_", ls="none", label="p99"),
@@ -377,7 +387,8 @@ def main():
             ax.legend(handles=handles, fontsize=8, frameon=False)
             finish(fig, outdir / f"micro_coalesce_{m}",
                    f"Coalesce cases - freelist free() merge arithmetic - {m}\n"
-                   "(walk ≈ 0, so only the merge bookkeeping differs; error bars = median CI)")
+                   "(warm cache; walk ≈ 0, so only the merge bookkeeping differs; "
+                   "error bars = median CI)")
 
     tier_figures(rows, machines, outdir)
 
