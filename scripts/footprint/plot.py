@@ -80,6 +80,7 @@ CANDIDATE_ORDER = (
     + [
         ("regioned-bitmap", "r4"),
         ("regioned-bitmap", "r16"),
+        ("llfree", "lf"),
         ("ext-buddy", "lk"),
         ("ext-tlsf", "lk"),
     ]
@@ -92,6 +93,7 @@ COLOR = {
     "freelist": "#d62728",
     "regioned-bitmap-r4": "#7f7f7f",
     "regioned-bitmap-r16": "#bcbd22",
+    "llfree": "#b15928",
     "ext-buddy": "#393b79",
     "ext-tlsf": "#637939",
 }
@@ -109,6 +111,7 @@ MAIN_CANDIDATES = [
     "list",
     "freelist",
     MAIN_DEPOT_CANDIDATE,
+    "llfree",
     "ext-buddy",
     "ext-tlsf",
 ]
@@ -122,7 +125,7 @@ WRAPPER_CANDIDATES = [f"{alloc}-{config}" for alloc, config, _color, _style in W
 def candidate_key(row):
     alloc = row["alloc"]
     config = row["config"]
-    if config in ("bare", "lk"):
+    if config in ("bare", "lk", "lf"):
         return alloc
     return f"{alloc}-{config}"
 

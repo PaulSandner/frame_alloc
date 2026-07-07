@@ -6,22 +6,25 @@
 //! ## What is reported
 //!
 //! For every candidate:
-//! * `control_struct_bytes` — `size_of` of the allocator struct itself (stack/heap
+//! * `control_struct_bytes` - `size_of` of the allocator struct itself (stack/heap
 //!   resident, independent of pool).
-//! * `in_pool_meta_bytes` — metadata carved out of the managed region, measured as
+//! * `in_pool_meta_bytes` - metadata carved out of the managed region, measured as
 //!   `region_bytes - total_bytes()`.
 //! * `total_meta_bytes`, `overhead_pct` (of managed bytes), `meta_bytes_per_frame`.
-//! * `seq_capacity_frames` — worst-case frames a wrapper can hold idle in its
+//! * `seq_capacity_frames` - worst-case frames a wrapper can hold idle in its
 //!   per-CPU magazines + shared depot (`SLOTS*CAP (+ DEPOT_CAP)`). 0 for unwrapped
 //!   allocators. Magazine/depot rows sweep `SLOTS` ([`SLOTS_SWEEP`]) as well as
 //!   `CAP`/`DEPOT_CAP`.
-//! * `location` — where the metadata lives: in-pool bitmap / intrusive / control-struct
+//! * `location` - where the metadata lives: in-pool bitmap / intrusive / control-struct
 //!   / heap (dynamic).
 //!
 //! The **buddy-backed** candidates (bitmap, summary, magazine, depot) are built over
 //! a sparse `MAP_NORESERVE` region and initialised so `in_pool_meta_bytes` is read
 //! exactly from `AllocatorStats`. The **intrusive** (list/freelist) and **external**
-//! (ext-buddy/tlsf) candidates are reported analytically.
+//! (ext-buddy/tlsf) candidates are reported analytically. **LLFree** (`llfree`/`lf`)
+//! is built too, but keeps its metadata out-of-band: its exact `metadata_size` is
+//! read from the adapter and reported in `in_pool_meta_bytes` as the fair analogue
+//! of the buddies' carved bitmap (it never actually carves the pool).
 //!
 //! Run:
 //! ```text
@@ -62,7 +65,7 @@ fn main() {
     {
         let _ = (csv, pools);
         eprintln!(
-            "footprint: build with `--features stats` — the total_bytes/reserved_frames \
+            "footprint: build with `--features stats` - the total_bytes/reserved_frames \
              accessors it reads are stats-gated."
         );
     }
@@ -97,7 +100,7 @@ mod imp {
     const SLOTS_SWEEP: [usize; 3] = [4, 16, 64];
     const _: () = assert!(
         SLOTS_SWEEP[2] == SLOTS,
-        "SLOTS_SWEEP's largest entry should mirror sweep::SLOTS — update both if it changes"
+        "SLOTS_SWEEP's largest entry should mirror sweep::SLOTS - update both if it changes"
     );
 
     /// One tabulated row. `managed` = bytes handed out when fully free; `in_pool` =
@@ -160,7 +163,7 @@ mod imp {
 
     pub fn run(csv: bool, pools: &[usize]) {
         eprintln!(
-            "footprint — pools={pools:?} SLOTS_SWEEP={SLOTS_SWEEP:?} DEPOT_CAP={DEPOT_CAP} \
+            "footprint - pools={pools:?} SLOTS_SWEEP={SLOTS_SWEEP:?} DEPOT_CAP={DEPOT_CAP} \
              ORDERS={ORDERS}\n\
              (managed excludes in-pool metadata; seq_capacity is worst-case wrapper hold)"
         );
@@ -198,7 +201,7 @@ mod imp {
                 "in-pool bitmap+summary",
             );
 
-            // Intrusive: nodes live inside free frames — 0 standing in-pool metadata, report
+            // Intrusive: nodes live inside free frames - 0 standing in-pool metadata, report
             // analytically. `managed` is the full pool; the structural cost is the
             // `base >= size_of::<Node>()` floor, not standing bytes.
             emit(
@@ -321,7 +324,7 @@ mod imp {
 
             // External anchors (analytic, for context):
             // ext-buddy keeps its free lists in heap BTreeSets: 0 in-pool, but a
-            // dynamic heap footprint that grows with fragmentation — not a static
+            // dynamic heap footprint that grows with fragmentation - not a static
             // figure (see the fragmentation bench). TLSF keeps free-list headers in
             // the pool; its exact carve-out needs its own accounting, reported here
             // only as the control struct.
@@ -347,6 +350,32 @@ mod imp {
                 0,
                 "in-pool free-list headers (not counted here)",
             );
+
+            // LLFree (llfree/lf): out-of-band metadata - per-CPU locals, tree
+            // array and lower bitfields in three heap buffers, sized up front by
+            // `LLFree::metadata_size`. Unlike ext-buddy's dynamic heap this is a
+            // fixed, deterministic figure, so we build the adapter and read the
+            // exact `struct_bytes()`. It never carves the pool; but its pool-scaling
+            // per-frame metadata is still reported in the in-pool column as the fair
+            // analogue of the buddies' carved bitmap.
+            {
+                let r = Region::new_sparse(region_bytes, align_bytes());
+                let a = crate::extern_llfree::ExternLlfree::new(r.addr(), BASE, pool);
+                let meta = a.struct_bytes();
+                drop(a);
+                drop(r);
+                emit(
+                    csv,
+                    "llfree",
+                    "lf",
+                    pool,
+                    region_bytes,
+                    size_of::<crate::extern_llfree::ExternLlfree>(),
+                    meta,
+                    0,
+                    "out-of-band heap (sized by frame count)",
+                );
+            }
         }
     }
 }
@@ -354,6 +383,9 @@ mod imp {
 #[cfg(feature = "stats")]
 #[path = "common/extern_buddy.rs"]
 mod extern_buddy;
+#[cfg(feature = "stats")]
+#[path = "common/extern_llfree.rs"]
+mod extern_llfree;
 #[cfg(feature = "stats")]
 #[path = "common/extern_tlsf.rs"]
 mod extern_tlsf;
