@@ -10,13 +10,9 @@
 //! `#[path = "common/extern_llfree.rs"]`-included by the benchmark binaries; it
 //! never touches `src/`, which stays `no_std` + dependency-free + alloc-free.
 //!
-//! Unlike the two structural anchors — the `BTreeSet` buddy
-//! ([`LockedExternBuddy`](super::extern_buddy::LockedExternBuddy)) and the O(1)
-//! TLSF heap ([`LockedExternTlsf`](super::extern_tlsf::LockedExternTlsf)), both
-//! of which serialise every operation behind a single lock — LLFree is a
-//! *lock-free, cache-friendly, multicore* page-frame allocator, the
-//! sweep labels it `llfree`/`lf` (lock-free) to set it apart from the `lk`
-//! (locked) anchors.
+//! Unlike the two structural anchors LLFree is a *lock-free, cache-friendly, multicore* 
+//! page-frame allocator, the sweep labels it `llfree`/`lf` (lock-free) to set it apart 
+//! from the `lk` (locked) anchors.
 //!
 //! # Structural fit
 //!
@@ -43,7 +39,7 @@
 //! # Address ↔ frame mapping
 //!
 //! As with the other adapters the bench "physical" pool is real heap memory
-//! exposed through [`Provenance`](frame_alloc) identity, so a `FrameId` `i`
+//! exposed through [`Provenance`](frame_alloc::Provenance) identity, so a `FrameId` `i`
 //! becomes the exposed-provenance address `base_phys + i · base_bytes`, and the
 //! inverse on dealloc. With the pool base aligned to the max block size (as every
 //! buddy arm already requires), a naturally order-aligned block yields an address
@@ -76,7 +72,7 @@ struct MetaBuf {
 impl MetaBuf {
     /// Allocate `size` zeroed bytes aligned for LLFree. `size` is rounded up to a
     /// non-zero allocation so the pointer is always valid and aligned even for a
-    /// (degenerate) zero-sized region.
+    /// zero-sized region.
     fn new(size: usize) -> Self {
         let layout = Layout::from_size_align(size.max(1), META_ALIGN).expect("valid meta layout");
         // SAFETY: `layout` has non-zero size and a valid power-of-two alignment.

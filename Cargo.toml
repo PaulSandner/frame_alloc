@@ -27,6 +27,18 @@ name = "depot_sweep"
 harness = false
 
 [[bench]]
+name = "micro_buddy"
+harness = false
+
+[[bench]]
+name = "micro_freelist"
+harness = false
+
+[[bench]]
+name = "micro_tiers"
+harness = false
+
+[[bench]]
 name = "footprint"
 harness = false
 

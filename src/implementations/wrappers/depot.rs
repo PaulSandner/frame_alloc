@@ -215,7 +215,7 @@ impl<
     }
 
     /// Push as many of `src` as fit into the depot. Returns the number accepted.
-    /// The caller holds Renamed depot sweep result dir before new runthe source magazine's lock.
+    /// The caller holds the source magazine's lock.
     fn push_to_depot(&self, src: &[usize]) -> usize {
         let mut depot = self.depot.lock();
         let pushed = depot.push_slice(src);

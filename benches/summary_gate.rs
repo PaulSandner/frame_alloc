@@ -44,37 +44,26 @@
 //! test sits above it once `W`/`S` pass the crossover, the only region that decides
 //! the gate. The exact floor is measured once per run and emitted as `instant_floor_ns=<n>`
 //! on stderr. `clflush`-based cold timing is x86-64 only; on other arches the cold
-//! groups degrade to warm (documented at `flush_bitmap`).
+//! groups degrade to warm (documented at `micro::flush_span`).
 
 use criterion::measurement::WallTime;
 use criterion::{
     BenchmarkGroup, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main,
 };
-use frame_alloc::{GateConfig, PageSize, PhysicalAllocator, RegionInit, SummaryBuddyAllocator};
-use std::sync::{Barrier, Once};
+use frame_alloc::{GateConfig, PhysicalAllocator, RegionInit, SummaryBuddyAllocator};
+use std::sync::Barrier;
 use std::time::{Duration, Instant};
 
 #[path = "common/harness.rs"]
 mod harness;
+#[path = "common/micro.rs"]
+mod micro;
 #[path = "common/stats.rs"]
 mod stats;
 use harness::{Region, n};
+use micro::{BASE, BASE_BYTES, Placement, WORD_BITS, leave_one_free_at, round_trip};
 
-/// Announce the per-sample `Instant` floor once per process (whichever Criterion
-/// group runs first), so it lands on stderr for `capture_meta.py` to record. The
-/// gate crossover this bench measures sits right on this floor, so the recorded
-/// value is what the small-`W` points should be read against.
-fn report_floor() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        stats::report_floor_ns();
-    });
-}
-
-const BASE: PageSize = PageSize::from_log2(12); // 4 KiB base frame
-const BASE_BYTES: usize = 1 << 12;
 const ORDERS: usize = 4;
-const WORD_BITS: usize = usize::BITS as usize;
 const MARGIN: usize = 8; // spare frames absorbing the in-pool bitmap reservation
 
 /// Summary on for every order, cursor off — isolates the summary's effect.
@@ -105,46 +94,6 @@ impl GateConfig for CursorOff {
     const CURSOR_MIN_SUMMARY_WORDS: usize = usize::MAX;
 }
 
-/// Which L1 word holds the single surviving free block -> how deep the scan runs
-/// before it hits a free bit.
-#[derive(Clone, Copy)]
-enum Placement {
-    /// Lowest-address free block — scan terminates in (near) word 0.
-    Start,
-    /// Free block nearest the pool midpoint — half-depth scan.
-    Mid,
-    /// Highest-address free block — full-depth scan; the worst case / tail bound.
-    End,
-}
-
-impl Placement {
-    const ALL: [Placement; 3] = [Placement::Start, Placement::Mid, Placement::End];
-    fn tag(self) -> &'static str {
-        match self {
-            Placement::Start => "start",
-            Placement::Mid => "mid",
-            Placement::End => "end",
-        }
-    }
-}
-
-/// Bitmap byte length for a `total_frames` pool under gate `G` — mirrors the
-/// allocator's own `alloc_bitmap_words_for`, so the cold path flushes exactly the
-/// bitmap (and nothing else).
-fn bitmap_bytes<G: GateConfig>(total_frames: usize) -> usize {
-    let mut words = 0usize;
-    for k in 0..ORDERS {
-        let l1 = total_frames.div_ceil(1 << k).div_ceil(WORD_BITS);
-        let summary = if l1 > G::SUMMARY_MIN_L1_WORDS {
-            l1.div_ceil(WORD_BITS)
-        } else {
-            0
-        };
-        words += l1 + summary;
-    }
-    words * size_of::<usize>()
-}
-
 /// Build an allocator over a `total_frames` pool and `init` it. The pool is a
 /// `MAP_NORESERVE` mapping with **no prefault**.
 fn build<G: GateConfig>(total_frames: usize) -> (Region, SummaryBuddyAllocator<ORDERS, G>) {
@@ -156,69 +105,6 @@ fn build<G: GateConfig>(total_frames: usize) -> (Region, SummaryBuddyAllocator<O
     unsafe { a.init_region(region.addr(), region.ptr(), bytes) };
     (region, a)
 }
-
-/// Drain every order-0 frame, then free a single block at `place`, leaving exactly
-/// one free order-0 block at a controlled scan depth. Its buddy stays allocated
-/// (every other block is held), so an alloc+free round-trip restores this exact state
-/// without merging. `mid_target` is the pool midpoint.
-fn leave_one_free_at<A: PhysicalAllocator>(a: &A, place: Placement, mid_target: usize) {
-    let mut lo = usize::MAX;
-    let mut hi = 0usize;
-    let mut mid = 0usize;
-    let mut mid_dist = usize::MAX;
-    let mut any = false;
-    while let Ok(p) = a.allocate_physical(BASE, n(1)) {
-        lo = lo.min(p);
-        hi = hi.max(p);
-        let d = p.abs_diff(mid_target);
-        if d < mid_dist {
-            mid_dist = d;
-            mid = p;
-        }
-        any = true;
-    }
-    assert!(any, "pool had no allocatable frame");
-    let keep = match place {
-        Placement::Start => lo,
-        Placement::Mid => mid,
-        Placement::End => hi,
-    };
-    // SAFETY: `keep` was just returned by this allocator and is not used again.
-    unsafe { a.deallocate_physical(BASE, n(1), keep) };
-}
-
-/// One alloc+dealloc round-trip over the single-free-block state: the allocator holds
-/// exactly one free order-0 block, so the alloc must scan to it and the dealloc
-/// returns it without merging — net-zero, identical state each call.
-#[inline]
-fn round_trip<A: PhysicalAllocator>(a: &A) {
-    let n1 = n(1);
-    let p = a.allocate_physical(BASE, n1).expect("single free block");
-    // SAFETY: `p` was just returned; same `(ps, count)`.
-    unsafe { a.deallocate_physical(BASE, n1, p) };
-}
-
-/// Evict the bitmap from cache so the next scan pays cold misses (x86-64). Targeted
-/// at the bitmap only, so warm vs cold isolates the *scan's* cache cost; the small
-/// metadata arrays in the struct stay warm. On non-x86-64 this is a no-op, so the
-/// "cold" groups there read as warm.
-#[cfg(target_arch = "x86_64")]
-#[inline]
-fn flush_bitmap(ptr: *mut u8, bytes: usize) {
-    use core::arch::x86_64::{_mm_clflush, _mm_mfence};
-    let mut off = 0;
-    while off < bytes {
-        // SAFETY: `[ptr, ptr+bytes)` is the committed bitmap span.
-        unsafe { _mm_clflush(ptr.add(off)) };
-        off += 64;
-    }
-    // SAFETY: fence so the flushes retire before the timed scan begins.
-    unsafe { _mm_mfence() };
-}
-
-#[cfg(not(target_arch = "x86_64"))]
-#[inline]
-fn flush_bitmap(_ptr: *mut u8, _bytes: usize) {}
 
 /// Bench one gate variant over the single-free-block round-trip, swept over width.
 /// `cold` flushes the bitmap before each (untimed) op; `id_by_summary_words` labels
@@ -238,7 +124,7 @@ fn bench_scan<G: GateConfig>(
         let mid_target = region.addr() + (total_frames / 2) * BASE_BYTES;
         leave_one_free_at(&a, place, mid_target);
         let bm_ptr = region.ptr();
-        let bm_bytes = bitmap_bytes::<G>(total_frames);
+        let bm_bytes = micro::bitmap_bytes(total_frames, ORDERS, Some(G::SUMMARY_MIN_L1_WORDS));
         let id = if id_by_summary_words {
             w.div_ceil(WORD_BITS)
         } else {
@@ -249,7 +135,7 @@ fn bench_scan<G: GateConfig>(
                 let mut total = Duration::ZERO;
                 for _ in 0..iters {
                     if cold {
-                        flush_bitmap(bm_ptr, bm_bytes);
+                        micro::flush_span(bm_ptr, bm_bytes);
                     }
                     let t = Instant::now();
                     round_trip(&a);
@@ -278,7 +164,7 @@ const FILLS: [usize; 3] = [50, 90, 99];
 /// The crossover read here is the hot-loop (best) case; `summary_scan_cold` is the
 /// decision signal.
 fn summary_scan(c: &mut Criterion) {
-    report_floor();
+    micro::announce();
     let mut g = c.benchmark_group("summary_scan");
     for place in Placement::ALL {
         let p = place.tag();
@@ -305,7 +191,7 @@ fn summary_scan(c: &mut Criterion) {
 /// Summary gate — **cold** single-threaded scan.  The `End`-placement points are the
 /// worst-case (tail) latency the gate exists to cap.
 fn summary_scan_cold(c: &mut Criterion) {
-    report_floor();
+    micro::announce();
     let mut g = c.benchmark_group("summary_scan_cold");
     g.sample_size(30);
     for place in Placement::ALL {
@@ -334,7 +220,7 @@ fn summary_scan_cold(c: &mut Criterion) {
 /// start-hint, so this mostly confirms it adds no overhead and shows whether the hint
 /// begins to help at large `S`.
 fn cursor_scan(c: &mut Criterion) {
-    report_floor();
+    micro::announce();
     let mut g = c.benchmark_group("cursor_scan");
     for place in Placement::ALL {
         let p = place.tag();
@@ -444,7 +330,7 @@ const SUMMARY_CONTENTION_POOL: usize = 70_000;
 /// summary words become a hotspot, against the deeper scan summary-off pays. Swept
 /// over fill × threads at a fixed representative width.
 fn summary_contention(c: &mut Criterion) {
-    report_floor();
+    micro::announce();
     let mut g = c.benchmark_group("summary_contention");
     g.measurement_time(Duration::from_secs(5));
     for &fill_pct in &FILLS {
@@ -473,7 +359,7 @@ fn summary_contention(c: &mut Criterion) {
 /// Cursor under contention: Swept over `S` (via pool size) × threads at the high
 /// fill levels (90/99%) where the frontier actually converges.
 fn cursor_contention(c: &mut Criterion) {
-    report_floor();
+    micro::announce();
     let mut g = c.benchmark_group("cursor_contention");
     g.measurement_time(Duration::from_secs(5));
     for &fill_pct in &[90usize, 99] {
