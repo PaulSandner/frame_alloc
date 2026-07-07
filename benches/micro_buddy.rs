@@ -118,7 +118,7 @@ fn scan_point<A: PhysicalAllocator>(
 ) {
     match temp {
         Temp::Warm => bench_batched(g, label, w, || round_trip(a)),
-        Temp::Cold => bench_per_op(g, label, w, || flush(), || round_trip(a)),
+        Temp::Cold => bench_per_op(g, label, w, flush, || round_trip(a)),
     }
 }
 
@@ -235,7 +235,7 @@ fn split_run<A: PhysicalAllocator>(
         };
         match temp {
             Temp::Warm => bench_batched(g, label, depth, op),
-            Temp::Cold => bench_per_op(g, label, depth, || flush(), op),
+            Temp::Cold => bench_per_op(g, label, depth, flush, op),
         }
     }
 }
@@ -325,6 +325,7 @@ fn merge_rebuild<A: PhysicalAllocator>(a: &A, seq: &[usize]) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn merge_run<A: PhysicalAllocator>(
     g: &mut BenchmarkGroup<'_, WallTime>,
     label: &str,
