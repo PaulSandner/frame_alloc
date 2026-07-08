@@ -6,11 +6,14 @@
 #   2. meta  — capture provenance -> benches/data/selection_sweep/<machine>.meta.json
 #   3. plot  — render figures     -> figures/selection_sweep/
 #
-# This is the primary decision grid: pool x threads x size-mix at one symmetric
-# cross-CPU point over the selected depot-wrapped backends + external anchors.
-# Global fill is prefaulted before measurement and controlled around a 90% target. The
-# focused fill follow-up that instead sweeps a (pool x util_peak) plane lives in
-# util_sweep.sh.
+# This is the primary decision grid: pool x threads at the kernel mix and one
+# symmetric cross-CPU point, over the depot-wrapped backends, their bare
+# counterparts, and the external anchors (llfree both bare and depot-wrapped), so
+# one grid carries the product comparison and the tier-vs-backend attribution.
+# Global fill is prefaulted before measurement and controlled around a 70% target.
+# The other axes have focused follow-ups: size-mix in mix_sweep.sh, (pool x
+# util_peak) in fill_sweep.sh, handoff in crosscpu_sweep.sh, occupancy dynamics in
+# dynamics_sweep.sh.
 #
 # Per-machine files (named by $MACHINE, default: hostname slug) so a second
 # machine's run drops in beside the first; `plot` unions all of them.
@@ -43,7 +46,7 @@ FLOOR=""
 # the exact same configuration. Override any of them in the caller environment.
 export SEL_REPS="${SEL_REPS:-7}"
 export SEL_POOLS="${SEL_POOLS:-16384,65536,262144,1048576,16777216}"
-export SEL_MIX="${SEL_MIX:-kernel,huge}"
+export SEL_MIX="${SEL_MIX:-kernel}"
 export SEL_CROSS="${SEL_CROSS:-20}"
 export SEL_UTIL_PEAK="${SEL_UTIL_PEAK:-70}"
 export SEL_UTIL_CYCLES="${SEL_UTIL_CYCLES:-0}"
@@ -52,7 +55,7 @@ export SEL_MAX_OPS="${SEL_MAX_OPS:-4000000}"
 export SEL_DEATH="${SEL_DEATH:-30}"
 export SEL_RAM_CAP="${SEL_RAM_CAP:-1048576}"
 export SEL_UTIL_FLOOR="${SEL_UTIL_FLOOR:-50}"
-export SEL_INCLUDE_BARE="${SEL_INCLUDE_BARE:-0}"
+export SEL_INCLUDE_BARE="${SEL_INCLUDE_BARE:-1}"
 export BENCH_MIN_RUNTIME_MS="${BENCH_MIN_RUNTIME_MS:-500}"
 export BENCH_LATENCY_SAMPLES="${BENCH_LATENCY_SAMPLES:-10000}"
 export BENCH_CELL_BUDGET_S="${BENCH_CELL_BUDGET_S:-90}"

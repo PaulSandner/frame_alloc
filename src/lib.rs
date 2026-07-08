@@ -57,7 +57,7 @@ pub type RegionedMagazine<
     A,
     S,
     const SLOTS: usize,
-    const CAP: usize = 128,
+    const CAP: usize = 256,
     I = NoInterruptControl,
 > = RegionedAllocator<REGIONS, MagazineAllocator<A, S, SLOTS, CAP, I>, S>;
 

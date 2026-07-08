@@ -12,7 +12,7 @@ The generic, schema-neutral grading engine itself lives in `plot_util`.
 """
 import csv
 import sys
-from math import nan
+from math import exp, fsum, log, nan
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
@@ -181,6 +181,19 @@ def load(path):
                                             and progress_ok)
                 rows.append(r)
     return rows
+
+
+def geomean(values):
+    """Geometric mean of the positive, present values (None/nan/<=0 dropped);
+    nan if none survive.
+
+    The tuning knees aggregate a throughput ratio across pools (and, for the
+    depot-cap row, across magazine caps); a geometric mean keeps that aggregate
+    from being dominated by the largest pool the way an arithmetic mean would."""
+    vals = [v for v in values if v is not None and v == v and v > 0]
+    if not vals:
+        return nan
+    return exp(fsum(log(v) for v in vals) / len(vals))
 
 
 def distinct(rows, key, order=None):

@@ -16,13 +16,13 @@ const N1: NonZeroUsize = NonZeroUsize::MIN;
 ///
 /// `SLOTS` is the number of magazines (should be >= CPU count);
 /// [`CpuId::current_cpu`] is taken modulo `SLOTS`. `CAP` is the per-CPU
-/// cache depth, defaulting to 128. `I` is the [`InterruptControl`] strategy for the
+/// cache depth, defaulting to 256. `I` is the [`InterruptControl`] strategy for the
 /// global lock, defaulting to [`NoInterruptControl`].
 pub struct MagazineAllocator<
     A,
     S,
     const SLOTS: usize,
-    const CAP: usize = 128,
+    const CAP: usize = 256,
     I: InterruptControl = NoInterruptControl,
 > {
     backend: A,

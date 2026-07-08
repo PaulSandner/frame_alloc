@@ -6,9 +6,11 @@
 #   2. meta  — capture provenance -> benches/data/selection_scaling/<machine>.meta.json
 #   3. plot  — render figures     -> figures/selection_scaling/
 #
-# Isolates the thread axis at a single committed pool (<= SLOW_POOL_CAP, so every
-# candidate — including the intrusive freelist/list and in-header tlsf — runs) at a
-# fixed mid-fill target. bare is included.
+# Isolates the thread axis at a fixed mid-fill target over two committed pools:
+# 65536 (<= SLOW_POOL_CAP, so every candidate — including the intrusive
+# freelist/list and in-header tlsf — runs; a deliberately tight 8 MiB/core at 32
+# threads, exactly one llfree tree per core) and 1048576 (realistic per-core
+# density; production candidates + anchors only). bare is included.
 #
 # Per-machine files (named by $MACHINE, default: hostname slug) so a second
 # machine's run drops in beside the first; `plot` unions all of them.
@@ -37,7 +39,7 @@ LOG="$DATA/$MACHINE.log"
 FLOOR=""
 
 export SEL_REPS="${SEL_REPS:-7}"
-export SEL_POOLS="${SEL_POOLS:-65536}"
+export SEL_POOLS="${SEL_POOLS:-65536,1048576}"
 export SEL_MIX="${SEL_MIX:-kernel}"
 export SEL_CROSS="${SEL_CROSS:-0,20}"
 export SEL_UTIL_PEAK="${SEL_UTIL_PEAK:-70}"

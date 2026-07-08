@@ -16,7 +16,9 @@ Figures (each `_<mix>` and `_<machine>` when >1 machine):
         latency/{alloc,free,tail}_comparison (tail = base/multi p99.9),
         throughput/throughput_comparison, workload_health/workload_health,
         footprint/footprint, scaling/{speedup,throughput}_heatmap,
-        tuning/{depot_cap,mag_cap,dcap}_sensitivity, tuning/flush_comparison
+        tuning/{depot_cap,mag_cap,dcap}_sensitivity, tuning/flush_comparison,
+        tuning/knee (per-knob throughput knees across flow variants),
+        tuning/pareto (throughput vs footprint, faceted by pool)
 """
 import os
 import sys
@@ -36,7 +38,7 @@ import numpy as np
 
 from common import (CAP, DCAP, FULL_COLOR, MAX_TARGET_FILL_ERROR_PP,
                     MIN_HEALTHY_REP_FRACTION, MIN_OPERATION_SUCCESS_PCT,
-                    TIER_COLOR, cat_axis, cellval, distinct, finish,
+                    TIER_COLOR, cat_axis, cellval, distinct, finish, geomean,
                     grade_proxies, graded_cell, graded_relative_cell, heat_cmap,
                     load, mark_relative_excluded_cell, perf_eligible,
                     plot_graded, prepare_output_dir, relative_cell)
@@ -46,7 +48,7 @@ THROUGHPUT_NAME = "successful operations"
 FLOW = "directional"
 HANDOFF = 50.0
 CAP_VALS = ["64", "128", "256", "512"]
-DCAP_VALS = ["256", "512", "1024"]
+DCAP_VALS = ["256", "512", "1024", "2048"]
 
 FLOW_VARIANTS = [("directional", HANDOFF), ("symmetric", 20.0)]
 
@@ -551,6 +553,190 @@ def fig_knob_sensitivity(rows, machine, mix, out, vary, values, fixed,
     finish(fig, out)
 
 
+# The depot-cap knee the tuning figures argue for; the mag-cap-under-depot views
+# are read at this depot cap (the mag-cap ranking is stable across d512/d1024).
+KNEE_DCAP = "1024"
+# Single-hue ramp keying the ordered thread counts light -> dark, so the
+# high-contention lines that carry the tuning decision are the most saturated.
+THREAD_RAMP = "Blues"
+
+
+def thread_colors(threads):
+    ramp = plt.get_cmap(THREAD_RAMP)
+    span = max(1, len(threads) - 1)
+    return {t: ramp(0.32 + 0.68 * i / span) for i, t in enumerate(threads)}
+
+
+def tuning_variants(rows, machine, mix):
+    """(flow, handoff, label) present in the data, ordered stress -> control:
+    directional first, then symmetric by descending handoff. Handoff 0% is the
+    no-handoff control that isolates the depot's cross-CPU contribution."""
+    present = {(r.get("flow"), r.get("handoff_pct"))
+               for r in rows_for(rows, machine, mix)
+               if r.get("flow") and r.get("handoff_pct") is not None}
+    ordered = sorted(present, key=lambda fh: (fh[0] != "directional", -float(fh[1])))
+    out = []
+    for flow, handoff in ordered:
+        label = f"{flow} {float(handoff):g}%" + (" (control)" if float(handoff) == 0
+                                                 else "")
+        out.append((flow, float(handoff), label))
+    return out
+
+
+def healthy_tp(rows, wrapper, machine, mix, flow, handoff, pool, t):
+    """Healthy median throughput for one cell, else nan (multi alloc, the class the
+    headline throughput figure reads; success_mops is class-invariant)."""
+    grade, val, _, _ = graded_cell(
+        rows, "success_mops", wrapper=wrapper, threads=t,
+        **{"class": "multi alloc"}, flow=flow, mix=mix, handoff_pct=handoff,
+        pool_frames=pool, machine=machine)
+    return val if grade == "healthy" else nan
+
+
+# (row label, knob values, knob -> wrapper family to pool, x label). The depot-cap
+# row pools every magazine cap so the knee does not hang on a pinned mag cap.
+KNEE_ROWS = [
+    ("depot cap\n(mag caps pooled)", DCAP_VALS,
+     lambda k: [f"depot-lazy-c{c}-d{k}" for c in CAP_VALS], "depot cap (frames)"),
+    (f"mag cap under\ndepot d{KNEE_DCAP}", CAP_VALS,
+     lambda k: [f"depot-lazy-c{k}-d{KNEE_DCAP}"], "magazine cap (frames)"),
+    ("mag cap,\nmagazine-only", CAP_VALS,
+     lambda k: [f"mag-c{k}"], "magazine cap (frames)"),
+]
+
+
+def fig_knee(rows, machine, mix, out):
+    """Tuning knees: throughput payoff per knob step, normalised to the smallest
+    knob; one line per thread count (light -> dark = low -> high contention), rows =
+    the three tuning questions, cols = flow/handoff variant.
+
+    The cap you want is where a line stops rising -- the flattening point is the
+    knee. y is shared per row and normalised, so a family that stays flat means the
+    knob does not matter in that regime: most tellingly the handoff-0% control
+    column of the depot-cap row, where with no cross-CPU handoff the depot cap earns
+    nothing, in contrast to the rise it shows under directional handoff. Throughput
+    is a geometric mean over pools (and over magazine caps for the depot-cap row) so
+    no single large pool dominates; only healthy cells contribute."""
+    variants = tuning_variants(rows, machine, mix)
+    pools = mix_pools(rows, machine, mix)
+    threads = mix_threads(rows, machine, mix)
+    tcolor = thread_colors(threads)
+    fig, axes = plt.subplots(len(KNEE_ROWS), len(variants),
+                             figsize=(4.2 * len(variants), 3.2 * len(KNEE_ROWS)),
+                             squeeze=False, sharey="row")
+    for ri, (rlabel, knobs, wrappers_for, xlabel) in enumerate(KNEE_ROWS):
+        xk = [float(k) for k in knobs]
+        for ci, (flow, handoff, vlabel) in enumerate(variants):
+            ax = axes[ri][ci]
+            ax.axhline(100, color="#999", lw=0.8, ls=":", zorder=1)
+            for t in threads:
+                ys = [geomean([healthy_tp(rows, w, machine, mix, flow, handoff, p, t)
+                               for w in wrappers_for(k) for p in pools])
+                      for k in knobs]
+                base = next((y for y in ys if y == y), nan)
+                if base != base:
+                    continue
+                norm = [100.0 * y / base if y == y else nan for y in ys]
+                ax.plot(xk, norm, "-o", ms=4, lw=1.8, color=tcolor[t], zorder=3)
+            ax.set_xscale("log", base=2)
+            ax.set_xticks(xk)
+            ax.set_xticklabels([int(k) for k in xk])
+            ax.grid(True, ls=":", lw=0.5, alpha=0.5)
+            ax.minorticks_off()
+            if ri == 0:
+                ax.set_title(vlabel, fontsize=9)
+            if ri == len(KNEE_ROWS) - 1:
+                ax.set_xlabel(xlabel, fontsize=9)
+            if ci == 0:
+                ax.set_ylabel(f"{rlabel}\nthroughput vs smallest (%)", fontsize=8)
+    handles = [plt.Line2D([], [], color=tcolor[t], marker="o", ms=4, lw=1.8,
+                          label=f"{int(t)}T") for t in threads]
+    axes[0][-1].legend(handles=handles, title="threads", fontsize=7,
+                       title_fontsize=7, frameon=False, loc="upper left")
+    fig.suptitle("Cap knee curves -- throughput payoff per knob step, normalised to "
+                 f"the smallest cap ({mix}, {machine}); knee = flattening point, a "
+                 "flat family = knob irrelevant in that regime", fontsize=11)
+    finish(fig, out)
+
+
+def fig_pareto(rows, machine, mix, out):
+    """Throughput vs cache footprint, rows = flow variant, cols = pool.
+
+    up-and-left dominates (faster and cheaper). Footprint is the frames the
+    front-end sequesters as a fraction of the pool, so the same cap reads as an
+    expensive hold on a small pool and a cheap one on a large one -- the small-pool
+    column is where an oversized magazine visibly costs. The three paths separate
+    the knobs: magazine-only and mag-under-depot both spend footprint as they grow
+    (the depot path stops climbing after the first step -- a bigger magazine under a
+    depot is pure cost), while the depot-cap path barely moves right (the depot buys
+    throughput at almost no footprint). Throughput is the healthy hi-thread geomean;
+    footprint is the peak-thread hold."""
+    variants = tuning_variants(rows, machine, mix)
+    pools = mix_pools(rows, machine, mix)
+    threads = mix_threads(rows, machine, mix)
+    hi = threads[-2:] if len(threads) >= 2 else threads
+    peak = threads[-1]
+    # (label, colour, [(wrapper, tag)], label_all). Endpoint-only labels for the
+    # tight depot-cap cluster, every point for the two magazine sweeps.
+    paths = [
+        ("magazine-only", TIER_COLOR["mag"],
+         [(f"mag-c{c}", c) for c in CAP_VALS], True),
+        (f"depot: mag cap @ d{KNEE_DCAP}", TIER_COLOR["depot-lazy"],
+         [(f"depot-lazy-c{c}-d{KNEE_DCAP}", c) for c in CAP_VALS], True),
+        (f"depot: depot cap @ c{CAP}", FULL_COLOR,
+         [(f"depot-lazy-c{CAP}-d{d}", d) for d in DCAP_VALS], False),
+    ]
+    fig, axes = plt.subplots(len(variants), len(pools),
+                             figsize=(4.2 * len(pools), 3.3 * len(variants)),
+                             squeeze=False)
+    for ri, (flow, handoff, vlabel) in enumerate(variants):
+        for ci, pool in enumerate(pools):
+            ax = axes[ri][ci]
+            for label, color, configs, label_all in paths:
+                xs, ys, tags = [], [], []
+                for wrapper, tag in configs:
+                    foot = cellval(rows, "seq_frames_pct", quality="status",
+                                   wrapper=wrapper, threads=peak,
+                                   **{"class": "base alloc"}, flow=flow, mix=mix,
+                                   handoff_pct=handoff, pool_frames=pool,
+                                   machine=machine)
+                    tp = geomean([healthy_tp(rows, wrapper, machine, mix, flow,
+                                             handoff, pool, t) for t in hi])
+                    if foot == foot and tp == tp:
+                        xs.append(foot); ys.append(tp); tags.append(tag)
+                if not xs:
+                    continue
+                ax.plot(xs, ys, "-", color=color, lw=1.5, alpha=0.7, zorder=2)
+                ax.scatter(xs, ys, s=38, color=color, zorder=3, edgecolors="white",
+                           linewidths=1.0,
+                           label=label if (ri == 0 and ci == 0) else None)
+                # Label the two magazine sweeps above their points and the tight
+                # depot-cap cluster (endpoints only) below, so the two families do
+                # not collide where they plateau at the same throughput.
+                for i, (x, y, tag) in enumerate(zip(xs, ys, tags)):
+                    if not label_all and i not in (0, len(xs) - 1):
+                        continue
+                    dy = 6 if label_all else -12
+                    ax.annotate(tag, (x, y), textcoords="offset points",
+                                xytext=(3, dy), fontsize=6, color=color)
+            ax.set_xscale("log", base=2)
+            ax.margins(x=0.22, y=0.10)
+            ax.grid(True, ls=":", lw=0.5, alpha=0.5)
+            if ri == 0:
+                ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
+            if ri == len(variants) - 1:
+                ax.set_xlabel(f"footprint: sequestered frames "
+                              f"(% of pool, {int(peak)}T)", fontsize=8)
+            if ci == 0:
+                ax.set_ylabel(f"{vlabel}\nthroughput, hi-thread geomean\n"
+                              "(million ops/s)", fontsize=8)
+    axes[0][0].legend(fontsize=7, frameon=False, loc="lower right")
+    fig.suptitle("Throughput vs cache footprint -- up = faster, left = cheaper "
+                 f"({mix}, {machine}); depot cap (orange) is cheap throughput, "
+                 "magazine cap (blue/green) is dear", fontsize=11)
+    finish(fig, out)
+
+
 def main():
     src = sys.argv[1] if len(sys.argv) > 1 else "benches/data/depot_sweep"
     outdir = Path(sys.argv[2] if len(sys.argv) > 2 else "figures/depot_sweep")
@@ -610,6 +796,8 @@ def main():
                 {"tier": "depot", "flush": "lazy"}, "depot-lazy")
             fig_flush_comparison(
                 rows, m, mix, out["tuning"] / f"flush_comparison_{tag}")
+            fig_knee(rows, m, mix, out["tuning"] / f"knee_{tag}")
+            fig_pareto(rows, m, mix, out["tuning"] / f"pareto_{tag}")
 
 
 if __name__ == "__main__":

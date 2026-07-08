@@ -35,7 +35,6 @@
 #![allow(dead_code)]
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicUsize, Ordering};
 use frame_alloc::{AllocError, PageSize, PhysicalAllocator};
 use llfree::{Alloc, Class, Classing, FrameId, HUGE_ORDER, Init, LLFree, MetaData, Request};
 use std::alloc::{Layout, alloc_zeroed, dealloc, handle_alloc_error};
@@ -94,12 +93,6 @@ pub struct ExternLlfree {
     /// Number of local reservation slots configured in [`Classing::simple`]; the
     /// local index passed to `get`/`put` is taken modulo this.
     cores: usize,
-    /// Total base frames registered; fixed after construction.
-    total_frames: usize,
-    /// Base frames currently handed out, counting each request's power-of-two
-    /// order rounding — so [`free_bytes`](Self::free_bytes) reflects internal
-    /// fragmentation the same way our allocators' `free_bytes()` does.
-    allocated_frames: AtomicUsize,
     /// Total out-of-band metadata bytes (local + trees + lower).
     meta_bytes: usize,
     /// The three metadata buffers, freed on drop.
@@ -149,8 +142,6 @@ impl ExternLlfree {
             base_phys,
             base_bytes: base.bytes(),
             cores,
-            total_frames: frames,
-            allocated_frames: AtomicUsize::new(0),
             meta_bytes,
             meta,
         }
@@ -163,10 +154,12 @@ impl ExternLlfree {
         self.meta_bytes
     }
 
-    /// Bytes currently free, including the power-of-two order rounding on each live
-    /// block — the analogue of our allocators' `free_bytes()`.
+    /// Bytes currently free, from LLFree's own frame counters — the analogue of our
+    /// allocators' `free_bytes()`. LLFree marks whole `2^order` blocks allocated, so
+    /// the power-of-two rounding on each live block is already reflected. Reads a
+    /// non-linearizable scan of the lower counters; call only in a quiescent state.
     pub fn free_bytes(&self) -> usize {
-        (self.total_frames - self.allocated_frames.load(Ordering::Relaxed)) * self.base_bytes
+        self.inner.stats().free_frames * self.base_bytes
     }
 
     /// Base frames backing a `(PageSize, count)` request.
@@ -179,37 +172,31 @@ impl ExternLlfree {
     /// huge class at/above [`HUGE_ORDER`], and the calling worker's core as the
     /// local reservation index — reproducing [`Classing::simple`]'s request rule.
     #[inline]
-    fn request(&self, base_frames: usize) -> (usize, Request) {
+    fn request(&self, base_frames: usize) -> Request {
         let order = base_frames.next_power_of_two().trailing_zeros() as usize;
         let class = Class((order >= HUGE_ORDER) as u8);
         let local = BenchCpuId::current_cpu() % self.cores;
-        (order, Request::new(order, class, Some(local)))
+        Request::new(order, class, Some(local))
     }
 }
 
 unsafe impl PhysicalAllocator for ExternLlfree {
     fn allocate_physical(&self, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError> {
-        let (order, req) = self.request(self.frames_for(ps, count));
+        let req = self.request(self.frames_for(ps, count));
         match self.inner.get(None, req) {
-            Ok((frame, _class)) => {
-                self.allocated_frames
-                    .fetch_add(1 << order, Ordering::Relaxed);
-                Ok(self.base_phys + frame.0 * self.base_bytes)
-            }
+            Ok((frame, _class)) => Ok(self.base_phys + frame.0 * self.base_bytes),
             Err(_) => Err(AllocError::OutOfMemory),
         }
     }
 
     unsafe fn deallocate_physical(&self, ps: PageSize, count: NonZeroUsize, phys: usize) {
-        let (order, req) = self.request(self.frames_for(ps, count));
+        let req = self.request(self.frames_for(ps, count));
         let idx = (phys - self.base_phys) / self.base_bytes;
         // SAFETY (contract): `phys` was returned by `allocate_physical` with this
-        // same `ps`/`count`, so `order`/`idx` match the live block.
+        // same `ps`/`count`, so `req`/`idx` match the live block.
         self.inner
             .put(FrameId(idx), req)
             .expect("LLFree::put of a live frame");
-        self.allocated_frames
-            .fetch_sub(1 << order, Ordering::Relaxed);
     }
 }
 

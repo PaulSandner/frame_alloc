@@ -15,7 +15,9 @@
 //!
 //! External baselines: two single-lock structural anchors - `LockedExternBuddy`
 //! (heap-metadata buddy) and `LockedExternTlsf` (O(1) TLSF) - plus `ExternLlfree`,
-//! the lock-free multicore page-frame allocator LLFree (USENIX ATC'23).
+//! the lock-free multicore page-frame allocator LLFree (USENIX ATC'23), measured
+//! both bare and under the same depot wrapper as the in-crate backends, so the
+//! magazine tier's contribution is attributable independently of the backend.
 //!
 //! ## First-touch fairness & the sparse pool
 //!
@@ -342,7 +344,7 @@ fn main() {
                         // In-crate backends × bare/depot. The bitmap/summary buddies
                         // run at every pool, while the intrusive-metadata backends
                         // (list buddy, freelist) run only within SLOW_POOL_CAP.
-                        let mut order = [0usize, 1, 2, 3, 4, 5, 6];
+                        let mut order = [0usize, 1, 2, 3, 4, 5, 6, 7];
                         let olen = order.len();
                         order.rotate_left(cell_idx % olen);
                         if cell_idx.is_multiple_of(2) {
@@ -388,6 +390,36 @@ fn main() {
                                     },
                                     snap_none,
                                     no_flush,
+                                    emit_rows,
+                                ),
+                                // LLFree under the same depot wrapper as the in-crate
+                                // backends: attributes the magazine tier's contribution
+                                // independently of the backend. No `AllocatorStats`, so
+                                // no occupancy snapshot; the flush counter still tells
+                                // how often the contiguous path drained the cache.
+                                7 if anchors => measure(
+                                    &ctx,
+                                    "llfree",
+                                    &depot_wrapper,
+                                    || {
+                                        let r = mk_region(region_bytes, committed);
+                                        let a: Depot<ExternLlfree> = DepotAllocator::new(
+                                            BASE,
+                                            ExternLlfree::new(r.addr(), BASE, pool),
+                                        );
+                                        (a, r)
+                                    },
+                                    snap_none,
+                                    |_a: &Depot<ExternLlfree>| -> Option<usize> {
+                                        #[cfg(feature = "stats")]
+                                        {
+                                            Some(_a.frames_flushed())
+                                        }
+                                        #[cfg(not(feature = "stats"))]
+                                        {
+                                            None
+                                        }
+                                    },
                                     emit_rows,
                                 ),
                                 _ => {}

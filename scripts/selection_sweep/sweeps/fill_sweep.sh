@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
 #
-# selection_sweep - utilization + saturation (fill plane).
+# selection_sweep - utilization + saturation (fill axis).
 #
 #   1. bench — run the sweep      -> benches/data/selection_fill/<machine>.csv
 #   2. meta  — capture provenance -> benches/data/selection_fill/<machine>.meta.json
 #   3. plot  — render figures     -> figures/selection_fill/
+#
+# Isolates the util_peak axis at three contention regimes (1 thread / a quarter
+# of the CPUs / all CPUs — on Zen4 the middle point is one CCD) over two
+# committed pools: 65536 (every candidate runs, but 99% fill leaves only ~655
+# free frames — quantized headroom) and 1048576 (realistic absolute headroom at
+# the same relative pressure; production candidates + anchors only). Near-full
+# is llfree's reservation-churn regime and where the depot's sequestered frames
+# cost the most, so bare is included.
 #
 # Per-machine files (named by $MACHINE, default: hostname slug) so a second
 # machine's run drops in beside the first; `plot` unions all of them.
@@ -33,7 +41,7 @@ LOG="$DATA/$MACHINE.log"
 FLOOR=""
 
 export SEL_REPS="${SEL_REPS:-7}"
-export SEL_POOLS="${SEL_POOLS:-16384,32768,65536}"
+export SEL_POOLS="${SEL_POOLS:-65536,1048576}"
 export SEL_UTIL_PEAK="${SEL_UTIL_PEAK:-40,60,80,90,95,99}"
 export SEL_UTIL_CYCLES="${SEL_UTIL_CYCLES:-0}"
 export SEL_UTIL_FLOOR="${SEL_UTIL_FLOOR:-50}"
@@ -58,10 +66,11 @@ run_bench() {
     BENCH_CPU_LIST="$(python3 scripts/bench_preflight.py)"
     export BENCH_CPU_LIST
     if [ -z "${SEL_THREADS:-}" ]; then
+        # Three contention regimes: uncontended, a quarter of the CPUs (one CCD
+        # on Zen4), the full machine.
         SEL_THREADS="$(python3 -c 'import os
-n=len(os.environ["BENCH_CPU_LIST"].split(",")); v=[]; x=1
-while x <= n: v.append(str(x)); x *= 2
-print(",".join(v))')"
+n=len(os.environ["BENCH_CPU_LIST"].split(","))
+print(",".join(str(t) for t in sorted({1, max(2, n // 4), n} if n > 1 else {1})))')"
         export SEL_THREADS
     fi
     export BENCH_RUN_STARTED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"

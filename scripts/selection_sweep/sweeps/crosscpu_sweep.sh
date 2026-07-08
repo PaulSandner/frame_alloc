@@ -6,6 +6,11 @@
 #   2. meta  — capture provenance -> benches/data/selection_crosscpu/<machine>.meta.json
 #   3. plot  — render figures     -> figures/selection_crosscpu/
 #
+# Isolates the handoff axis at two contended regimes (a quarter of the CPUs — one
+# CCD on Zen4 — and the full machine); below that, cross-CPU routing is nearly
+# meaningless. This is where llfree's remote put and the depot's magazine
+# absorption differ most, so bare is included.
+#
 # Per-machine files (named by $MACHINE, default: hostname slug) so a second
 # machine's run drops in beside the first; `plot` unions all of them.
 #
@@ -58,12 +63,12 @@ run_bench() {
     BENCH_CPU_LIST="$(python3 scripts/bench_preflight.py)"
     export BENCH_CPU_LIST
     if [ -z "${SEL_THREADS:-}" ]; then
+        # Two contended regimes: a quarter of the CPUs (one CCD on Zen4) and
+        # the full machine.
         SEL_THREADS="$(python3 -c 'import os
 n=len(os.environ["BENCH_CPU_LIST"].split(","))
 if n < 2: raise SystemExit("cross-CPU sweep requires at least two CPUs")
-v=[]; x=2
-while x <= n: v.append(str(x)); x *= 2
-print(",".join(v))')"
+print(",".join(str(t) for t in sorted({max(2, n // 4), n})))')"
         export SEL_THREADS
     fi
     export BENCH_RUN_STARTED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
