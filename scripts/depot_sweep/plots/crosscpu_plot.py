@@ -302,20 +302,23 @@ def main():
     outdir = Path(sys.argv[2] if len(sys.argv) > 2
                   else "figures/depot_crosscpu")
     prepare_output_dir(outdir)
+    out = {
+        "performance_map": outdir / "performance_map",
+        "cap_stranding": outdir / "cap_stranding",
+        "workload_health": outdir / "workload_health",
+        "handoff_sensitivity": outdir / "handoff_sensitivity",
+    }
+    for path in out.values():
+        path.mkdir(exist_ok=True)
     rows = load(src)
     machines = distinct(rows, "machine")
 
     for machine in machines:
-        fig_handoff_sensitivity(
-            rows, outdir / f"handoff_sensitivity_{machine}", machine)
-        fig_cap_stranding(
-            rows, outdir / f"cap_stranding_{machine}", machine)
-        fig_workload_health(rows, outdir / f"workload_health_{machine}",
-                            machine)
+        fig_handoff_sensitivity(rows, out["handoff_sensitivity"] / f"{machine}", machine)
+        fig_cap_stranding(rows, out["cap_stranding"] / f"{machine}", machine)
+        fig_workload_health(rows, out["workload_health"] / f"{machine}", machine)
         for flow in flows(rows):
-            fig_performance_map(
-                rows, outdir / f"performance_map_{flow}_{machine}",
-                flow, machine)
+            fig_performance_map(rows, out["performance_map"] / f"{flow}_{machine}", flow, machine)
 
 
 if __name__ == "__main__":

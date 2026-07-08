@@ -19,7 +19,7 @@
 //! its own `DEP_*` env var. Env knobs: `DEP_FORMAT`, `DEP_OPS`, `DEP_OPS_PER_FRAME`,
 //! `DEP_MIN_OPS`, `DEP_MAX_OPS`, `DEP_REPS`, `DEP_DEATH`, `DEP_RAM_CAP`, `DEP_POOLS`,
 //! `DEP_THREADS`, `DEP_CAPS` (subset of {64,128,256,512}), `DEP_DCAPS` (subset of
-//! {256,512,1024}), `DEP_MIX` ({kernel,huge}), `DEP_FLOWS`
+//! {256,512,1024, 2048}), `DEP_MIX` ({kernel,huge}), `DEP_FLOWS`
 //! ({directional,symmetric}), `DEP_HANDOFF` (directional hand-off %),
 //! `DEP_SYM` (symmetric cross %), `DEP_UTIL_PEAK`, `DEP_UTIL_FLOOR` (triangle floor,
 //! default 50; must not exceed any swept peak), `DEP_UTIL_CYCLES` (occupancy cycles,
@@ -184,7 +184,7 @@ fn main() {
     // Per-CPU magazine depth and shared depot depth.
     let default_caps: Vec<usize> = vec![64, 128, 256, 512];
     let caps = parse_list("DEP_CAPS", &default_caps, false);
-    let default_dcaps: Vec<usize> = vec![256, 512, 1024];
+    let default_dcaps: Vec<usize> = vec![256, 512, 1024, 2048];
     let dcaps = parse_list("DEP_DCAPS", &default_dcaps, false);
 
     // (label, multi_per_mille, huge_per_mille).
@@ -235,7 +235,7 @@ fn main() {
         "DEP_CAPS contains an unsupported capacity"
     );
     assert!(
-        dcaps.iter().all(|v| [256, 512, 1024].contains(v)),
+        dcaps.iter().all(|v| [256, 512, 1024, 2048].contains(v)),
         "DEP_DCAPS contains an unsupported capacity"
     );
     assert!(
@@ -465,6 +465,9 @@ fn main() {
                                         };
                                     }
                                     if $reverse {
+                                        if dcaps.contains(&2048) {
+                                            depot_pair!($alloc, $bty, $buddy, $cap, 2048, $reverse);
+                                        }
                                         if dcaps.contains(&1024) {
                                             depot_pair!($alloc, $bty, $buddy, $cap, 1024, $reverse);
                                         }
@@ -485,6 +488,9 @@ fn main() {
                                         }
                                         if dcaps.contains(&1024) {
                                             depot_pair!($alloc, $bty, $buddy, $cap, 1024, $reverse);
+                                        }
+                                        if dcaps.contains(&2048) {
+                                            depot_pair!($alloc, $bty, $buddy, $cap, 2048, $reverse);
                                         }
                                     }
                                 }
