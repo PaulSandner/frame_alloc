@@ -849,9 +849,7 @@ where
     let occ: Vec<CachePad<AtomicUsize>> = (0..n_threads)
         .map(|_| CachePad(AtomicUsize::new(0)))
         .collect();
-    let inboxes: Vec<CachePad<Inbox>> = (0..n_threads)
-        .map(|_| CachePad(SegQueue::new()))
-        .collect();
+    let inboxes: Vec<CachePad<Inbox>> = (0..n_threads).map(|_| CachePad(SegQueue::new())).collect();
     let barrier = Barrier::new(n_threads + 1);
     let global_occ = AtomicUsize::new(0);
     let fill_samples = Mutex::new(Vec::new());
