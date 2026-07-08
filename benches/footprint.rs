@@ -1,8 +1,5 @@
 //! Space & metadata **footprint** report (deterministic).
 //!
-//! Standing metadata here is a pure function of `(pool_frames, ORDERS,
-//! const-generic params)`.
-//!
 //! ## What is reported
 //!
 //! For every candidate:
@@ -141,8 +138,7 @@ mod imp {
     }
 
     /// Build a buddy-backed allocator over a sparse region, init it, and read
-    /// `(managed_bytes, in_pool_meta_bytes)`. Init touches only the bitmap, so even
-    /// the 64 GiB pool commits just a few MiB. Region is dropped before returning.
+    /// `(managed_bytes, in_pool_meta_bytes)`. Region is dropped before returning.
     fn measure_in_pool<A: RegionInit + AllocatorStats>(
         pool: usize,
         make: impl FnOnce() -> A,
@@ -202,8 +198,7 @@ mod imp {
             );
 
             // Intrusive: nodes live inside free frames - 0 standing in-pool metadata, report
-            // analytically. `managed` is the full pool; the structural cost is the
-            // `base >= size_of::<Node>()` floor, not standing bytes.
+            // analytically. `managed` is the full pool.
             emit(
                 csv,
                 "list",
@@ -324,10 +319,8 @@ mod imp {
 
             // External anchors (analytic, for context):
             // ext-buddy keeps its free lists in heap BTreeSets: 0 in-pool, but a
-            // dynamic heap footprint that grows with fragmentation - not a static
-            // figure (see the fragmentation bench). TLSF keeps free-list headers in
-            // the pool; its exact carve-out needs its own accounting, reported here
-            // only as the control struct.
+            // dynamic heap footprint that grows with fragmentation. TLSF keeps free-list
+            // headers in the pool; reported here only as the control struct.
             emit(
                 csv,
                 "ext-buddy",
@@ -353,9 +346,7 @@ mod imp {
 
             // LLFree (llfree/lf): out-of-band metadata - per-CPU locals, tree
             // array and lower bitfields in three heap buffers, sized up front by
-            // `LLFree::metadata_size`. Unlike ext-buddy's dynamic heap this is a
-            // fixed, deterministic figure, so we build the adapter and read the
-            // exact `struct_bytes()`. It never carves the pool; but its pool-scaling
+            // `LLFree::metadata_size`. It never carves the pool; but its pool-scaling
             // per-frame metadata is still reported in the in-pool column as the fair
             // analogue of the buddies' carved bitmap.
             {

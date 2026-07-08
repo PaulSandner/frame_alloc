@@ -1,34 +1,20 @@
 //! External baseline: an adapter exposing **LLFree** — the scalable,
 //! optionally-persistent page-frame allocator of Wrenger, Rommel, Halbuer,
 //! Dietrich and Lohmann (USENIX ATC 2023) — through this crate's
-//! [`PhysicalAllocator`] trait, so the state-of-the-art *concurrent frame*
-//! allocator can be dropped into the same workloads as a reference.
-//!
-//! `llfree` is a **dev-dependency only** (the `core` crate of the
-//! [`llfree-rs`](https://github.com/luhsra/llfree-rs) artifact, pinned by revision
-//! in `Cargo.toml`). This file lives under `benches/common/` and is
-//! `#[path = "common/extern_llfree.rs"]`-included by the benchmark binaries; it
-//! never touches `src/`, which stays `no_std` + dependency-free + alloc-free.
-//!
-//! Unlike the two structural anchors LLFree is a *lock-free, cache-friendly, multicore*
-//! page-frame allocator, the sweep labels it `llfree`/`lf` (lock-free) to set it apart
-//! from the `lk` (locked) anchors.
+//! [`PhysicalAllocator`] trait.
 //!
 //! # Structural fit
 //!
 //!   * **Out-of-band metadata.** LLFree keeps its per-CPU locals, tree array and
 //!     lower bitfields in three separately-allocated buffers (sized by
 //!     [`LLFree::metadata_size`]); it never writes into the frames it hands out.
-//!     Like `bitmap`/`summary`/`ext-buddy` — and unlike the intrusive
-//!     `list`/`freelist`/`tlsf` candidates — it is therefore sound in the sparse
-//!     `MAP_NORESERVE` regime and runs at every pool size, including those larger
-//!     than host RAM.
+//!     It is therefore sound in the sparse `MAP_NORESERVE` regime and runs at every
+//!     pool size, including those larger than host RAM.
 //!   * **Order-based, huge-page aware.** `get`/`put` take a buddy *order*
 //!     (`#frames = 1 << order`) and a class (small vs. huge). We map a
 //!     `(PageSize, count)` request to `base_frames = count · ps/base`, rounded up
-//!     to the next power of two exactly as [`ExternBuddy`](super::extern_buddy)
-//!     does, and pick the huge class at [`HUGE_ORDER`] (2 MiB). The returned
-//!     `FrameId` is a base-frame index, mapped to `base_phys + i · base_bytes`
+//!     to the next power of two, and pick the huge class at [`HUGE_ORDER`] (2 MiB).
+//!     The returned `FrameId` is a base-frame index, mapped to `base_phys + i · base_bytes`
 //!     and reversed on free.
 //!   * **Per-core reservations.** LLFree reserves a local subtree per core. The
 //!     bench harness's [`BenchCpuId`](super::harness) reports each worker's `tid`

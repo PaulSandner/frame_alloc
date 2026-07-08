@@ -37,9 +37,9 @@ import numpy as np
 from common import (CAP, DCAP, FULL_COLOR, MAX_TARGET_FILL_ERROR_PP,
                     MIN_HEALTHY_REP_FRACTION, MIN_OPERATION_SUCCESS_PCT,
                     TIER_COLOR, cat_axis, cellval, distinct, finish,
-                    grade_proxies, graded_cell, heat_cmap, load,
-                    mark_relative_excluded_cell, perf_eligible, plot_graded,
-                    prepare_output_dir, relative_cell)
+                    grade_proxies, graded_cell, graded_relative_cell, heat_cmap,
+                    load, mark_relative_excluded_cell, perf_eligible,
+                    plot_graded, prepare_output_dir, relative_cell)
 
 THROUGHPUT_NAME = "successful operations"
 
@@ -465,58 +465,87 @@ def fig_flush_comparison(rows, machine, mix, out):
     finish(fig, out)
 
 
+# Sequential ramp per tier: the knob values are ordered (a bigger cap is "more"),
+# so they read as one hue light->dark, keyed to the tier's own hue.
+KNOB_RAMP = {"depot-lazy": "Greens", "mag": "Blues"}
+
+
 def fig_knob_sensitivity(rows, machine, mix, out, vary, values, fixed,
                          tier_pin, tier_label):
-    """Compact tuning view with the tuned knob on x and no hidden exclusions."""
+    """Tuning view: threads on x, one line per `vary` value, faceted by pool.
+
+    The knob's payoff is contention-dependent -- a larger depot cap only pulls
+    ahead once enough threads contend to keep the depot pinned at its ceiling --
+    so threads stay on the x-axis. Collapsing to one pinned contention level (as
+    an earlier version did at 8 threads) hides exactly that thread dependence."""
     pools = mix_pools(rows, machine, mix)
-    # Pin one contention level. The cap/dcap optimum is thread-invariant on this
-    # data, so a single thread is representative; prefer 8 (comparable across
-    # machines) but fall back to the machine's max when it never ran 8.
-    thr = mix_threads(rows, machine, mix)
-    pin_thread = 8.0 if 8.0 in thr else (thr[-1] if thr else 8.0)
+    threads = mix_threads(rows, machine, mix)
+    # Keep only knob values actually present for this tier/machine/mix.
     values = [value for value in values
               if any(r.get(vary) == value and r.get("machine") == machine and
                      r.get("mix") == mix and
                      all(r.get(k) == v for k, v in tier_pin.items())
                      for r in rows)]
-    x = [float(value) for value in values]
+    ramp = plt.get_cmap(KNOB_RAMP.get(tier_label, "Greens"))
+    span = max(1, len(values) - 1)
+    colors = [ramp(0.35 + 0.55 * i / span) for i in range(len(values))]
+    # Baseline for the relative-throughput row: the shipping cap for this knob.
+    chosen = DCAP if vary == "dcap" else CAP
+    # (label, class, metric, unit, log_y, relative). Latency tails span orders of
+    # magnitude across contention, so p99 rows use log y. The last row restates
+    # throughput as % vs the chosen cap, so the knob's payoff (a thin modulation
+    # on the absolute row above) becomes the whole vertical signal.
     metrics = [
-        ("base alloc p99", "base alloc", "p99_ns", "ns", False),
-        ("huge alloc p99", "huge alloc", "p99_ns", "ns", False),
-        ("successful throughput", "multi alloc", "success_mops",
-         "million ops/s", False),
+        ("base alloc p99", "base alloc", "p99_ns", "ns", True, False),
+        ("multi alloc p99", "multi alloc", "p99_ns", "ns", True, False),
+        ("huge alloc p99", "huge alloc", "p99_ns", "ns", True, False),
+        ("throughput", "multi alloc", "success_mops", "million ops/s",
+         False, False),
     ]
+    if chosen in values:
+        metrics.append(("throughput", "multi alloc", "success_mops",
+                        f"% vs {vary}={chosen}", False, True))
     fig, axes = plt.subplots(len(metrics), len(pools),
-                             figsize=(3.4 * len(pools), 2.7 * len(metrics)),
+                             figsize=(3.4 * len(pools), 2.2 * len(metrics)),
                              squeeze=False, sharex=True)
-    for ri, (label, cls, metric, unit, logy) in enumerate(metrics):
+    for ri, (label, cls, metric, unit, logy, relative) in enumerate(metrics):
         for ci, pool in enumerate(pools):
             ax = axes[ri][ci]
-            cells = []
-            for value in values:
-                pin = dict(mix=mix, flow=FLOW, handoff_pct=HANDOFF,
-                           pool_frames=pool, threads=pin_thread,
-                           machine=machine, **tier_pin, **fixed,
-                           **{vary: value}, **{"class": cls})
-                cells.append(graded_cell(rows, metric, **pin))
-            plot_graded(ax, x, cells, TIER_COLOR.get(
-                tier_label, TIER_COLOR["depot-lazy"]),
-                label=tier_label, show_spread=True)
-            ax.set_xscale("log", base=2)
-            ax.set_xticks(x)
-            ax.set_xticklabels(values)
-            ax.grid(True, ls=":", lw=0.5, alpha=0.6)
+            base = dict(mix=mix, flow=FLOW, handoff_pct=HANDOFF, pool_frames=pool,
+                        machine=machine, **tier_pin, **fixed, **{"class": cls})
+            if relative:
+                ax.axhline(0, ls="--", lw=0.8, color="#888", alpha=0.6, zorder=1)
+            for value, color in zip(values, colors):
+                if relative:
+                    cells = [graded_relative_cell(
+                        rows, metric,
+                        {**base, "threads": t, vary: chosen},
+                        {**base, "threads": t, vary: value},
+                        True) for t in threads]
+                else:
+                    cells = [graded_cell(rows, metric, threads=t,
+                                         **{vary: value}, **base)
+                             for t in threads]
+                plot_graded(ax, range(len(threads)), cells, color,
+                            label=f"{vary}={value}", show_spread=True)
+            cat_axis(ax, [int(t) for t in threads])
+            if logy:
+                ax.set_yscale("log")
             if ri == 0:
                 ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
             if ri == len(metrics) - 1:
-                ax.set_xlabel(vary)
+                ax.set_xlabel("threads")
             if ci == 0:
                 ax.set_ylabel(f"{label}\n{unit}", fontsize=8)
-    handles, _ = axes[0][0].get_legend_handles_labels()
-    axes[0][0].legend(handles=handles + grade_proxies(), fontsize=6,
-                      frameon=False)
+    # One legend entry per knob value (de-duped across facets), then the grade key.
+    handles, labels = axes[0][0].get_legend_handles_labels()
+    by_label = {}
+    for handle, lab in zip(handles, labels):
+        by_label.setdefault(lab, handle)
+    axes[0][0].legend(handles=list(by_label.values()) + grade_proxies(),
+                      fontsize=6, frameon=False)
     fixed_text = ", ".join(f"{key}={value}" for key, value in fixed.items())
-    fig.suptitle(f"{tier_label} {vary} sensitivity at {int(pin_thread)} threads "
+    fig.suptitle(f"{tier_label} {vary} sensitivity vs threads "
                  f"({mix}, {machine})" + (f" ({fixed_text})" if fixed_text else ""),
                  fontsize=11)
     finish(fig, out)

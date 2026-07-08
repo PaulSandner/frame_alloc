@@ -3,14 +3,12 @@
 use std::time::Instant;
 
 /// Median per-sample `Instant` floor (ns): the overhead the measurement loop adds
-/// to every timed op by bracketing it with `Instant::now()` calls. Report this so
-/// readers know the absolute floor under the percentiles.
+/// to every timed op by bracketing it with `Instant::now()` calls.
 pub fn calibrate_floor_ns(iters: usize) -> u64 {
     let mut s = Vec::with_capacity(iters);
     for _ in 0..iters {
         let t0 = Instant::now();
-        // One intermediate now() stands in for the op; t0.elapsed() is a third
-        // now(), so this brackets the same ~2 calls a real sample pays.
+        // One intermediate now() stands in for the op (t0.elapsed() is a third now()).
         let _ = Instant::now();
         s.push(t0.elapsed().as_nanos() as u64);
     }
@@ -18,12 +16,10 @@ pub fn calibrate_floor_ns(iters: usize) -> u64 {
     s[s.len() / 2]
 }
 
-/// Default sample count for [`report_floor_ns`] - enough for a stable median, cheap
-/// (sub-millisecond) at startup.
+/// Default sample count for [`report_floor_ns`].
 pub const FLOOR_ITERS: usize = 200_000;
 
-/// Measure the per-sample `Instant` floor once and announce it on stderr as a
-/// machine-scrapeable `instant_floor_ns=<n>` line.
+/// Measure the per-sample `Instant` floor once and announce it on stderr.
 pub fn report_floor_ns() -> u64 {
     let floor = calibrate_floor_ns(FLOOR_ITERS);
     eprintln!("instant_floor_ns={floor}");
@@ -140,7 +136,7 @@ pub fn spread_u(xs: &mut [u64]) -> Spread {
 }
 
 /// Read a `usize` from an env var, falling back to `default`. Malformed values
-/// fail immediately instead of silently changing a benchmark grid.
+/// fail immediately.
 pub fn env_usize(key: &str, default: usize) -> usize {
     match std::env::var(key) {
         Ok(value) => value

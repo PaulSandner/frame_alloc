@@ -1,31 +1,20 @@
 //! Shared infrastructure for the controlled-state microbenches
 //! (`micro_buddy`, `micro_freelist`, `micro_tiers`, `summary_gate`).
 //!
-//! ## Measurement modes
+//! ## Measurement modes:
 //!
-//! Every microbench point is one of three modes, chosen by whether the timed
-//! op restores its own state:
-//!
-//! * **Batched** ([`bench_batched`]) - the op is exactly state-restoring
-//!   (buddy split+merge round trip, magazine hit, freelist round trip). One
+//! * **Batched** ([`bench_batched`]) - the op is exactly state-restoring. One
 //!   `Instant` span times the whole batch of `iters` ops, so there is **no
-//!   per-op timing floor**: this resolves the small-state points the per-op
-//!   pattern cannot.
-//! * **Per-op** ([`bench_per_op`]) - the op mutates state irreversibly
-//!   (list-buddy merge scan, freelist insert) and/or needs a cache flush. An
-//!   untimed `prep` (state rebuild and/or flush) runs before every timed op;
+//!   per-op timing floor**.
+//! * **Per-op** ([`bench_per_op`]) - the op mutates state irreversibly and/or
+//!   needs a cache flush. An untimed `prep` runs before every timed op;
 //!   each op is bracketed by `Instant::now()` (~20–40 ns floor, announced once
 //!   per process as `instant_floor_ns=<n>` on stderr via [`announce`]).
 //!
-//! Cold points always use per-op mode: the flush must stay outside the timing.
-//!
 //! ## Cold-flush convention
 //!
-//! Cold flushes evict exactly the metadata the op *traverses*: the bitmap span
-//! for bitmap-based allocators ([`flush_span`]), the intrusive node lines for
-//! list-based ones ([`flush_addrs`]). Small fixed metadata (the allocator
-//! struct itself, list heads) stays warm. `clflush` is x86-64 only; elsewhere
-//! cold degrades to warm.
+//! Cold flushes evict exactly the metadata the op *traverses*. Small fixed
+//! metadata stays warm. `clflush` is x86-64 only; elsewhere cold degrades to warm.
 
 #![allow(dead_code)]
 
@@ -90,9 +79,7 @@ impl Placement {
     }
 }
 
-/// Pin the bench thread and announce the per-op `Instant` floor, once per
-/// process. Call at the top of every Criterion group function. The floor only
-/// matters for per-op (cold / rebuilt) groups; batched groups escape it.
+/// Pin the bench thread and announce the per-op `Instant` floor.
 pub fn announce() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -104,7 +91,7 @@ pub fn announce() {
 /// Mode 1 - batched timing of a **state-restoring** op: one `Instant` span
 /// around all `iters` ops, so the per-op floor is amortised away. The reported
 /// per-op number is a batch mean: best-case µarch (trained predictor, hot
-/// state), honest for *crossover* reads, not for absolute tails.
+/// state), -> for *crossover* reads, not for absolute tails.
 pub fn bench_batched<F: FnMut()>(
     g: &mut BenchmarkGroup<'_, WallTime>,
     label: &str,
@@ -123,8 +110,7 @@ pub fn bench_batched<F: FnMut()>(
 }
 
 /// Mode 2 - per-op timing with an untimed `prep` (state rebuild and/or cache
-/// flush) before every op. Pays the `Instant` floor announced by [`announce`];
-/// use it only where the op mutates state or must run cold.
+/// flush) before every op. Pays the `Instant` floor announced by [`announce`].
 pub fn bench_per_op<P: FnMut(), F: FnMut()>(
     g: &mut BenchmarkGroup<'_, WallTime>,
     label: &str,
@@ -187,8 +173,7 @@ pub fn flush_addrs(_addrs: &[usize]) {}
 
 /// Bitmap byte length of an in-pool-bitmap buddy over `total_frames`, per
 /// order-`k` L1 words plus (when `summary_min = Some(gate)`) the summary words
-/// the `SummaryBuddyAllocator` adds above the gate. Mirrors the allocators'
-/// own layout so a cold flush evicts exactly the bitmap.
+/// the `SummaryBuddyAllocator` adds above the gate.
 pub fn bitmap_bytes(total_frames: usize, orders: usize, summary_min: Option<usize>) -> usize {
     let mut words = 0usize;
     for k in 0..orders {
@@ -204,7 +189,7 @@ pub fn bitmap_bytes(total_frames: usize, orders: usize, summary_min: Option<usiz
 }
 
 /// Drain every order-0 frame, returning the addresses ascending. Leaves the
-/// allocator with nothing free (everything "held" by the bench).
+/// allocator with nothing free.
 pub fn drain_all<A: PhysicalAllocator>(a: &A) -> Vec<usize> {
     let mut v = Vec::new();
     while let Ok(p) = a.allocate_physical(BASE, n(1)) {
@@ -215,10 +200,8 @@ pub fn drain_all<A: PhysicalAllocator>(a: &A) -> Vec<usize> {
 }
 
 /// Drain every order-0 frame, then free a single one back at `place`, leaving
-/// exactly one free order-0 block at a controlled scan depth. Its buddy stays
-/// allocated (every other frame is held), so an alloc+free round trip restores
-/// this exact state without merging. `mid_target` is the pool midpoint address.
-/// Returns the kept (free) frame's address, e.g. for a cold node-line flush.
+/// exactly one free order-0 block at a controlled scan depth. `mid_target` is
+/// the pool midpoint address. Returns the kept (free) frame's address.
 pub fn leave_one_free_at<A: PhysicalAllocator>(
     a: &A,
     place: Placement,

@@ -21,8 +21,8 @@ unsafe impl Provenance for IdentityProv {
     }
 }
 
-/// How a [`Region`]'s bytes are backed: a committed heap allocation, or — for
-/// pools far larger than RAM — a lazily-committed anonymous `mmap`.
+/// How a [`Region`]'s bytes are backed: a committed heap allocation, or - for
+/// pools far larger than RAM - a lazily-committed anonymous `mmap`.
 enum Backing {
     /// `std::alloc`-backed: every byte is committed up front. The default; use it
     /// when the pool fits comfortably in RAM.
@@ -100,9 +100,7 @@ impl Region {
     ///
     /// Without this, the intrusive allocators (FreeList, ListBuddy) pay first-touch
     /// zero-page faults when they write nodes *into* the frames they hand out, while
-    /// the bitmap allocators — which never touch managed frames — pay nothing. That
-    /// is a pure measurement artifact (a real kernel's RAM is already committed), so
-    /// the driver must call this for **every** candidate to keep the comparison fair.
+    /// the bitmap allocators - which never touch managed frames - pay nothing.
     pub fn prefault_all(&self) {
         prefault(self.ptr, self.bytes);
     }
@@ -176,7 +174,7 @@ fn benchmark_cpus() -> &'static [usize] {
 
 /// Pin the **calling thread** to a configured benchmark CPU. `slot` indexes
 /// `BENCH_CPU_LIST` (topology-ordered by the runner) or the process's allowed
-/// affinity mask. Affinity failures are fatal rather than silently unpinning a run.
+/// affinity mask. Affinity failures are fatal.
 #[cfg(target_os = "linux")]
 pub fn pin_to_core(slot: usize) {
     let cpus = benchmark_cpus();
@@ -207,7 +205,7 @@ impl<T> core::ops::Deref for CachePad<T> {
 }
 
 /// Fault in (commit, write-mode) the `bytes` at `ptr`, preserving contents, via a
-/// value-preserving read-modify-write of one byte per page. Call it after an
+/// value-preserving read-modify-write of one byte per page. Called after an
 /// in-pool-metadata allocator's init to pre-commit its bitmap, so the *timed* run
 /// does not pay lazy `MAP_NORESERVE` page faults.
 pub fn prefault(ptr: *mut u8, bytes: usize) {

@@ -13,6 +13,7 @@ pub const LARGE: PageSize = PageSize::from_log2(21); // 2 MiB huge page
 pub const BASE_BYTES: usize = 1 << 12;
 pub const ORDERS: usize = 10; // order 9 = 4 KiB << 9 = 2 MiB (one huge page)
 pub const HUGE_FRAMES: usize = 1 << (ORDERS - 1); // 512 base frames per 2 MiB page
+pub const HUGE_BYTES: usize = HUGE_FRAMES * BASE_BYTES; // 2 MiB, one huge page
 
 /// Buddy order (in base-frame units) of the largest *requestable* page.
 pub const HUGE_ORDER: usize = (LARGE.log2() - BASE.log2()) as usize;
@@ -29,13 +30,13 @@ pub const DEFAULT_HUGE_PER_MILLE: usize = 20;
 pub struct Knobs {
     /// Minimum measurement-loop iterations issued per worker.
     pub ops: usize,
-    /// Fraction of frees routed to *another* CPU.
+    /// Fraction of frees routed to another CPU.
     pub cross_cpu_pct: usize,
     /// Cross-CPU flow shape. `false` (default) keeps the symmetric any->any
     /// routing. `true` splits workers into producers and consumers.
     pub directional: bool,
-    /// Share of workers that are producers under `directional`, in per-mille
-    /// (`500` = half). Ignored when `directional == false`.
+    /// Share of workers that are producers under `directional` per thousand workers
+    /// (Ignored when `directional == false`).
     pub producer_per_mille: usize,
     pub multi_per_mille: usize,
     pub huge_per_mille: usize,
@@ -46,8 +47,7 @@ pub struct Knobs {
     pub multi_max_order: usize,
     /// Target global-pool occupancy band and shape. The workload prefills to the
     /// starting level before measurement. `util_cycles == 0` controls around
-    /// `util_peak_pct`; otherwise it runs a triangle wave
-    /// `floor -> peak -> floor`, `util_cycles` times.
+    /// `util_peak_pct`; otherwise it runs `floor -> peak -> floor`, `util_cycles` times.
     pub util_floor_pct: usize,
     pub util_peak_pct: usize,
     pub util_cycles: usize,
@@ -85,7 +85,7 @@ pub struct Alloc {
     pub frames: usize, // base frames consumed (occupancy accounting)
 }
 
-/// Latency classes. Allocs and **frees** are both split by size class.
+/// Latency classes. Allocs and frees are both split by size class.
 #[derive(Clone, Copy)]
 #[repr(usize)]
 pub enum Class {
@@ -120,7 +120,7 @@ pub enum MeasureKind {
     Throughput,
     Latency,
     /// Fixed-operation workload with occupancy sampling and a final snapshot,
-    /// but without per-call clocks. Used by fragmentation-only sweeps.
+    /// without per-call clocks.
     Fragmentation,
 }
 
@@ -147,13 +147,11 @@ pub struct RunOptions {
     /// Throughput runs continue until every worker has run for at least this
     /// long, even if `Knobs::ops` was reached sooner.
     pub min_runtime: Duration,
-    /// Maximum retained latency samples per worker and operation class. The total
-    /// number observed is tracked separately and the workload duration is fixed by
-    /// `Knobs::ops`, so sparse successful classes cannot extend a run.
+    /// Maximum retained latency samples per worker and operation class.
     pub reservoir_cap: usize,
 }
 
-/// Free latency class for `al`, mirroring its allocation class.
+/// Free latency class for `al`.
 #[inline]
 fn free_class(al: &Alloc) -> Class {
     if al.ps == LARGE {
@@ -169,22 +167,19 @@ fn free_class(al: &Alloc) -> Class {
 pub struct Samples {
     /// Bounded reservoir of latency samples per class (see [`Samples::record_sample`]).
     pub lat: [Vec<u64>; N_CLASS],
-    /// Total samples observed per class, i.e. the reservoir's population size. May
-    /// exceed `lat[c].len()` once a fast class fills its reservoir.
+    /// Total samples observed per class. May exceed `lat[c].len()`.
     pub seen: [u64; N_CLASS],
-    /// Exact maximum observed latency per class. Unlike the bounded reservoir this
-    /// remains an actual maximum even after sampling begins.
+    /// Exact maximum observed latency per class.
     pub max_ns: [u64; N_CLASS],
-    /// Allocation calls made during the full wall-time window, split into
-    /// base/multi/huge classes. Unlike latency samples these include warmup.
+    /// Allocation calls made during the full wall-time window. Unlike latency
+    /// samples these include warmup.
     pub alloc_attempts: [u64; N_ALLOC_CLASS],
     pub alloc_successes: [u64; N_ALLOC_CLASS],
     /// Deallocation calls cannot fail (on correct usage) -> they count as successful
     /// operations.
     free_ops: u64,
-    /// Free-routing decisions and those that became cross-CPU handoffs. Kept
-    /// separate from `free_ops`: the receiving worker performs the allocator
-    /// call later, while this records the workload's routing decision.
+    /// Free-routing decisions and those that became cross-CPU handoffs (separate
+    /// from `free_ops`).
     pub free_decisions: u64,
     pub free_handoffs: u64,
     pub workload_iterations: u64,
@@ -192,8 +187,7 @@ pub struct Samples {
 
 impl Samples {
     /// Record a latency sample into class `c`'s bounded reservoir (algorithm R,
-    /// size `cap`). `rng` is a **dedicated** sampling PRNG so reservoir draws never
-    /// perturb the workload's own decision stream.
+    /// size `cap`). `rng` is a **dedicated** sampling PRNG.
     #[inline]
     fn record_sample(&mut self, c: Class, ns: u64, cap: usize, rng: &mut u64) {
         let i = c as usize;
@@ -244,8 +238,7 @@ impl Samples {
         self.alloc_attempts.iter().sum::<u64>() + self.free_ops
     }
 
-    /// Successful allocator calls in the full wall-time window. Every free is
-    /// successful.
+    /// Successful allocator calls in the full wall-time window.
     pub fn successful_ops(&self) -> u64 {
         self.alloc_successes.iter().sum::<u64>() + self.free_ops
     }
@@ -264,31 +257,38 @@ pub struct FragSnapshot {
     pub total_bytes: usize,
     pub free_bytes: usize,
     pub largest_free_bytes: usize,
-    /// The workload's own count of outstanding base frames, so
+    /// `true` when `largest_free_bytes` is the allocator's true largest contiguous
+    /// free run. `false` when it is the largest **allocatable** free run (for buddies
+    /// clamped to their max order), which makes [`external_frag_ratio`](Self::external_frag_ratio)
+    /// degenerate.
+    pub exact_largest_free: bool,
+    /// The workload's own count of allocated base frames, so
     /// `internal_frag = (total - free) - live_frames * BASE_BYTES`.
     pub live_frames: usize,
-    /// Peak shared-depot fill as a percent of `DEPOT_CAP`, for the depot tiers only
-    /// (`None` for every other candidate).
+    /// Huge (2 MiB) pages currently formable from free memory.
+    pub huge_free: Option<usize>,
+    /// Peak shared-depot fill as a percent of `DEPOT_CAP`.
     pub depot_occ_pct: Option<f64>,
     /// Base frames a wrapper is holding in its per-CPU magazines + shared depot at
-    /// the snapshot. `None` for bare backends.
+    /// the snapshot.
     pub sequestered_frames: Option<usize>,
     /// External-fragmentation index: fraction of free bytes sitting in blocks *too
-    /// small* to satisfy a huge-page request. 0.0 = all free memory is huge-usable; 1.0 = none
-    /// is. Needs per-order free counts, so `Some` only for the buddy backends (`None` otherwise).
+    /// small* to satisfy a huge-page request. `Some` only for the buddy backends,
+    /// also `None` when `free_bytes < HUGE_BYTES`.
     pub frag_index: Option<f64>,
+    /// Linux-style external-fragmentation index at the huge-page order (see
+    /// [`fragmentation_index_from_free`]).
+    pub fragmentation_index: Option<f64>,
 }
 
 impl FragSnapshot {
-    /// Buddy rounding waste (+ any wrapper sequestration): reserved minus requested.
+    /// Buddy rounding waste (+ any wrapper sequestration).
     pub fn internal_frag_bytes(&self) -> usize {
         let occupied = self.total_bytes.saturating_sub(self.free_bytes);
         occupied.saturating_sub(self.live_frames * BASE_BYTES)
     }
 
-    /// Internal fragmentation as a fraction of *occupied* bytes: the share of what
-    /// the allocator considers handed-out that is rounding waste rather than
-    /// requested payload. 0.0 when nothing is occupied.
+    /// Internal fragmentation as a fraction of *occupied* bytes. 0.0 when nothing is occupied.
     pub fn internal_frag_ratio(&self) -> f64 {
         let occupied = self.total_bytes.saturating_sub(self.free_bytes);
         if occupied == 0 {
@@ -298,17 +298,30 @@ impl FragSnapshot {
     }
 
     /// External fragmentation: fraction of free memory *not* in the largest run.
-    /// 0.0 = one contiguous free block; 1.0 = free memory shattered into fragments.
-    pub fn external_frag_ratio(&self) -> f64 {
-        if self.free_bytes == 0 {
-            return 0.0;
+    /// `None` unless `largest_free_bytes` is an exact contiguous run
+    /// ([`exact_largest_free`](Self::exact_largest_free)).
+    pub fn external_frag_ratio(&self) -> Option<f64> {
+        if !self.exact_largest_free {
+            return None;
         }
-        1.0 - self.largest_free_bytes as f64 / self.free_bytes as f64
+        if self.free_bytes == 0 {
+            return Some(0.0);
+        }
+        Some(1.0 - self.largest_free_bytes as f64 / self.free_bytes as f64)
     }
 }
 
-/// External-fragmentation index from a buddy's per-order free-block counts:
-/// `free_by_order[k]` free blocks of `base_bytes << k` bytes each. Returns the
+/// Huge (2 MiB) pages formable *right now* from a buddy's per-order free counts.
+pub fn huge_pages_free(free_by_order: &[usize], huge_order: usize) -> usize {
+    free_by_order
+        .iter()
+        .enumerate()
+        .filter(|&(k, _)| k >= huge_order)
+        .map(|(k, &count)| count << (k - huge_order))
+        .sum()
+}
+
+/// External-fragmentation index from a buddy's per-order free-block counts. Returns the
 /// fraction of total free bytes held in blocks *below* `huge_order`. 0.0 when no free
 /// memory sits below `huge_order` or when nothing is free.
 pub fn frag_index_from_free(free_by_order: &[usize], base_bytes: usize, huge_order: usize) -> f64 {
@@ -327,9 +340,36 @@ pub fn frag_index_from_free(free_by_order: &[usize], base_bytes: usize, huge_ord
     unusable as f64 / free as f64
 }
 
+/// Linux's external-fragmentation index (`mm/vmstat.c:__fragmentation_index`) at
+/// `huge_order`, from per-order free-block counts. It attributes a *failing*
+/// huge-page request to its cause:
+///
+/// * `-> 0.0` - failure would be from lack of free memory.
+/// * `-> 1.0` - failure would be from fragmentation.
+///
+/// Returns `None` when a block of `huge_order` or larger is still available or when
+/// nothing is free at all.
+pub fn fragmentation_index_from_free(free_by_order: &[usize], huge_order: usize) -> Option<f64> {
+    let requested = 1u128 << huge_order;
+    let mut free_blocks_total = 0u128;
+    let mut free_pages = 0u128;
+    let mut suitable = false;
+    for (k, &count) in free_by_order.iter().enumerate() {
+        free_blocks_total += count as u128;
+        free_pages += (count as u128) << k;
+        if k >= huge_order && count > 0 {
+            suitable = true;
+        }
+    }
+    if free_blocks_total == 0 || suitable {
+        return None;
+    }
+    let index = 1.0 - (1.0 + free_pages as f64 / requested as f64) / free_blocks_total as f64;
+    Some(index.clamp(0.0, 1.0))
+}
+
 /// Achieved live-frame occupancy sampled from the exact per-worker ownership
-/// counters during latency and fragmentation passes. These diagnostics are
-/// deliberately kept out of the throughput pass.
+/// counters during latency and fragmentation passes.
 #[derive(Clone, Copy, Default)]
 pub struct FillStats {
     pub mean_frames: f64,
@@ -396,9 +436,7 @@ fn draw_working_set(rng: &mut u64) -> usize {
     }
 }
 
-/// Per-worker batched view of the shared occupancy counter. Frame charges and
-/// discharges accumulate in a thread-local `delta`; only when it crosses `batch`
-/// is the net folded into the shared approximate controller counter.
+/// Per-worker batched view of the shared occupancy counter.
 struct OccAcc<'a> {
     global: &'a AtomicUsize,
     delta: isize,
@@ -449,15 +487,12 @@ impl<'a> OccAcc<'a> {
     }
 }
 
-// Lock-free MPSC transport for cross-CPU frees. A mutex here serialises push
-// against pop and its cache line bounces between producers and the draining
-// worker, so the handoff cost — which is *outside* the timed allocator call —
-// dominates throughput at high cross-CPU fractions and masks the allocator.
+// Lock-free MPSC transport for cross-CPU frees.
 pub type Inbox = SegQueue<Alloc>;
 
 /// One worker = one CPU. Drives its own tasks against the shared allocator, timing
 /// every op by class; routes a fraction of frees to other CPUs' inboxes and drains
-/// its own. `rep_seed` mixes into the PRNG so reps are distinct realisations.
+/// its own.
 #[allow(clippy::too_many_arguments)]
 fn worker<A: PhysicalAllocator + Sync>(
     a: &A,
@@ -498,8 +533,6 @@ fn worker<A: PhysicalAllocator + Sync>(
     let n_cons = n_threads - n_prod;
     let is_producer = tid < n_prod;
 
-    // All workers start prefilling together. Each receives a deterministic
-    // share of the initial global target.
     barrier.wait(); // #1 release prefill
     let start_pct = if k.util_cycles == 0 {
         k.util_peak_pct
@@ -543,12 +576,11 @@ fn worker<A: PhysicalAllocator + Sync>(
         }
     }
 
-    // Free `al`: a cross-CPU route hands it to another inbox (the *dealloc* is timed
-    // on the draining side); otherwise free locally, timed and classed by size.
+    // Free `al`: a cross-CPU route hands it to another inbox; otherwise free locally.
     //
     // Routing depends on the flow shape. Symmetric: any worker routes `cross_cpu_pct`%
-    // to a random *other* CPU. Directional: only producers route, and only to a random
-    // *consumer* (so flow is one-way producer->consumer); consumers always free locally.
+    // to a random other CPU. Directional: only producers route, and only to a random
+    // consumer; consumers always free locally.
     let free_alloc = |al: Alloc,
                       s: &mut Samples,
                       route_rng: &mut u64,
@@ -607,8 +639,7 @@ fn worker<A: PhysicalAllocator + Sync>(
     let mut op = 0usize;
     loop {
         // Sample actual successful live allocations at low frequency in the
-        // fixed-operation latency/fragmentation passes. `occ` never includes
-        // pending reservations, unlike the batched controller counter.
+        // fixed-operation latency/fragmentation passes.
         if options.kind.records_fill() && tid == 0 && op.is_multiple_of(FILL_SAMPLE_INTERVAL) {
             let live = occ.iter().map(|v| v.load(Relaxed)).sum();
             fill_samples.lock().unwrap().push(live);
@@ -807,10 +838,10 @@ fn worker<A: PhysicalAllocator + Sync>(
     }
 
     occ_acc.flush(); // publish live occupancy before the snapshot reads it
-    barrier.wait(); // #4 done issuing — allocations still live for the frag snapshot
-    barrier.wait(); // #5 snapshot taken — proceed to cleanup
+    barrier.wait(); // #4 done issuing - allocations still live for the frag snapshot
+    barrier.wait(); // #5 snapshot taken - proceed to cleanup
 
-    // Cleanup (untimed): free everything still held + everything in our inbox.
+    // Cleanup (untimed).
     for task in tasks.drain(..) {
         for al in task {
             occ[tid].fetch_sub(al.frames, Relaxed);
@@ -828,9 +859,9 @@ fn worker<A: PhysicalAllocator + Sync>(
 }
 
 /// Run the workload and additionally invoke `snapshot` once, on the main thread, at
-/// the quiescent "done issuing" barrier passing the live base-frame count. Returns
-/// merged samples, wall time of the timed window, sampled achieved occupancy,
-/// prefill occupancy, and whether the run was aborted early by `budget`.
+/// the quiescent "done issuing" barrier. Returns merged samples, wall time of the timed
+/// window, sampled achieved occupancy, prefill occupancy, and whether the run was aborted
+/// early by `budget`.
 #[allow(clippy::too_many_arguments)]
 pub fn run_config_with<A, F>(
     a: &A,
@@ -913,8 +944,7 @@ where
 }
 
 /// Run the workload against one allocator over a `pool_frames`-frame pool with
-/// `n_threads` workers; returns merged samples and wall time. `rep_seed` selects
-/// the workload realisation (pass the same value to every candidate in a rep).
+/// `n_threads` workers; returns merged samples and wall time.
 pub fn run_config<A: PhysicalAllocator + Sync>(
     a: &A,
     n_threads: usize,

@@ -1,12 +1,6 @@
 //! External baseline: an adapter exposing `buddy_system_allocator`'s
 //! `FrameAllocator` (a buddy over frame *indices*, the structural peer to this
-//! crate's buddy allocators) through our [`PhysicalAllocator`] trait, so it can
-//! be dropped into the same workloads as a state-of-the-art reference.
-//!
-//! `buddy_system_allocator` is a **dev-dependency only**; this file lives under
-//! `benches/common/` and is `#[path = "common/extern_buddy.rs"]`-included by the
-//! benchmark binaries. It never touches `src/`, which stays `no_std` +
-//! dependency-free + alloc-free.
+//! crate's buddy allocators) through our [`PhysicalAllocator`] trait.
 //!
 //! # Structural asymmetry
 //!
@@ -20,8 +14,7 @@
 //! the bare `FrameAllocator` in a `RefCell` ([`ExternBuddy`]): that adds only a
 //! borrow-flag check, not a lock, so we measure their buddy algorithm + `BTreeSet`
 //! cost against ours, not a spinlock tax. The spin-locked variant
-//! ([`LockedExternBuddy`]) is reserved for the concurrent arm, where the lock is
-//! the honest, unavoidable cost of their design.
+//! ([`LockedExternBuddy`]) is reserved for the concurrent arm.
 //!
 //! # Index ↔ address mapping
 //!

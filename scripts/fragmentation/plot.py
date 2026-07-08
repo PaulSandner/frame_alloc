@@ -8,7 +8,7 @@ them. Pure matplotlib + stdlib csv (no pandas): `pip install matplotlib`.
 
     python3 scripts/fragmentation/plot.py benches/data/fragmentation/ figures/fragmentation/
 
-Figures: packing
+Figures: packing, sprinkle
 """
 import csv
 import statistics
@@ -22,12 +22,15 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 
+# Base frames per 2 MiB huge page (matches workload.rs HUGE_FRAMES).
+HUGE_FRAMES = 512
+
 # Numeric columns (coerced to float on load). `block_frames` / `target_fill_pct`
 # are deliberately kept as strings — they are sweep-axis keys matched by equality.
 NUM = (
     "pool_frames", "free_frames", "live_frames", "largest_free_frames",
     "int_frag_bytes", "int_frag_ratio", "ext_frag_ratio", "frag_index",
-    "huge_ok", "pack_pct",
+    "fragmentation_index", "huge_free", "huge_ok", "pack_pct",
 )
 
 NPO2_GUIDE = "#c9a227"
@@ -61,6 +64,13 @@ def load(path):
                 for k in NUM:
                     v = r.get(k)
                     r[k] = float(v) if v not in (None, "") else None
+                # Formable huge pages as a share of the pool's huge capacity, so the
+                # absolute count is comparable across pool sizes (0..100%).
+                if r["huge_free"] is not None and r["pool_frames"]:
+                    cap = r["pool_frames"] / HUGE_FRAMES
+                    r["huge_free_pct"] = 100.0 * r["huge_free"] / cap if cap else None
+                else:
+                    r["huge_free_pct"] = None
                 r.setdefault("machine", fp.stem)
                 rows.append(r)
     return rows
@@ -154,12 +164,74 @@ def fig_packing(rows, out):
     finish(fig, out)
 
 
+def fig_sprinkle(rows, out):
+    """Adversarial sprinkle: huge-page availability vs pin coverage. Rows = metric
+    (formable huge pages, then the huge-order frag index), cols = pool, x = coverage
+    (% of 2 MiB regions holding one immortal frame). One line per allocator. These
+    metrics are block-size-independent (the state is fixed before probing), so the
+    per-S rows fold to one value per (alloc, coverage)."""
+    rows = scen(rows, "sprinkle")
+    if not rows:
+        print(f"skip {out} — no sprinkle rows")
+        return
+    pools = distinct(rows, "pool_frames")
+    covs = [int(c) for c in distinct(rows, "target_fill_pct")]
+    allocs = distinct(rows, "alloc", ALLOC_ORDER)
+    machines, style = machine_styles(rows)
+    # (field, ylabel, ylim) — buddy-only metrics; freelist rows carry neither.
+    metrics = [
+        ("huge_free_pct", "huge pages free\n(% of capacity)", (0, 102)),
+        ("frag_index", "frag index\n(free below huge order)", (0, 1.02)),
+    ]
+
+    def series(a, pool, field, m):
+        xs, ys = [], []
+        for c in covs:
+            y = agg(rows, field, alloc=a, pool_frames=pool,
+                    target_fill_pct=str(c), machine=m)
+            if y == y:
+                xs.append(c)
+                ys.append(y)
+        return xs, ys
+
+    fig, axes = plt.subplots(len(metrics), len(pools),
+                             figsize=(3.4 * len(pools) + 1.0,
+                                      2.8 * len(metrics) + 0.6),
+                             squeeze=False, sharex=True)
+    for ri, (field, ylabel, ylim) in enumerate(metrics):
+        for ci, pool in enumerate(pools):
+            ax = axes[ri][ci]
+            for m in machines:
+                for a in allocs:
+                    xs, ys = series(a, pool, field, m)
+                    if not xs:
+                        continue
+                    lbl = a + (f" · {m}" if len(machines) > 1 else "")
+                    ax.plot(xs, ys, marker=ALLOC_MARKER[a], ms=4,
+                            markerfacecolor="none", color=ALLOC_COLOR[a],
+                            ls=style[m],
+                            label=lbl if (ri == 0 and ci == 0) else None)
+            ax.set_ylim(*ylim)
+            ax.grid(True, ls=":", lw=0.5, alpha=0.6)
+            if ri == len(metrics) - 1:
+                ax.set_xlabel("sprinkle coverage (% of regions pinned)")
+            if ci == 0:
+                ax.set_ylabel(ylabel)
+            if ri == 0:
+                ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
+    axes[0][0].legend(fontsize=8, frameon=False)
+    fig.suptitle("sprinkle — huge-page availability collapses as immortal frames "
+                 "pin 2 MiB regions", fontsize=11)
+    finish(fig, out)
+
+
 def main():
     src = sys.argv[1] if len(sys.argv) > 1 else "benches/data/fragmentation"
     outdir = Path(sys.argv[2] if len(sys.argv) > 2 else "figures/fragmentation")
     outdir.mkdir(parents=True, exist_ok=True)
     rows = load(src)
     fig_packing(rows, outdir / "packing")
+    fig_sprinkle(rows, outdir / "sprinkle")
 
 
 if __name__ == "__main__":

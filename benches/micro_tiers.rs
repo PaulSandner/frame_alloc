@@ -1,15 +1,12 @@
 //! Controlled-state single-op microbenches for the magazine / depot wrapper
-//! tiers over a `SummaryBuddyAllocator` backend: the per-layer costs that the
-//! `depot_sweep` workload only observes as mixed distributions.
+//! tiers over a `SummaryBuddyAllocator` backend.
 //!
 //! ## Groups
 //!
-//! * **`tier_hit`** — the fast-path floor: an alloc+free round trip that never
+//! * **`tier_hit`** - the fast-path floor: an alloc+free round trip that never
 //!   leaves the top tier. `bare` = the backend itself over a single-free-frame
-//!   state (its own best case); `mag` / `depot` = a preloaded per-CPU magazine
-//!   (pop+push, lock uncontended). The `mag`→`bare` gap is the wrapper's raw
-//!   layer tax; `depot` should match `mag` (its hit path is identical).
-//! * **`tier_period`** — refill/drain economics, batched with no floor: the
+//!   state; `mag` / `depot` = a preloaded per-CPU magazine (pop+push, lock uncontended).
+//! * **`tier_period`** - refill/drain economics, batched with no floor: the
 //!   super-op [alloc 3·BATCH singles, free them] is exactly state-restoring
 //!   from the mag-full steady state and contains exactly **one** magazine miss
 //!   (refill of BATCH = CAP/2) and **one** overflow drain per period, plus
@@ -20,19 +17,9 @@
 //!   from / drains to the depot (the depot self-establishes at BATCH frames
 //!   after two warm-up periods), so `mag − depot` isolates
 //!   (backend refill+drain) − (depot refill+drain).
-//! * **`depot_flush`** — `flush()` cost vs. depot occupancy `d` (the
+//! * **`depot_flush`** - `flush()` cost vs. depot occupancy `d` (the
 //!   explicit-reclaim / contiguous-path drain): per-op, with an untimed
 //!   exact-occupancy reload between ops. `d = 0` is the empty-flush baseline.
-//!
-//! Magazine/depot geometry matches the sweeps (`CAP` = 128, `DEPOT_CAP` =
-//! 512, single slot — everything here is single-threaded and pinned). State
-//! arithmetic mirrors the wrapper semantics exactly (miss refills BATCH then
-//! pops; overflow drains BATCH then pushes) and is asserted against
-//! `depot_len()` when built with `--features stats`.
-//!
-//! The policy-differentiated huge-allocation flush spike (LazyFlush vs
-//! FullFlush waiting on a depot drain) is future work — it needs a
-//! purity-controlled state where specific frames sit in specific tiers.
 //!
 //! Run with:
 //! ```text
@@ -88,8 +75,7 @@ fn tier_hit(c: &mut Criterion) {
         let a = Backend::new(BASE);
         let r = build(&a);
         // Single free frame, buddy held: the backend's O(1) best case, no
-        // split/merge cascade (a fully-free pool would hide a depth-9 split
-        // in every "hit").
+        // split/merge cascade.
         leave_one_free_at(
             &a,
             Placement::Start,
@@ -213,7 +199,7 @@ impl<'a> DepotDriver<'a> {
 
     /// From a depot-empty state, land the depot at exactly `d` (a multiple of
     /// BATCH) and the magazine at CAP: empty the magazine, stock CAP+d held
-    /// frames, then free CAP+d — the pushes fill the magazine and overflow
+    /// frames, then free CAP+d - the pushes fill the magazine and overflow
     /// exactly d/BATCH drains into the depot.
     fn load_depot(&mut self, d: usize) {
         assert_eq!(self.depot, 0, "load_depot needs an empty depot");

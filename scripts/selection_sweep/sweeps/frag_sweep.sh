@@ -68,7 +68,7 @@ project_frag() {
     awk -F, '
     NR==1 {
         for (i = 1; i <= NF; i++) idx[$i] = i
-        n = split("alloc,wrapper,pool_frames,threads,mix,util_peak_pct,prefill_fill_pct,mean_fill_pct,p50_fill_pct,p95_fill_pct,peak_fill_pct,final_fill_pct,int_frag_bytes,int_frag_ratio,ext_frag_ratio,frag_index,hp_success_pct,seq_frames", cols, ",")
+        n = split("alloc,wrapper,pool_frames,threads,mix,util_peak_pct,prefill_fill_pct,mean_fill_pct,p50_fill_pct,p95_fill_pct,peak_fill_pct,final_fill_pct,int_frag_bytes,int_frag_ratio,ext_frag_ratio,frag_index,fragmentation_index,huge_free,hp_success_pct,seq_frames", cols, ",")
         for (j = 1; j <= n; j++) printf "%s%s", cols[j], (j < n ? "," : "\n")
         next
     }

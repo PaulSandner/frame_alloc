@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 use crate::harness::{Region, prefault};
-use crate::stats::quantile;
+use crate::stats::{env_usize, quantile};
 use crate::workload::{
     BASE_BYTES, CLASS_NAMES, FragSnapshot, Knobs, MeasureKind, N_ALLOC_CLASS, N_CLASS, ORDERS,
     RunOptions, run_config_with,
@@ -16,19 +16,16 @@ pub const SLOTS: usize = 64;
 pub const CAP: usize = 128;
 pub const DEPOT_CAP: usize = 512;
 
-/// Paired-seed base; `seed_r = splitmix64(BASE_SEED + r)`. Shared so a rep's
-/// workload realisation matches across the two benches.
+/// Paired-seed base; `seed_r = splitmix64(BASE_SEED + r)`.
 pub const BASE_SEED: u64 = 0x2948_00D2_C991_ED32;
 
 /// Auto-scaled ops-per-run bounds. These size the **work** (op count) of every
-/// measurement — hence its sample count (quantile stability), its reproducible
-/// paired-seed realisation, and the occupancy a pool reaches — independently of
-/// wall-time.
+/// measurement.
 pub const MIN_OPS_TOTAL: usize = 200_000;
 pub const MAX_OPS_TOTAL: usize = 4_000_000;
 
 /// Intrusive/in-header allocators (`freelist`/`list`/`tlsf`) run only at or below
-/// this pool: sparse-pool soundness + per-op cost that explodes beyond it.
+/// this pool.
 pub const SLOW_POOL_CAP: usize = 65536;
 
 /// Default RAM cap in frames, shared by the sweeps: pools at or below this are
@@ -36,8 +33,6 @@ pub const SLOW_POOL_CAP: usize = 65536;
 /// back to the sparse `mmap(MAP_NORESERVE)` path.
 pub const DEFAULT_RAM_CAP_FRAMES: usize = 1 << 20;
 
-/// Sentinel latency (ns) stamped on every op-class of a candidate ruled
-/// *impractical* by the per-rep time budget. Paired with zero operation rates.
 pub const IMPRACTICAL_NS: u64 = 9_999_999_999;
 
 /// Per-rep wall-time budget for a single [`measure`] candidate. When a rep exceeds
@@ -53,28 +48,19 @@ fn env_u64(key: &str, default: u64) -> u64 {
         .unwrap_or(default)
 }
 
-fn env_usize_local(key: &str, default: usize) -> usize {
-    std::env::var(key)
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(default)
-}
-
 pub fn cell_budget() -> Option<std::time::Duration> {
     let secs = env_u64("BENCH_CELL_BUDGET_S", DEFAULT_CELL_BUDGET_S);
     (secs > 0).then(|| std::time::Duration::from_secs(secs))
 }
 
-/// After a candidate **curve** (`alloc/wrapper`) has been ruled impractical at a given
-/// pool this many times, [`measure`] stops running it there and emits the sentinel
-/// directly.
+/// After a candidate (`alloc/wrapper`) has been ruled impractical at a given pool this
+/// many times, [`measure`] stops running it there and emits the sentinel directly.
 ///
-/// From `BENCH_IMPRACTICAL_SKIP` (default `0` (disabled)).
-/// Keyed per `(alloc, wrapper, pool)`.
+/// From `BENCH_IMPRACTICAL_SKIP` (default `0` (disabled)). Keyed per `(alloc, wrapper, pool)`.
 pub const DEFAULT_IMPRACTICAL_SKIP: usize = 0;
 
 fn impractical_skip_threshold() -> usize {
-    env_usize_local("BENCH_IMPRACTICAL_SKIP", DEFAULT_IMPRACTICAL_SKIP)
+    env_usize("BENCH_IMPRACTICAL_SKIP", DEFAULT_IMPRACTICAL_SKIP)
 }
 
 thread_local! {
@@ -82,7 +68,6 @@ thread_local! {
     static IMPRACTICAL_HITS: RefCell<HashMap<String, usize>> = RefCell::new(HashMap::new());
 }
 
-/// Per-curve-per-pool key for the impractical-skip tracker.
 fn impractical_key(alloc: &str, wrapper: &str, pool: usize) -> String {
     format!("{alloc}/{wrapper}/{pool}")
 }
@@ -99,7 +84,6 @@ fn impractical_short_circuit(alloc: &str, wrapper: &str, pool: usize) -> bool {
         }) >= thresh
 }
 
-/// Record one impractical cell for this `(alloc, wrapper, pool)` curve.
 fn note_impractical(alloc: &str, wrapper: &str, pool: usize) {
     IMPRACTICAL_HITS.with(|m| {
         *m.borrow_mut()
@@ -115,8 +99,7 @@ pub fn splitmix64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// Reproducibly shuffle an axis so time/temperature drift is not aligned with
-/// increasing pool or thread count.
+/// Reproducibly shuffle an axis.
 pub fn deterministic_shuffle<T>(values: &mut [T], mut seed: u64) {
     for i in (1..values.len()).rev() {
         seed = splitmix64(seed.wrapping_add(i as u64));
@@ -146,14 +129,12 @@ pub fn mk_region(bytes: usize, committed: bool) -> Region {
     }
 }
 
-/// Generous upper bound on a buddy's in-pool bitmap span, prefaulted on the
-/// sparse path so the bitmap scan does not pay lazy faults.
+/// Generous upper bound on a buddy's in-pool bitmap span.
 pub fn bitmap_prefault_bytes(pool: usize, region_bytes: usize) -> usize {
     (pool / 4 + 65536).min(region_bytes)
 }
 
-/// Grid-cell context shared by every candidate measured at that point:
-/// `(pool, threads, mix, cross, knobs, reps, output-mode)`.
+/// Grid-cell context shared by every candidate measured at that point.
 #[derive(Clone, Copy)]
 pub struct Cell<'a> {
     pub pool: usize,
@@ -168,8 +149,6 @@ pub struct Cell<'a> {
     pub fragmentation_only: bool,
 }
 
-/// Canonical CSV column order. Emitted once as the header ([`CSV_HEADER`]) and once
-/// per data row by [`Row::write`].
 pub const CSV_HEADER: &str = "alloc,wrapper,pool_frames,threads,mix,cross_cpu,handoff_actual_pct,free_handoffs,free_decisions,class,rep,seed,status,observed,samples,\
                               p50_ns,p99_ns,p999_ns,max_ns,\
                               attempt_mops,success_mops,workload_iter_mops,\
@@ -177,11 +156,9 @@ pub const CSV_HEADER: &str = "alloc,wrapper,pool_frames,threads,mix,cross_cpu,ha
                               huge_alloc_attempts,huge_alloc_successes,\
                               hp_success_pct,alloc_fail,prefill_fill_pct,mean_fill_pct,p50_fill_pct,p95_fill_pct,peak_fill_pct,final_fill_pct,\
                               int_frag_bytes,ext_frag_ratio,flush_per_huge,util_peak_pct,\
-                              int_frag_ratio,frag_index,seq_frames";
+                              int_frag_ratio,frag_index,seq_frames,fragmentation_index,huge_free";
 
-/// One CSV data row in [`CSV_HEADER`] column order. The pre-formatted string fields
-/// (`hp`/`int_frag`/`ext_frag`/`flush`) carry an empty string where the metric was
-/// not measured.
+/// One CSV data row in [`CSV_HEADER`] column order.
 pub struct Row<'a> {
     pub alloc: &'a str,
     pub wrapper: &'a str,
@@ -222,6 +199,8 @@ pub struct Row<'a> {
     pub int_frag_ratio: &'a str,
     pub frag_index: &'a str,
     pub seq_frames: &'a str,
+    pub fragmentation_index: &'a str,
+    pub huge_free: &'a str,
 }
 
 impl Row<'_> {
@@ -232,7 +211,7 @@ impl Row<'_> {
              {p50},{p99},{p999},{max},\
              {attempt:.3},{success:.3},{workload_iter:.3},\
              {ba},{bs},{ma},{ms},{ha},{hs},{hp},{afail},{prefill_fill:.1},{mean_fill:.1},{p50_fill:.1},{p95_fill:.1},{fill:.1},{final_fill:.1},\
-             {int_frag},{ext_frag},{flush},{util_peak},{int_frag_ratio},{frag_index},{seq_frames}",
+             {int_frag},{ext_frag},{flush},{util_peak},{int_frag_ratio},{frag_index},{seq_frames},{fragmentation_index},{huge_free}",
             alloc = self.alloc,
             wrapper = self.wrapper,
             pool = self.pool,
@@ -276,6 +255,8 @@ impl Row<'_> {
             int_frag_ratio = self.int_frag_ratio,
             frag_index = self.frag_index,
             seq_frames = self.seq_frames,
+            fragmentation_index = self.fragmentation_index,
+            huge_free = self.huge_free,
         );
     }
 }
@@ -291,8 +272,7 @@ pub struct ClassQ {
     pub samples: usize,
 }
 
-/// Everything [`measure`] records for one candidate repetition, handed to a
-/// per-bench `emit` closure that lays it out in that bench's CSV schema. The pre-formatted
+/// Everything [`measure`] records for one candidate repetition. The pre-formatted
 /// string fields carry an empty string where the metric was not measured.
 pub struct Agg {
     pub per_class: [ClassQ; N_CLASS],
@@ -303,10 +283,9 @@ pub struct Agg {
     /// allocations; successes exclude them. Deallocations count in both.
     pub attempt: f64,
     pub success: f64,
-    /// Worker-loop iterations/s, retained only as a workload-progress
-    /// diagnostic. An iteration may execute zero, one, or several allocator calls.
+    /// Worker-loop iterations/s. An iteration may execute zero, one, or several
+    /// allocator calls.
     pub workload_iter: f64,
-    /// Allocation calls in this repetition, split base/multi/huge.
     pub alloc_attempts: [u64; N_ALLOC_CLASS],
     pub alloc_successes: [u64; N_ALLOC_CLASS],
     pub handoff_actual: String,
@@ -333,11 +312,15 @@ pub struct Agg {
     pub frag_index: String,
     /// Wrapper-sequestered base frames at the snapshot; empty for bare backends.
     pub seq_frames: String,
+    /// Linux external-fragmentation index at the huge order; empty when a huge block
+    /// is still available or the backend exposes no per-order counts.
+    pub fragmentation_index: String,
+    /// Huge (2 MiB) pages formable from free memory at the snapshot; empty for
+    /// backends without per-order free counts.
+    pub huge_free: String,
 }
 
 impl Agg {
-    /// Sentinel aggregate for a candidate ruled impractical: every class stamped
-    /// [`IMPRACTICAL_NS`], zero throughput, blank derived metrics.
     fn impractical(rep: usize, seed: u64, status: &'static str) -> Self {
         let s = IMPRACTICAL_NS;
         Agg {
@@ -375,6 +358,8 @@ impl Agg {
             int_frag_ratio: String::new(),
             frag_index: String::new(),
             seq_frames: String::new(),
+            fragmentation_index: String::new(),
+            huge_free: String::new(),
         }
     }
 }
@@ -423,6 +408,8 @@ pub fn emit_rows(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
             int_frag_ratio: &agg.int_frag_ratio,
             frag_index: &agg.frag_index,
             seq_frames: &agg.seq_frames,
+            fragmentation_index: &agg.fragmentation_index,
+            huge_free: &agg.huge_free,
         }
         .write();
     }
@@ -455,15 +442,33 @@ pub fn snap_in<A: frame_alloc::AllocatorStats>(a: &A, live: usize) -> Option<Fra
         total_bytes: a.total_bytes(),
         free_bytes: a.free_bytes(),
         largest_free_bytes: a.largest_free_bytes(),
+        exact_largest_free: false,
         live_frames: live,
+        huge_free: None,
         depot_occ_pct: None,
         sequestered_frames: None,
         frag_index: None,
+        fragmentation_index: None,
     })
 }
 
 #[cfg(not(feature = "stats"))]
 pub fn snap_in<A>(_a: &A, _live: usize) -> Option<FragSnapshot> {
+    None
+}
+
+/// Like [`snap_in`], but marks `largest_free_bytes` as an exact contiguous run so
+/// [`FragSnapshot::external_frag_ratio`] is reported. Use for the intrusive free list,
+/// whose largest run is not clamped to a buddy max order.
+#[cfg(feature = "stats")]
+pub fn snap_in_exact<A: frame_alloc::AllocatorStats>(a: &A, live: usize) -> Option<FragSnapshot> {
+    let mut s = snap_in(a, live)?;
+    s.exact_largest_free = true;
+    Some(s)
+}
+
+#[cfg(not(feature = "stats"))]
+pub fn snap_in_exact<A>(_a: &A, _live: usize) -> Option<FragSnapshot> {
     None
 }
 
@@ -498,19 +503,30 @@ impl<const ORDERS: usize, P: frame_alloc::Provenance, I: frame_alloc::InterruptC
     }
 }
 
-/// Like [`snap_in`], additionally filling `frag_index` from the backend's per-order
-/// free counts. Use for bare buddy candidates; the threshold is [`HUGE_ORDER`].
+/// Like [`snap_in`], additionally filling `frag_index` from the allocator's per-order
+/// free counts.
 #[cfg(feature = "stats")]
 pub fn snap_in_frag<A: frame_alloc::AllocatorStats + FreeByOrder>(
     a: &A,
     live: usize,
 ) -> Option<FragSnapshot> {
     let mut s = snap_in(a, live)?;
-    s.frag_index = Some(crate::workload::frag_index_from_free(
-        &a.free_by_order(),
-        BASE_BYTES,
+    let free_by_order = a.free_by_order();
+    s.huge_free = Some(crate::workload::huge_pages_free(
+        &free_by_order,
         crate::workload::HUGE_ORDER,
     ));
+    if s.free_bytes >= crate::workload::HUGE_BYTES {
+        s.frag_index = Some(crate::workload::frag_index_from_free(
+            &free_by_order,
+            BASE_BYTES,
+            crate::workload::HUGE_ORDER,
+        ));
+        s.fragmentation_index = crate::workload::fragmentation_index_from_free(
+            &free_by_order,
+            crate::workload::HUGE_ORDER,
+        );
+    }
     Some(s)
 }
 
@@ -530,7 +546,7 @@ pub fn no_flush<A>(_a: &A) -> Option<usize> {
 }
 
 /// Parse a comma list from `key`, else `default`. Invalid, empty, and
-/// duplicate values fail before a long-running sweep starts.
+/// duplicate values fail.
 pub fn parse_list(key: &str, default: &[usize], allow_zero: bool) -> Vec<usize> {
     let Ok(spec) = std::env::var(key) else {
         return default.to_vec();
@@ -603,16 +619,15 @@ pub fn parse_threads(key: &str) -> Vec<usize> {
     out
 }
 
-/// Progress note for a candidate ruled impractical. The CSV row(s) are emitted
-/// separately by the caller via the `emit` closure with [`Agg::impractical`].
-/// `budget` is `Some` when this rep tripped the wall-time budget, `None` when
-/// the curve was short-circuited from a prior verdict.
+/// Progress note for a candidate ruled impractical (the CSV rows are emitted
+/// separately). `budget` is `Some` when this rep tripped the wall-time budget,
+/// `None` when the curve was short-circuited from a prior verdict.
 fn report_impractical(alloc: &str, wrapper: &str, budget: Option<std::time::Duration>) {
     let reason = match budget {
         Some(b) => format!("per-rep wall budget {}s exceeded", b.as_secs()),
-        None => "skipped — curve already ruled impractical at this pool".to_string(),
+        None => "skipped - curve already ruled impractical at this pool".to_string(),
     };
-    eprintln!("    {alloc:>9}/{wrapper:<14} IMPRACTICAL — {reason} (recorded as out-of-range)");
+    eprintln!("    {alloc:>9}/{wrapper:<14} IMPRACTICAL - {reason} (recorded as out-of-range)");
 }
 
 /// Drive one candidate (`alloc`/`wrapper`) through `cell.reps` paired-seed reps over
@@ -653,7 +668,7 @@ pub fn measure<A, B, Snap, Flush, Emit>(
     } = *cell;
     let budget = cell_budget();
     let min_runtime = std::time::Duration::from_millis(env_u64("BENCH_MIN_RUNTIME_MS", 500));
-    let reservoir_cap = env_usize_local("BENCH_LATENCY_SAMPLES", 10_000);
+    let reservoir_cap = env_usize("BENCH_LATENCY_SAMPLES", 10_000);
 
     for rep in 0..reps {
         let seed = splitmix64(BASE_SEED.wrapping_add(rep as u64));
@@ -670,9 +685,6 @@ pub fn measure<A, B, Snap, Flush, Emit>(
             continue;
         }
 
-        // Full sweeps first run an uninstrumented throughput workload. A
-        // fragmentation-only sweep does not consume any data from that pass, so
-        // it skips the extra allocator build, prefill, workload, and cleanup.
         let throughput = if fragmentation_only {
             None
         } else {
@@ -702,9 +714,6 @@ pub fn measure<A, B, Snap, Flush, Emit>(
             Some((tp, tp_wall, tp_prefill))
         };
 
-        // The snapshot pass always uses the same fixed operation count. Full
-        // sweeps time every call for latency quantiles; fragmentation-only sweeps
-        // run the identical state-building workload without those clock reads.
         let (ma, mregion) = build();
         let frag: StdCell<Option<FragSnapshot>> = StdCell::new(None);
         let flushed: StdCell<Option<usize>> = StdCell::new(None);
@@ -855,13 +864,18 @@ pub fn measure<A, B, Snap, Flush, Emit>(
             int_frag: frag
                 .map(|f| f.internal_frag_bytes().to_string())
                 .unwrap_or_default(),
-            ext_frag: fmt(frag.map(|f| f.external_frag_ratio()), 4),
+            ext_frag: fmt(frag.and_then(|f| f.external_frag_ratio()), 4),
             flush: flush.unwrap_or_default(),
             depot_occ: fmt(frag.and_then(|f| f.depot_occ_pct), 1),
             int_frag_ratio: fmt(frag.map(|f| f.internal_frag_ratio()), 4),
             frag_index: fmt(frag.and_then(|f| f.frag_index), 4),
             seq_frames: frag
                 .and_then(|f| f.sequestered_frames)
+                .map(|n| n.to_string())
+                .unwrap_or_default(),
+            fragmentation_index: fmt(frag.and_then(|f| f.fragmentation_index), 4),
+            huge_free: frag
+                .and_then(|f| f.huge_free)
                 .map(|n| n.to_string())
                 .unwrap_or_default(),
         };

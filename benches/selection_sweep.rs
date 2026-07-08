@@ -9,22 +9,20 @@
 //! Backends `bitmap` (`BitmapBuddy`), `summary` (`SummaryBuddy`), `list`
 //! (`ListBuddy`), `freelist` (`FreeList`), each measured with:
 //!
-//! * `bare` — the raw backend.
-//! * `depot-lazy-c<C>-d<N>` — magazine + shared depot tier at the fixed grid
+//! * `bare` - the raw backend.
+//! * `depot-lazy-c<C>-d<N>` - magazine + shared depot tier at the fixed grid
 //!   capacities `CAP`/`DEPOT_CAP`, under the default `LazyFlush` policy.
 //!
-//! External baselines: two single-lock structural anchors — `LockedExternBuddy`
-//! (heap-metadata buddy) and `LockedExternTlsf` (O(1) TLSF) — plus `ExternLlfree`,
-//! the lock-free multicore page-frame allocator LLFree (USENIX ATC'23), the direct
-//! scalability rival to the depot tier. LLFree keeps its metadata out-of-band, so
-//! it runs at every pool size (committed and sparse) like `bitmap`/`summary`.
+//! External baselines: two single-lock structural anchors - `LockedExternBuddy`
+//! (heap-metadata buddy) and `LockedExternTlsf` (O(1) TLSF) - plus `ExternLlfree`,
+//! the lock-free multicore page-frame allocator LLFree (USENIX ATC'23).
 //!
 //! ## First-touch fairness & the sparse pool
 //!
 //! Pools that fit host RAM (`≤ SEL_RAM_CAP` frames) use a **committed** region
 //! that is **prefaulted in full for every candidate**, so timed latency excludes
 //! first-touch page faults. Pools larger than RAM use a sparse `mmap(MAP_NORESERVE)`
-//! region — sound **only** for allocators whose metadata never touches handed-out
+//! region - sound **only** for allocators whose metadata never touches handed-out
 //! frames, so at those sizes only `bitmap`/`summary`/`ext-buddy` run. The intrusive
 //! (`freelist`/`list`) and in-pool-header (`tlsf`) candidates are capped at `SLOW_POOL_CAP`.
 //!
@@ -82,10 +80,12 @@ use extern_llfree::ExternLlfree;
 use extern_tlsf::LockedExternTlsf;
 use harness::{BenchCpuId, IdentityProv};
 use stats::env_usize;
+#[cfg(feature = "stats")]
+use sweep::snap_in;
 use sweep::{
     CAP, CSV_HEADER, Cell, DEFAULT_RAM_CAP_FRAMES, DEPOT_CAP, MAX_OPS_TOTAL, MIN_OPS_TOTAL, SLOTS,
     SLOW_POOL_CAP, build_in_pool, deterministic_shuffle, emit_rows, measure, mk_region, no_flush,
-    order_seed, parse_list, parse_threads, snap_in, snap_in_frag, snap_none,
+    order_seed, parse_list, parse_threads, snap_in_exact, snap_in_frag, snap_none,
 };
 use workload::{BASE, BASE_BYTES, Knobs, ORDERS};
 
@@ -119,8 +119,7 @@ fn run_tlsf<const FLLEN: usize>(cell: &Cell) {
 /// Default pool sizes in 4 KiB base frames: 16 MiB, 256 MiB, 1 GiB, 4 GiB, 64 GiB.
 const DEFAULT_POOLS: [usize; 5] = [1 << 12, 1 << 16, 1 << 18, 1 << 20, 1 << 24];
 
-/// Fail fast on an unknown or duplicate name in a comma-list knob (e.g. `SEL_MIX`)
-/// before a multi-hour run silently produces zero matching cells.
+/// Fail fast on an unknown or duplicate name in a comma-list knob.
 fn validate_names(key: &str, spec: &str, allowed: &[&str]) {
     let mut seen = Vec::new();
     for value in spec.split(',').map(str::trim) {
@@ -274,9 +273,7 @@ fn main() {
                         );
 
                         // `bare` and `depot` over one backend. `$buddy` gates the sparse
-                        // bitmap prefault; `$bare_snap` is the frag snapshot for the bare
-                        // tier (buddies pass `snap_in_frag` to also emit `frag_index`);
-                        // `$run` gates the whole backend.
+                        // bitmap prefault; `$run` gates the whole backend.
                         macro_rules! sweep_backend {
                             ($alloc:literal, $bty:ty, $buddy:literal, $bare_snap:path, $run:expr) => {{
                                 if $run {
@@ -342,12 +339,9 @@ fn main() {
                             }};
                         }
 
-                        // In-crate backends × bare/depot. All three buddies pass
-                        // `snap_in_frag` (per-order free counts → `frag_index`); the
-                        // bitmap/summary buddies run at every pool, while the
-                        // intrusive-metadata backends (list buddy, freelist) run only
-                        // within SLOW_POOL_CAP.
-                        // Rotate and reverse candidate blocks by cell.
+                        // In-crate backends × bare/depot. The bitmap/summary buddies
+                        // run at every pool, while the intrusive-metadata backends
+                        // (list buddy, freelist) run only within SLOW_POOL_CAP.
                         let mut order = [0usize, 1, 2, 3, 4, 5, 6];
                         let olen = order.len();
                         order.rotate_left(cell_idx % olen);
@@ -359,7 +353,9 @@ fn main() {
                                 0 => sweep_backend!("bitmap", Bitmap, true, snap_in_frag, true),
                                 1 => sweep_backend!("summary", Summary, true, snap_in_frag, true),
                                 2 => sweep_backend!("list", List, false, snap_in_frag, slow_ok),
-                                3 => sweep_backend!("freelist", Flist, false, snap_in, slow_ok),
+                                3 => {
+                                    sweep_backend!("freelist", Flist, false, snap_in_exact, slow_ok)
+                                }
                                 4 if anchors => measure(
                                     &ctx,
                                     "ext-buddy",
@@ -381,8 +377,6 @@ fn main() {
                                         run_tlsf::<24>(&ctx);
                                     }
                                 }
-                                // LLFree: out-of-band metadata, so it runs at
-                                // every pool in both regimes (like bitmap/summary).
                                 6 if anchors => measure(
                                     &ctx,
                                     "llfree",

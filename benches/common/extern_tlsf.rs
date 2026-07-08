@@ -1,26 +1,17 @@
 //! External baseline: an adapter exposing the `rlsf` crate's two-level
 //! segregated-fit (TLSF) allocator through this crate's [`PhysicalAllocator`]
-//! trait, so the canonical O(1) bounded-time allocator can be dropped into the
-//! same workloads as a reference.
-//!
-//! `rlsf` is a **dev-dependency only** (enabled with its `unstable` feature for
-//! [`Tlsf::iter_blocks`], used by [`free_bytes`](ExternTlsf::free_bytes)). This
-//! file lives under `benches/common/` and is `#[path = "common/extern_tlsf.rs"]`
-//! -included by the benchmark binaries; it never touches `src/`, which stays
-//! `no_std` + dependency-free + alloc-free.
+//! trait.
 //!
 //! # Structural asymmetry
 //!
 //! TLSF is a *general byte-granular heap* allocator, not a *frame* allocator:
 //!
-//!   * **Intrusive metadata, no separate heap.** In-pool
-//!     bitmap (unlike the `BTreeSet` buddy's global-heap free lists): TLSF
+//!   * **Intrusive metadata, no separate heap.** In-pool bitmap: TLSF
 //!     stores its block headers *inside* the pool. Its only out-of-pool state is
-//!     the fixed `FLLEN × SLLEN` array of free-list heads — exactly
-//!     `size_of::<Tlsf<…>>()`, an honest fixed metadata figure.
+//!     the fixed `FLLEN × SLLEN` array of free-list heads (exactly `size_of::<Tlsf<…>>()`).
 //!   * **Alignment padding is the price of page granularity.** TLSF lays a
 //!     `GRANULARITY/2`-byte header immediately before each payload, so to satisfy
-//!     our [`PhysicalAllocator`] contract (addresses aligned to `ps.bytes()`) it
+//!     the [`PhysicalAllocator`] contract (addresses aligned to `ps.bytes()`) it
 //!     must insert up to `ps.bytes() - GRANULARITY/2` bytes of *leading* padding,
 //!     which `rlsf` folds into the used block rather than reclaiming. For a
 //!     single-base-frame request that is nearly a whole extra frame of waste; for
@@ -29,11 +20,9 @@
 //!     repurposing a heap allocator as a frame allocator.
 //!   * **`&mut self` only.** Every operation needs `&mut`, so any shared use needs
 //!     a lock. Single-threaded arms wrap the bare `Tlsf` in a `RefCell`
-//!     ([`ExternTlsf`]) — a borrow-flag check, not a lock — so we measure the TLSF
+//!     ([`ExternTlsf`]) - a borrow-flag check, not a lock - so we measure the TLSF
 //!     algorithm, not a spinlock tax. The concurrent arm uses the spin-locked
-//!     [`LockedExternTlsf`], where the lock is the honest, unavoidable cost of the
-//!     design (the `rlsf` README is explicit: "It does not support concurrent
-//!     access").
+//!     [`LockedExternTlsf`].
 //!
 //! # Address ↔ pointer mapping
 //!
@@ -43,7 +32,7 @@
 //! it reconstructs the pool pointer from `base_phys` with
 //! `ptr::with_exposed_provenance_mut` (exactly as the bench harness's
 //! `IdentityProv` does), hands `rlsf` real pointers, and returns
-//! `ptr.expose_provenance()` as the "physical" address — reversing it on dealloc.
+//! `ptr.expose_provenance()` as the "physical" address - reversing it on dealloc.
 //! With the pool base aligned to the max block size (as every buddy arm already
 //! requires) and `align = ps.bytes()`, returned addresses satisfy the
 //! [`PhysicalAllocator`] alignment contract.
@@ -58,17 +47,15 @@ use frame_alloc::{AllocError, PageSize, PhysicalAllocator};
 use rlsf::Tlsf;
 use std::alloc::Layout;
 
-/// Second-level subdivisions per first-level class. 16 (a `u16` second-level
-/// bitmap) is `rlsf`'s recommended granularity: more classes ⇒ lower internal
-/// fragmentation. Fixed across the adapter; the first-level depth `FLLEN` is the
-/// per-bench knob.
+/// Second-level subdivisions per first-level class. Fixed across the adapter;
+/// the first-level depth `FLLEN` is the per-bench knob.
 const SLLEN: usize = 16;
 
 /// The concrete `rlsf` pool type. `FLLEN` first-level classes over a `u32`
 /// first-level bitmap (so `FLLEN ≤ 32`); the maximum block size is
 /// `(GRANULARITY << FLLEN) - GRANULARITY`, and the maximum single-region pool is
-/// `GRANULARITY << FLLEN` — pick `FLLEN` large enough to hold the bench's pool in
-/// one block (e.g. 20 ⇒ 32 MiB, ample for a 16 MiB fragmentation pool).
+/// `GRANULARITY << FLLEN` - pick `FLLEN` large enough to hold the bench's pool in
+/// one block.
 type Pool<const FLLEN: usize> = Tlsf<'static, u32, u16, FLLEN, SLLEN>;
 
 /// Bytes backing a `(PageSize, count)` request.
@@ -122,16 +109,13 @@ impl<const FLLEN: usize> ExternTlsf<FLLEN> {
     }
 
     /// `rlsf`'s fixed out-of-pool metadata: the `FLLEN × SLLEN` array of
-    /// free-list heads plus the two bitmaps — `size_of` the bare `Tlsf`. Unlike
-    /// the `BTreeSet` buddy (whose real footprint is heap-resident and grows with
-    /// fragmentation), this *is* TLSF's complete persistent metadata, so it is a
-    /// fair byte count.
+    /// free-list heads plus the two bitmaps - `size_of` the bare `Tlsf`.
     pub fn struct_bytes() -> usize {
         size_of::<Pool<FLLEN>>()
     }
 
     /// Bytes currently free, summed over `rlsf`'s free blocks (`iter_blocks`).
-    /// This is the ground truth — it captures header overhead, alignment padding
+    /// This is the ground truth - it captures header overhead, alignment padding
     /// and fragmentation the same way our allocators' `free_bytes()` reflects
     /// their own internal accounting.
     pub fn free_bytes(&self) -> usize {
@@ -158,18 +142,17 @@ unsafe impl<const FLLEN: usize> PhysicalAllocator for ExternTlsf<FLLEN> {
         let p = NonNull::new(ptr::with_exposed_provenance_mut::<u8>(phys)).expect("non-null");
         // SAFETY: `phys` was returned by `allocate_physical` with this same
         // `ps`/`count`, so `p` is a live block allocated with alignment
-        // `ps.bytes()` — the alignment `deallocate` requires.
+        // `ps.bytes()` - the alignment `deallocate` requires.
         unsafe { self.inner.borrow_mut().deallocate(p, ps.bytes()) };
     }
 }
 
 /// Concurrent adapter: `Tlsf` behind a test-and-test-and-set spinlock.
 ///
-/// `Sync`, so it can be shared across threads in `Arc` — at the cost of a global
+/// `Sync`, so it can be shared across threads in `Arc` - at the cost of a global
 /// spinlock on every operation, which `rlsf` itself flags as inherent
 /// ("does not support concurrent access"). The spinlock matches the spin `Mutex`
-/// the [`LockedExternBuddy`](super::extern_buddy::LockedExternBuddy) uses, so the
-/// two external concurrent arms pay the same kind of lock tax.
+/// the [`LockedExternBuddy`](super::extern_buddy::LockedExternBuddy) uses.
 pub struct LockedExternTlsf<const FLLEN: usize> {
     lock: SpinLock<Pool<FLLEN>>,
     base_phys: usize,
@@ -216,7 +199,7 @@ fn pool_slice(base_phys: usize, bytes: usize) -> NonNull<[u8]> {
     NonNull::slice_from_raw_parts(p, bytes)
 }
 
-/// A minimal test-and-test-and-set spinlock — the fair concurrent counterpart to
+/// A minimal test-and-test-and-set spinlock - the fair concurrent counterpart to
 /// `buddy_system_allocator`'s spin `Mutex`, kept local so the adapter pulls in no
 /// extra crate. `T: Send` makes the lock `Sync`.
 struct SpinLock<T> {

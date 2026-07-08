@@ -187,8 +187,7 @@ fn main() {
     let default_dcaps: Vec<usize> = vec![256, 512, 1024];
     let dcaps = parse_list("DEP_DCAPS", &default_dcaps, false);
 
-    // (label, multi_per_mille, huge_per_mille). Both carry huge traffic so the
-    // contiguous flush path the depot pays for is exercised.
+    // (label, multi_per_mille, huge_per_mille).
     let mut mixes: [(&str, usize, usize); 2] = [("kernel", 150, 20), ("huge", 150, 100)];
     let mix_sel = std::env::var("DEP_MIX").unwrap_or_else(|_| "kernel,huge".to_string());
     let mix_active = |m: &str| mix_sel.split(',').map(str::trim).any(|x| x == m);

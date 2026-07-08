@@ -24,9 +24,9 @@ import numpy as np
 
 from common import (CAP, DCAP, FULL_COLOR, MIN_OPERATION_SUCCESS_PCT,
                     TIER_COLOR, cellval, cycle_styles, distinct, finish,
-                    grade_proxies, graded_cell, load, machine_threads,
-                    mark_relative_excluded_cell, plot_graded, prepare_output_dir,
-                    relative_cell)
+                    grade_proxies, graded_cell, graded_relative_cell, load,
+                    machine_threads, mark_relative_excluded_cell, plot_graded,
+                    prepare_output_dir, relative_cell)
 
 MIX = "kernel"
 THREAD_REP = 8.0
@@ -213,6 +213,89 @@ def fig_performance_map(rows, out, flow, machine):
     finish(fig, out)
 
 
+# Front-cap families to contrast: the same per-CPU magazine cap knob, once with a
+# depot behind it and once without. Sequential ramp per family (light->dark = a
+# bigger cap), keyed to the family's tier hue.
+CAP_FAMILIES = [
+    ("depot-lazy", {"tier_label": "depot-lazy", "dcap": DCAP}, "Greens"),
+    ("mag", {"tier_label": "mag"}, "Blues"),
+]
+
+
+def caps_for(rows, sel):
+    """Front-cap values present for a family selector, ascending."""
+    caps = {r.get("cap") for r in rows
+            if r.get("cap") and all(r.get(k) == v for k, v in sel.items())}
+    return sorted(caps, key=int)
+
+
+def fig_cap_stranding(rows, out, machine):
+    """Front-cap sensitivity vs cross-CPU handoff — does a bigger per-CPU magazine
+    help or hurt as more frees cross CPUs?
+
+    Same knob (`cap`), two backends: `mag` (magazine straight over the buddy) and
+    `depot-lazy` (a shared depot behind the magazine). The depot recycles frames
+    between CPUs, so a large per-CPU cap strands frames privately and should hurt
+    *as handoff rises*; the depot-less magazine only amortises the buddy, so a
+    bigger cap should help regardless of handoff. Top row is absolute throughput;
+    bottom row restates it relative to the shipping cap (c{CAP}) so the divergence
+    is the whole signal. Pinned at the machine's max thread count and directional
+    flow, where cross-CPU stranding bites hardest."""
+    pools = distinct(rows, "pool_frames")
+    thr = machine_threads(rows, machine)
+    tmax = thr[-1] if thr else THREAD_REP
+    flow = "directional"
+    hs = handoffs([r for r in rows if r.get("machine") == machine], flow)
+    columns = [(tier, sel, ramp, pool)
+               for (tier, sel, ramp) in CAP_FAMILIES for pool in pools]
+    rows_spec = [("throughput", "million ops/s", False),
+                 (f"throughput vs c{CAP}", "%", True)]
+    fig, axes = plt.subplots(len(rows_spec), len(columns),
+                             figsize=(3.3 * len(columns), 2.8 * len(rows_spec)),
+                             squeeze=False, sharex=True)
+    for ri, (rlabel, unit, relative) in enumerate(rows_spec):
+        for ci, (tier, sel, ramp_name, pool) in enumerate(columns):
+            ax = axes[ri][ci]
+            caps = caps_for(rows, sel)
+            ramp = plt.get_cmap(ramp_name)
+            span = max(1, len(caps) - 1)
+            if relative:
+                ax.axhline(0, ls="--", lw=0.8, color="#888", alpha=0.6, zorder=1)
+            for i, cap in enumerate(caps):
+                color = ramp(0.35 + 0.55 * i / span)
+                base = dict(alloc="summary", pool_frames=pool, threads=tmax,
+                            flow=flow, mix=MIX, machine=machine,
+                            **sel, **{"class": "multi alloc"})
+                if relative:
+                    cells = [graded_relative_cell(
+                        rows, "success_mops",
+                        {**base, "handoff_pct": h, "cap": CAP},
+                        {**base, "handoff_pct": h, "cap": cap},
+                        True) for h in hs]
+                else:
+                    cells = [graded_cell(rows, "success_mops", handoff_pct=h,
+                                         cap=cap, **base) for h in hs]
+                plot_graded(ax, hs, cells, color, label=f"c{cap}",
+                            show_spread=True)
+            ax.set_xticks(hs)
+            ax.grid(True, ls=":", lw=0.5, alpha=0.6)
+            if ri == 0:
+                ax.set_title(f"{tier}\npool {int(pool)}", fontsize=9)
+                if ci % len(pools) == 0:  # first column of each tier group
+                    handles, _ = ax.get_legend_handles_labels()
+                    extra = grade_proxies() if ci == 0 else []
+                    ax.legend(handles=handles + extra, fontsize=6, frameon=False)
+            if ri == len(rows_spec) - 1:
+                ax.set_xlabel("requested handoff (%)")
+            if ci == 0:
+                ax.set_ylabel(f"{rlabel}\n{unit}", fontsize=8)
+    fig.suptitle(f"Front-cap x cross-CPU handoff ({machine}) at {int(tmax)} "
+                 f"threads, {flow}, dcap={DCAP} ({MIX}); "
+                 "green=depot-lazy, blue=mag, light->dark = bigger cap",
+                 fontsize=10)
+    finish(fig, out)
+
+
 def main():
     src = (sys.argv[1] if len(sys.argv) > 1
            else "benches/data/depot_crosscpu")
@@ -225,6 +308,8 @@ def main():
     for machine in machines:
         fig_handoff_sensitivity(
             rows, outdir / f"handoff_sensitivity_{machine}", machine)
+        fig_cap_stranding(
+            rows, outdir / f"cap_stranding_{machine}", machine)
         fig_workload_health(rows, outdir / f"workload_health_{machine}",
                             machine)
         for flow in flows(rows):

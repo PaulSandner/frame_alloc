@@ -13,10 +13,9 @@
 # Run all steps:     ./scripts/fragmentation/measure.sh          (or: all)
 # One step:          ./scripts/fragmentation/measure.sh bench|plot
 # Override machine:  MACHINE=desktop ./scripts/fragmentation/measure.sh all
-# Quick smoke:       FRAG_PROFILE=smoke ./scripts/fragmentation/measure.sh bench
 #
 # Honors every FRAG_* knob (see benches/fragmentation.rs): FRAG_POOLS,
-# FRAG_PACK, FRAG_FILL.
+# FRAG_PACK, FRAG_FILL, FRAG_SPRINKLE.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -26,14 +25,10 @@ MACHINE="${MACHINE:-$(hostname | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-
 CSV="$DATA/$MACHINE.csv"
 META="$DATA/$MACHINE.meta.json"
 
-# `smoke` shrinks the default pool for a fast correctness pass; an explicit
-# FRAG_POOLS in the environment still wins.
-if [ "${FRAG_PROFILE:-}" = "smoke" ]; then
-    export FRAG_POOLS="${FRAG_POOLS:-1024}"
-fi
+export FRAG_POOLS="${FRAG_POOLS:-16384,65536,262144,1048576}"
 
 run_bench() {
-    echo "== fragmentation [${FRAG_PROFILE:-default}] -> $CSV =="
+    echo "== fragmentation -> $CSV =="
     mkdir -p "$DATA"
     export BENCH_RUN_STARTED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     local tmp_csv

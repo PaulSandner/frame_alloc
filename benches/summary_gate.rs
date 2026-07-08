@@ -19,13 +19,6 @@
 //! * **Concurrency** — thread count, powers of two up to the core count
 //!   (`BENCH_MAX_THREADS`).
 //!
-//! Factors deliberately *not* swept, because the per-word scan and `sync_summary`
-//! costs (hence the crossover-in-`W`) are invariant to them: the **order index**
-//! (a higher order with `W` words behaves like order 0 with `W` words — only its
-//! own `W` matters, which the width sweep already covers), **`base_frame`** and
-//! **`ORDERS`** (they change bytes-per-`W`, not per-word cost). `usize::BITS` (= 64,
-//! L1-words-per-summary-word) is the one architecture constant baked in.
-//!
 //! ## Reporting / tail latency
 //!
 //! Single-threaded states are deterministic, so per-point timing has no run-to-run
@@ -66,14 +59,14 @@ use micro::{BASE, BASE_BYTES, Placement, WORD_BITS, leave_one_free_at, round_tri
 const ORDERS: usize = 4;
 const MARGIN: usize = 8; // spare frames absorbing the in-pool bitmap reservation
 
-/// Summary on for every order, cursor off — isolates the summary's effect.
+/// Summary on for every order, cursor off.
 struct SummaryOn;
 impl GateConfig for SummaryOn {
     const SUMMARY_MIN_L1_WORDS: usize = 0;
     const CURSOR_MIN_SUMMARY_WORDS: usize = usize::MAX;
 }
 
-/// No summary at all (plain bitmap scan) — the in-type "off" baseline.
+/// No summary at all (plain bitmap scan).
 struct SummaryOff;
 impl GateConfig for SummaryOff {
     const SUMMARY_MIN_L1_WORDS: usize = usize::MAX;

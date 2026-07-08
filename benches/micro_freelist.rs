@@ -1,22 +1,17 @@
-//! Controlled-state single-op microbenches for the `FreeListAllocator`: the
-//! address-ordered intrusive list's three separately controllable walks, which
-//! the workload sweeps only ever sample mixed together.
+//! Controlled-state single-op microbenches for the `FreeListAllocator`.
 //!
 //! ## Groups
 //!
-//! * **`ff_walk[_cold]`** — first-fit search cost vs. run count. State: `R`
+//! * **`ff_walk[_cold]`** - first-fit search cost vs. run count. State: `R`
 //!   one-frame runs (too short for the request) at low addresses, then one
 //!   exact-fit two-frame run; `alloc(2)` walks all `R` runs, and the free
-//!   walks back to the same insertion point — a state-restoring round trip of
-//!   `2R` node visits, batched warm (no floor). Cold flushes every node line:
-//!   each visited node is a *different frame*, so cold cost ≈ one miss per
-//!   node — the intrusive-metadata cache story in one curve (compare the
-//!   bitmap's dense span in `micro_buddy`'s `scan_cost`).
-//! * **`insert_pos`** — the dealloc-side insert walk in isolation: free a held
+//!   walks back to the same insertion point - a state-restoring round trip of
+//!   `2R` node visits, batched warm (no floor). Cold flushes every node line.
+//! * **`insert_pos`** - the dealloc-side insert walk in isolation: free a held
 //!   frame whose address falls at a controlled depth (`start`/`mid`/`end`) in
 //!   an `R`-run list, neighbours held so nothing coalesces. Mutates the list,
 //!   so per-op with a full untimed rebuild.
-//! * **`coalesce`** — the four merge cases at the head of a short list (walk
+//! * **`coalesce`** - the four merge cases at the head of a short list (walk
 //!   ≈ 0, isolating the merge arithmetic): free a frame with `none` / `left`
 //!   / `right` / `both` physically-adjacent free neighbours. Per-op, rebuilt.
 //!
@@ -65,7 +60,7 @@ fn build(frames: usize) -> (Region, Flist, Vec<usize>) {
     (r, a, addrs)
 }
 
-/// Free `set` in descending address order — each insert lands at the list
+/// Free `set` in descending address order - each insert lands at the list
 /// head, so building any state is O(runs) instead of O(runs²).
 fn free_desc(a: &Flist, set: &[usize]) {
     for &f in set.iter().rev() {
@@ -75,7 +70,7 @@ fn free_desc(a: &Flist, set: &[usize]) {
     }
 }
 
-/// Drain everything and re-free `set` (descending) — restores the exact list
+/// Drain everything and re-free `set` (descending) - restores the exact list
 /// after an op mutated it. Frames not in `set` end (and stay) held.
 fn rebuild(a: &Flist, set: &[usize]) {
     while a.allocate_physical(BASE, n(1)).is_ok() {}

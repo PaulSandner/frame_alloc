@@ -1,35 +1,33 @@
 //! Controlled-state single-op microbenches for the buddy-family bases (plus
-//! the freelist as a cross-base control): pure latency curves and algorithmic
-//! crossovers that the workload sweeps average away.
+//! the freelist as a cross-base control).
 //!
 //! ## Groups
 //!
-//! * **`scan_cost[_cold]`** — the unified "find the single free frame in a
+//! * **`scan_cost[_cold]`** - the unified "find the single free frame in a
 //!   `W`-word pool" figure across **all four bases** (bitmap, summary, list,
-//!   freelist). State: [`leave_one_free_at`] — one free order-0 frame at a
+//!   freelist). State: [`leave_one_free_at`] - one free order-0 frame at a
 //!   controlled depth (`start`/`mid`/`end`), buddy held, so the round trip is
 //!   net-zero. Bitmap/summary scan `O(W)`; the intrusive bases are `O(1)`
 //!   pops regardless of `W` (their points verify flatness). Cold flushes the
-//!   traversed metadata: bitmap span vs. the single node line — the
-//!   metadata-cache-footprint comparison in its purest form.
-//! * **`split_depth[_cold]`** — buddy split+merge machinery cost vs. depth.
+//!   traversed metadata.
+//! * **`split_depth[_cold]`** - buddy split+merge machinery cost vs. depth.
 //!   State: everything held except one max-order (order 9 = 2 MiB) block; an
-//!   order-`k` alloc splits `9-k` levels and the free merges them back —
+//!   order-`k` alloc splits `9-k` levels and the free merges them back -
 //!   exactly state-restoring, so warm points are batched (no floor). Bases:
-//!   bitmap, summary, list. Reads: per-level bit-op vs. pointer push/pop cost.
-//! * **`merge_scan[_cold]`** — the list buddy's hidden `O(n)`:
+//!   bitmap, summary, list. per-level bit-op vs. pointer push/pop cost.
+//! * **`merge_scan[_cold]`** - the list buddy's hidden `O(n)`:
 //!   `remove_buddy_locked` linearly scans the order list on merge. State: `L`
 //!   free order-0 blocks (buddies held) with the victim's buddy at a
 //!   controlled list position (`start`/`mid`/`end` = head/mid/tail); the op
 //!   frees the victim, forcing a scan of `position` nodes. The op mutates the
 //!   list order, so every point is per-op with a full untimed rebuild.
 //!   The bitmap runs the same states as the `O(1)`-merge baseline (its
-//!   "position" is vacuous — the three placements should coincide).
+//!   "position" is vacuous - the three placements should coincide).
 //!
 //! ## Reading the numbers
 //!
 //! Warm batched points are best-case µarch (trained branch predictor, one hot
-//! address) — honest for crossovers, since every base gets the same flattery;
+//! address) - honest for crossovers, since every base gets the same flattery;
 //! quote absolute latencies from the cold points. Per-op points (all of
 //! `merge_scan`, everything cold) sit on the `Instant` floor announced as
 //! `instant_floor_ns=<n>` on stderr. `clflush` cold is x86-64 only.
@@ -65,8 +63,7 @@ use micro::{
 /// rounding) of the bitmap-based bases; harmless surplus for the intrusive ones.
 const MARGIN: usize = 8;
 
-/// Orders for the scan-cost and merge-scan states — matches `summary_gate`'s
-/// geometry so the bitmap/summary curves are directly comparable.
+/// Orders for the scan-cost and merge-scan states.
 const ORDERS_SCAN: usize = 4;
 
 /// Orders for the split-depth sweep: order 9 = 512 frames = one 2 MiB huge
@@ -82,7 +79,7 @@ type Flist = FreeListAllocator<IdentityProv>;
 /// Pool region for `frames` under `orders`. Sparse (`MAP_NORESERVE`) is sound
 /// only for the bitmap-based bases, whose metadata never touches handed-out
 /// frames; the intrusive bases write nodes *into* frames, so their pools are
-/// committed and prefaulted (per the fairness note in `harness::prefault_all`).
+/// committed and prefaulted.
 fn region_for(frames: usize, orders: usize, sparse: bool) -> Region {
     let bytes = frames * BASE_BYTES;
     let align = BASE_BYTES << (orders - 1); // max-block alignment
@@ -102,7 +99,7 @@ fn init_over<A: RegionInit>(a: &A, r: &Region) {
 
 /// L1-word widths for the bitmap-based bases (order-0 words, as in
 /// `summary_gate`) and the smaller committed widths for the intrusive bases,
-/// whose curve is flat in `W` (control points only — their pools commit every
+/// whose curve is flat in `W` (control points only - their pools commit every
 /// frame, so large `W` would just burn RAM).
 const SCAN_WIDTHS_DENSE: [usize; 6] = [1, 8, 64, 512, 4096, 32768];
 const SCAN_WIDTHS_INTRUSIVE: [usize; 3] = [1, 64, 512];
@@ -313,7 +310,7 @@ fn merge_state<A: PhysicalAllocator>(a: &A, l: usize, place: Placement) -> (usiz
     (victim, seq)
 }
 
-/// Drain everything and re-free `seq` in canonical order — restores the exact
+/// Drain everything and re-free `seq` in canonical order - restores the exact
 /// list state (including `B_v`'s position) after the op merged it away. The
 /// victim ends (and stays) held.
 fn merge_rebuild<A: PhysicalAllocator>(a: &A, seq: &[usize]) {

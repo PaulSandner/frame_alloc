@@ -11,7 +11,7 @@ are present we median-fold them. Pure matplotlib + stdlib csv (no pandas):
     python3 scripts/selection_sweep/frag_plot.py \
         benches/data/selection_frag/ figures/selection_frag/
 
-Figures: external, internal, huge_index, sequester
+Figures: external, internal, huge_index, huge_free, sequester
 """
 import csv
 import statistics
@@ -24,13 +24,16 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
+# Base frames per 2 MiB huge page (matches workload.rs HUGE_FRAMES).
+HUGE_FRAMES = 512
+
 # Numeric columns
 NUM = (
     "pool_frames", "threads", "util_peak_pct", "prefill_fill_pct",
     "mean_fill_pct", "p50_fill_pct", "p95_fill_pct", "peak_fill_pct",
     "final_fill_pct",
     "int_frag_bytes", "int_frag_ratio", "ext_frag_ratio", "frag_index",
-    "seq_frames",
+    "fragmentation_index", "huge_free", "seq_frames",
 )
 
 ALLOC_ORDER = ["bitmap", "summary", "list", "freelist"]
@@ -74,6 +77,13 @@ def load(path):
                     r[k] = float(v) if v not in (None, "") else None
                 if r["final_fill_pct"] is None:
                     r["final_fill_pct"] = r["peak_fill_pct"]
+                # Formable huge pages as a share of the pool's huge capacity, so the
+                # absolute count is comparable across pool sizes (0..100%).
+                if r["huge_free"] is not None and r["pool_frames"]:
+                    cap = r["pool_frames"] / HUGE_FRAMES
+                    r["huge_free_pct"] = 100.0 * r["huge_free"] / cap if cap else None
+                else:
+                    r["huge_free_pct"] = None
                 if r.get("wrapper") == "depot-lazy-d2048":
                     r["wrapper"] = "depot-lazy-c128-d2048"
                 r.setdefault("machine", stem)
@@ -197,9 +207,15 @@ def main():
     fig_metric(rows, outdir / "huge_index", "frag_index",
                "frag index (free below huge order)",
                "Huge-order fragmentation index vs fill — free bytes stranded "
-               "below the huge order", "bare",
+               "below the huge order (blank where < 1 huge page is free)", "bare",
                "buddy allocators only",
-               allocs=["bitmap", "summary", "list"])
+               allocs=["bitmap", "summary", "list"], ylim=(0, 1.02))
+    fig_metric(rows, outdir / "huge_free", "huge_free_pct",
+               "huge pages free (% of pool capacity)",
+               "Formable huge pages vs fill — 2 MiB pages still assemblable "
+               "as a share of the pool's huge capacity", "bare",
+               "buddy allocators only",
+               allocs=["bitmap", "summary", "list"], ylim=(0, 102))
     fig_metric(rows, outdir / "sequester", "seq_frames",
                "sequestered frames (% of pool)",
                "Depot sequestration vs fill — frames held out of circulation",
