@@ -9,6 +9,7 @@ stats = []
 
 [dev-dependencies]
 core_affinity = "0.8"
+crossbeam-queue = "0.3"
 buddy_system_allocator = "0.13.0"
 rlsf = { version = "0.2.2", features = ["unstable"] }
 llfree = { git = "https://github.com/luhsra/llfree-rs", rev = "cfb77671c73f63761b6bf345091c688da1b77dbf" }

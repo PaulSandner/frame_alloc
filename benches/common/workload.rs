@@ -2,6 +2,7 @@
 
 use crate::harness::{CPU, CachePad, n, pin_to_core, xorshift};
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use crossbeam_queue::SegQueue;
 use frame_alloc::{PageSize, PhysicalAllocator};
 use std::sync::{Barrier, Mutex};
 use std::thread;
@@ -448,7 +449,11 @@ impl<'a> OccAcc<'a> {
     }
 }
 
-pub type Inbox = Mutex<Vec<Alloc>>;
+// Lock-free MPSC transport for cross-CPU frees. A mutex here serialises push
+// against pop and its cache line bounces between producers and the draining
+// worker, so the handoff cost — which is *outside* the timed allocator call —
+// dominates throughput at high cross-CPU fractions and masks the allocator.
+pub type Inbox = SegQueue<Alloc>;
 
 /// One worker = one CPU. Drives its own tasks against the shared allocator, timing
 /// every op by class; routes a fraction of frees to other CPUs' inboxes and drains
@@ -573,7 +578,7 @@ fn worker<A: PhysicalAllocator + Sync>(
                 s.free_handoffs += 1;
                 occ[tid].fetch_sub(al.frames, Relaxed);
                 occ[dst].fetch_add(al.frames, Relaxed);
-                inboxes[dst].lock().unwrap().push(al);
+                inboxes[dst].push(al);
             }
             None => {
                 occ[tid].fetch_sub(al.frames, Relaxed);
@@ -631,7 +636,7 @@ fn worker<A: PhysicalAllocator + Sync>(
         s.workload_iterations += 1;
 
         // Drain one inbound cross-CPU free.
-        let inbound = inboxes[tid].lock().unwrap().pop();
+        let inbound = inboxes[tid].pop();
         if let Some(al) = inbound {
             occ[tid].fetch_sub(al.frames, Relaxed);
             occ_acc.discharge(al.frames);
@@ -813,8 +818,7 @@ fn worker<A: PhysicalAllocator + Sync>(
             unsafe { a.deallocate_physical(al.ps, n(al.count), al.addr) };
         }
     }
-    let mut inbox = inboxes[tid].lock().unwrap();
-    for al in inbox.drain(..) {
+    while let Some(al) = inboxes[tid].pop() {
         occ[tid].fetch_sub(al.frames, Relaxed);
         occ_acc.discharge(al.frames);
         unsafe { a.deallocate_physical(al.ps, n(al.count), al.addr) };
@@ -846,7 +850,7 @@ where
         .map(|_| CachePad(AtomicUsize::new(0)))
         .collect();
     let inboxes: Vec<CachePad<Inbox>> = (0..n_threads)
-        .map(|_| CachePad(Mutex::new(Vec::new())))
+        .map(|_| CachePad(SegQueue::new()))
         .collect();
     let barrier = Barrier::new(n_threads + 1);
     let global_occ = AtomicUsize::new(0);

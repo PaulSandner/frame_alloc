@@ -95,7 +95,8 @@ run_meta() {
 }
 
 run_plot() {
-    echo "== figures for selection_crosscpu are WIP (no plot script yet) -> figures/selection_crosscpu/ =="
+    echo "== render figures (all machines in $DATA) -> figures/selection_crosscpu/ =="
+    python3 "$HERE/plots/crosscpu_plot.py" "$DATA" figures/selection_crosscpu/
 }
 
 case "${1:-all}" in
