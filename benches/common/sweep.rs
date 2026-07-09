@@ -8,8 +8,7 @@ use crate::workload::{
     RunOptions, run_config_with,
 };
 use frame_alloc::{PhysicalAllocator, RegionInit};
-use std::cell::{Cell as StdCell, RefCell};
-use std::collections::HashMap;
+use std::cell::Cell as StdCell;
 
 /// Magazine/depot per-CPU wrapper geometry.
 pub const SLOTS: usize = 64;
@@ -53,43 +52,15 @@ pub fn cell_budget() -> Option<std::time::Duration> {
     (secs > 0).then(|| std::time::Duration::from_secs(secs))
 }
 
-/// After a candidate (`alloc/wrapper`) has been ruled impractical at a given pool this
-/// many times, [`measure`] stops running it there and emits the sentinel directly.
+/// After this many reps of one [`measure`] call have tripped the wall-time budget,
+/// the candidate's remaining reps in that cell are emitted as the sentinel directly.
 ///
-/// From `BENCH_IMPRACTICAL_SKIP` (default `0` (disabled)). Keyed per `(alloc, wrapper, pool)`.
-pub const DEFAULT_IMPRACTICAL_SKIP: usize = 0;
+/// From `BENCH_IMPRACTICAL_SKIP` (default `2`; `0` disables — every rep runs). Scoped
+/// to a single `measure` call, so a verdict never leaks into other cells.
+pub const DEFAULT_IMPRACTICAL_SKIP: usize = 2;
 
 fn impractical_skip_threshold() -> usize {
     env_usize("BENCH_IMPRACTICAL_SKIP", DEFAULT_IMPRACTICAL_SKIP)
-}
-
-thread_local! {
-    /// `"alloc/wrapper/pool"` -> count of cells already ruled impractical.
-    static IMPRACTICAL_HITS: RefCell<HashMap<String, usize>> = RefCell::new(HashMap::new());
-}
-
-fn impractical_key(alloc: &str, wrapper: &str, pool: usize) -> String {
-    format!("{alloc}/{wrapper}/{pool}")
-}
-
-/// True once this `(alloc, wrapper, pool)` curve has reached the skip threshold (`> 0`).
-fn impractical_short_circuit(alloc: &str, wrapper: &str, pool: usize) -> bool {
-    let thresh = impractical_skip_threshold();
-    thresh > 0
-        && IMPRACTICAL_HITS.with(|m| {
-            m.borrow()
-                .get(&impractical_key(alloc, wrapper, pool))
-                .copied()
-                .unwrap_or(0)
-        }) >= thresh
-}
-
-fn note_impractical(alloc: &str, wrapper: &str, pool: usize) {
-    IMPRACTICAL_HITS.with(|m| {
-        *m.borrow_mut()
-            .entry(impractical_key(alloc, wrapper, pool))
-            .or_insert(0) += 1
-    });
 }
 
 /// SplitMix64 finaliser: decorrelates consecutive per-rep seeds.
@@ -621,11 +592,11 @@ pub fn parse_threads(key: &str) -> Vec<usize> {
 
 /// Progress note for a candidate ruled impractical (the CSV rows are emitted
 /// separately). `budget` is `Some` when this rep tripped the wall-time budget,
-/// `None` when the curve was short-circuited from a prior verdict.
+/// `None` when the rep was short-circuited from prior timeouts in this cell.
 fn report_impractical(alloc: &str, wrapper: &str, budget: Option<std::time::Duration>) {
     let reason = match budget {
         Some(b) => format!("per-rep wall budget {}s exceeded", b.as_secs()),
-        None => "skipped - curve already ruled impractical at this pool".to_string(),
+        None => "skipped - candidate already ruled impractical in this cell".to_string(),
     };
     eprintln!("    {alloc:>9}/{wrapper:<14} IMPRACTICAL - {reason} (recorded as out-of-range)");
 }
@@ -638,10 +609,10 @@ fn report_impractical(alloc: &str, wrapper: &str, budget: Option<std::time::Dura
 /// schema.
 ///
 /// If a rep's wall time exceeds the per-rep budget ([`cell_budget`], default-on), the
-/// run aborts and the candidate is emitted as impractical ([`Agg::impractical`])
-/// instead of its measured rows. Once a curve has been ruled impractical at a pool
-/// [`DEFAULT_IMPRACTICAL_SKIP`]-many times it is short-circuited for that pool's remaining
-/// cells.
+/// run aborts and the rep is emitted as impractical ([`Agg::impractical`]) instead of
+/// its measured rows. After [`DEFAULT_IMPRACTICAL_SKIP`]-many reps time out, the
+/// candidate's remaining reps in this cell are short-circuited to the sentinel; other
+/// cells (thread counts, mixes, pools) are unaffected.
 pub fn measure<A, B, Snap, Flush, Emit>(
     cell: &Cell,
     alloc: &str,
@@ -669,10 +640,12 @@ pub fn measure<A, B, Snap, Flush, Emit>(
     let budget = cell_budget();
     let min_runtime = std::time::Duration::from_millis(env_u64("BENCH_MIN_RUNTIME_MS", 500));
     let reservoir_cap = env_usize("BENCH_LATENCY_SAMPLES", 10_000);
+    let skip_threshold = impractical_skip_threshold();
+    let mut timed_out = 0usize;
 
     for rep in 0..reps {
         let seed = splitmix64(BASE_SEED.wrapping_add(rep as u64));
-        if impractical_short_circuit(alloc, wrapper, pool) {
+        if skip_threshold > 0 && timed_out >= skip_threshold {
             report_impractical(alloc, wrapper, None);
             if csv {
                 emit(
@@ -699,7 +672,7 @@ pub fn measure<A, B, Snap, Flush, Emit>(
             drop(ta);
             drop(tregion);
             if tp_aborted {
-                note_impractical(alloc, wrapper, pool);
+                timed_out += 1;
                 report_impractical(alloc, wrapper, budget);
                 if csv {
                     emit(
@@ -743,7 +716,7 @@ pub fn measure<A, B, Snap, Flush, Emit>(
         drop(ma);
         drop(mregion);
         if measured_aborted {
-            note_impractical(alloc, wrapper, pool);
+            timed_out += 1;
             report_impractical(alloc, wrapper, budget);
             if csv {
                 let timeout = if fragmentation_only {

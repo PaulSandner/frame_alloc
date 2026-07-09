@@ -37,17 +37,17 @@
 //! ```
 //! Env knobs: `SEL_FORMAT`, `SEL_OPS`, `SEL_OPS_PER_FRAME`, `SEL_MAX_OPS`,
 //! `SEL_REPS`, `SEL_POOLS`, `SEL_THREADS`, `SEL_CROSS`, `SEL_UTIL_PEAK`
-//! (actual global-pool fill, default `90`), `SEL_UTIL_FLOOR` (triangle floor,
+//! (actual global-pool fill, default `70`), `SEL_UTIL_FLOOR` (triangle floor,
 //! default `50`), `SEL_UTIL_CYCLES` (default `0`, fixed target), `SEL_DEATH`,
 //! `SEL_RAM_CAP`, `SEL_MIX`, `SEL_INCLUDE_BARE`, `SEL_NO_ANCHORS`,
 //! `SEL_FRAG_ONLY` (single untimed fixed-operation pass with a final snapshot).
 //! Latency uses the same fixed per-cell iteration count as the paired workload;
 //! `BENCH_LATENCY_SAMPLES` only caps the retained reservoir per class and worker.
 //! `BENCH_CELL_BUDGET_S` (shared, default 90s; `0` disables):
-//! per-rep wall-time cap; a candidate that exceeds it is recorded as impractical.
-//! `BENCH_IMPRACTICAL_SKIP` (shared, default disabled): after a curve is ruled
-//! impractical this many times at a pool, its remaining same-pool cells are
-//! short-circuited to the sentinel without running.
+//! per-rep wall-time cap; a rep that exceeds it is recorded as impractical.
+//! `BENCH_IMPRACTICAL_SKIP` (shared, default `2`; `0` disables): after this many
+//! reps of a candidate time out within one cell, its remaining reps there are
+//! short-circuited to the sentinel without running; other cells are unaffected.
 //!
 //! Build with `--features stats` to populate the fragmentation and
 //! `flush_per_huge` columns. Throughput runs contain no per-call clock reads;
@@ -166,7 +166,7 @@ fn main() {
         .unwrap_or(8);
     let mut threads_list = parse_threads("SEL_THREADS");
     let mut cross_list = parse_list("SEL_CROSS", &[20], true);
-    let mut util_peaks = parse_list("SEL_UTIL_PEAK", &[90], false);
+    let mut util_peaks = parse_list("SEL_UTIL_PEAK", &[70], false);
     let util_floor = env_usize("SEL_UTIL_FLOOR", 50);
     let util_cycles = env_usize("SEL_UTIL_CYCLES", 0);
 

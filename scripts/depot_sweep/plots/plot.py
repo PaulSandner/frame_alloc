@@ -50,7 +50,7 @@ HANDOFF = 50.0
 CAP_VALS = ["64", "128", "256", "512"]
 DCAP_VALS = ["256", "512", "1024", "2048"]
 
-FLOW_VARIANTS = [("directional", HANDOFF), ("symmetric", 20.0)]
+FLOW_VARIANTS = [("directional", HANDOFF), ("symmetric", 20.0), ("symmetric", 50.0), ("symmetric", 0.0)]
 
 
 def rows_for(rows, machine, mix):
