@@ -4,11 +4,12 @@
 use crate::harness::{Region, prefault};
 use crate::stats::{env_usize, quantile};
 use crate::workload::{
-    BASE_BYTES, CLASS_NAMES, FragSnapshot, Knobs, MeasureKind, N_ALLOC_CLASS, N_CLASS, ORDERS,
-    RunOptions, run_config_with,
+    BASE_BYTES, CLASS_NAMES, FILL_SAMPLE_INTERVAL, FragSnapshot, Knobs, MeasureKind, N_ALLOC_CLASS,
+    N_CLASS, ORDERS, Probe, RunOptions, run_config_with,
 };
 use frame_alloc::{PhysicalAllocator, RegionInit};
 use std::cell::Cell as StdCell;
+use std::sync::Mutex;
 
 /// Magazine/depot per-CPU wrapper geometry.
 pub const SLOTS: usize = 64;
@@ -26,6 +27,10 @@ pub const MAX_OPS_TOTAL: usize = 4_000_000;
 /// Intrusive/in-header allocators (`freelist`/`list`/`tlsf`) run only at or below
 /// this pool.
 pub const SLOW_POOL_CAP: usize = 65536;
+
+/// Target number of mid-run fragmentation snapshots across the sampling window
+/// (the last third of a frag-only run).
+const FRAG_WINDOW_SAMPLES: usize = 24;
 
 /// Default RAM cap in frames, shared by the sweeps: pools at or below this are
 /// committed + fully prefaulted (4 GiB at the 4 KiB base frame); larger pools fall
@@ -605,8 +610,10 @@ fn report_impractical(alloc: &str, wrapper: &str, budget: Option<std::time::Dura
 /// the grid-cell context `cell`, handing each repetition's [`Agg`] to `emit` (in CSV
 /// mode) for the bench's own column layout. `build` returns a fresh allocator + its
 /// backing region (kept alive for the run); `snap`/`flush` are both read at the
-/// quiescent "done issuing" barrier. Use [`emit_rows`] for the canonical [`CSV_HEADER`]
-/// schema.
+/// quiescent "done issuing" barrier. Frag-only single-threaded runs additionally
+/// sample `snap` across the last third of the run and report the sample at the
+/// median fill (with `final_fill` paired to that sample's fill). Use [`emit_rows`]
+/// for the canonical [`CSV_HEADER`] schema.
 ///
 /// If a rep's wall time exceeds the per-rep budget ([`cell_budget`], default-on), the
 /// run aborts and the rep is emitted as impractical ([`Agg::impractical`]) instead of
@@ -624,7 +631,7 @@ pub fn measure<A, B, Snap, Flush, Emit>(
 ) where
     A: PhysicalAllocator + Sync,
     B: Fn() -> (A, Region),
-    Snap: Fn(&A, usize) -> Option<FragSnapshot>,
+    Snap: Fn(&A, usize) -> Option<FragSnapshot> + Sync,
     Flush: Fn(&A) -> Option<usize>,
     Emit: Fn(&Cell, &str, &str, &Agg),
 {
@@ -667,8 +674,17 @@ pub fn measure<A, B, Snap, Flush, Emit>(
                 min_runtime,
                 reservoir_cap: 0,
             };
-            let (tp, tp_wall, _tp_fill, tp_prefill, tp_aborted) =
-                run_config_with(&ta, threads, k, pool, seed, tp_options, budget, |_, _| {});
+            let (tp, tp_wall, _tp_fill, tp_prefill, tp_aborted) = run_config_with(
+                &ta,
+                threads,
+                k,
+                pool,
+                seed,
+                tp_options,
+                budget,
+                None,
+                |_, _| {},
+            );
             drop(ta);
             drop(tregion);
             if tp_aborted {
@@ -699,6 +715,20 @@ pub fn measure<A, B, Snap, Flush, Emit>(
             min_runtime: std::time::Duration::ZERO,
             reservoir_cap: if fragmentation_only { 0 } else { reservoir_cap },
         };
+        let mids: Mutex<Vec<FragSnapshot>> = Mutex::new(Vec::new());
+        let probe_fn = |al: &A, live: usize| {
+            if let Some(s) = snap(al, live) {
+                mids.lock().unwrap().push(s);
+            }
+        };
+        let window = k.ops / 3;
+        let probe = fragmentation_only.then_some(Probe {
+            f: &probe_fn,
+            start_op: k.ops - window,
+            interval: (window / FRAG_WINDOW_SAMPLES)
+                .max(1)
+                .next_multiple_of(FILL_SAMPLE_INTERVAL),
+        });
         let (mut measured, _measured_wall, fill, measured_prefill, measured_aborted) =
             run_config_with(
                 &ma,
@@ -708,6 +738,7 @@ pub fn measure<A, B, Snap, Flush, Emit>(
                 seed,
                 measured_options,
                 budget,
+                probe.as_ref(),
                 |al, live| {
                     frag.set(snap(al, live));
                     flushed.set(flush(al));
@@ -771,7 +802,15 @@ pub fn measure<A, B, Snap, Flush, Emit>(
             })
         };
 
-        let frag = frag.get();
+        // Fold the windowed snapshots (plus the final one) into the sample at
+        // the median fill. Timed passes and multi-threaded runs have an empty
+        // window, leaving the final barrier snapshot.
+        let frag = {
+            let mut snaps = mids.into_inner().unwrap();
+            snaps.extend(frag.get());
+            snaps.sort_by_key(|s| s.live_frames);
+            (!snaps.is_empty()).then(|| snaps[snaps.len() / 2])
+        };
         let fmt = |v: Option<f64>, precision: usize| {
             v.map_or_else(String::new, |x| format!("{x:.precision$}"))
         };
@@ -831,7 +870,10 @@ pub fn measure<A, B, Snap, Flush, Emit>(
             mean_fill: 100.0 * fill.mean_frames / pool as f64,
             p50_fill: 100.0 * fill.p50_frames as f64 / pool as f64,
             p95_fill: 100.0 * fill.p95_frames as f64 / pool as f64,
-            final_fill: 100.0 * fill.final_frames as f64 / pool as f64,
+            // The fill the reported frag snapshot was taken at; identical to
+            // the last fill sample whenever the snapshot is the final one.
+            final_fill: 100.0 * frag.map_or(fill.final_frames, |f| f.live_frames) as f64
+                / pool as f64,
             hp,
             afail: counts.non_huge_alloc_failures(),
             int_frag: frag

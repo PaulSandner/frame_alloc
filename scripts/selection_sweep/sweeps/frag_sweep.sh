@@ -6,9 +6,12 @@
 # is shaped for throughput and latency. This run:
 #   * selects the single-pass, untimed fragmentation mode: fixed operation count,
 #     occupancy samples and allocator counters, but no throughput repetition or
-#     per-call clocks;
+#     per-call clocks. Fragmentation is sampled across the last third of each run
+#     and the row reports the sample at the median fill (final_fill_pct is that
+#     sample's fill), so the result is not hostage to the occupancy-controller
+#     phase the run happens to end on;
 #   * drops the thread axis (SEL_THREADS=1) and cross-CPU (SEL_CROSS=0);
-#   * cuts reps and op count for a lightweight pass;
+#   * runs 7 seeds per cell at a uniform 3 ops/frame churn age;
 #   * controls around a fixed occupancy target (SEL_UTIL_CYCLES=0) and sweeps SEL_UTIL_PEAK,
 #     so the output traces fragmentation as a function of fill;
 #   * sweeps the size-mix (base/kernel/huge), the other axis that drives frag;
@@ -56,9 +59,9 @@ export SEL_UTIL_CYCLES="${SEL_UTIL_CYCLES:-0}"
 export SEL_MIX="${SEL_MIX:-base,kernel,huge}"
 export SEL_THREADS="${SEL_THREADS:-1}"
 export SEL_CROSS="${SEL_CROSS:-0}"
-export SEL_REPS="${SEL_REPS:-3}"
+export SEL_REPS="${SEL_REPS:-7}"
 export SEL_OPS_PER_FRAME="${SEL_OPS_PER_FRAME:-3}"
-export SEL_MAX_OPS="${SEL_MAX_OPS:-500000}"
+export SEL_MAX_OPS="${SEL_MAX_OPS:-3145728}"
 export SEL_NO_ANCHORS="${SEL_NO_ANCHORS:-1}"
 export SEL_INCLUDE_BARE="${SEL_INCLUDE_BARE:-1}"
 export SEL_FRAG_ONLY="${SEL_FRAG_ONLY:-1}"

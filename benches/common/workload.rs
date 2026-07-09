@@ -102,7 +102,7 @@ pub enum Class {
 
 pub const N_CLASS: usize = 9;
 pub const N_ALLOC_CLASS: usize = 3;
-const FILL_SAMPLE_INTERVAL: usize = 256;
+pub const FILL_SAMPLE_INTERVAL: usize = 256;
 pub const CLASS_NAMES: [&str; N_CLASS] = [
     "base alloc",
     "multi alloc",
@@ -149,6 +149,15 @@ pub struct RunOptions {
     pub min_runtime: Duration,
     /// Maximum retained latency samples per worker and operation class.
     pub reservoir_cap: usize,
+}
+
+/// Mid-run fragmentation probe for the untimed [`MeasureKind::Fragmentation`]
+/// pass. `f` fires on worker 0 inside the existing fill-sample branch every
+/// `interval` ops once `start_op` is reached.
+pub struct Probe<'a, A: ?Sized> {
+    pub f: &'a (dyn Fn(&A, usize) + Sync),
+    pub start_op: usize,
+    pub interval: usize,
 }
 
 /// Free latency class for `al`.
@@ -508,6 +517,7 @@ fn worker<A: PhysicalAllocator + Sync>(
     fill_samples: &Mutex<Vec<usize>>,
     options: RunOptions,
     budget: Option<Duration>,
+    probe: Option<&Probe<A>>,
     aborted: &AtomicBool,
 ) -> Samples {
     CPU.set(tid);
@@ -643,6 +653,12 @@ fn worker<A: PhysicalAllocator + Sync>(
         if options.kind.records_fill() && tid == 0 && op.is_multiple_of(FILL_SAMPLE_INTERVAL) {
             let live = occ.iter().map(|v| v.load(Relaxed)).sum();
             fill_samples.lock().unwrap().push(live);
+            if let Some(p) = probe
+                && op >= p.start_op
+                && op.is_multiple_of(p.interval)
+            {
+                (p.f)(a, live);
+            }
         }
         if options.kind.fixed_ops() && op >= k.ops {
             break;
@@ -859,9 +875,10 @@ fn worker<A: PhysicalAllocator + Sync>(
 }
 
 /// Run the workload and additionally invoke `snapshot` once, on the main thread, at
-/// the quiescent "done issuing" barrier. Returns merged samples, wall time of the timed
-/// window, sampled achieved occupancy, prefill occupancy, and whether the run was aborted
-/// early by `budget`.
+/// the quiescent "done issuing" barrier - plus, in single-threaded runs given a
+/// [`Probe`], `probe.f` mid-run on worker 0 at the probe's op schedule. Returns
+/// merged samples, wall time of the timed window, sampled achieved occupancy,
+/// prefill occupancy, and whether the run was aborted early by `budget`.
 #[allow(clippy::too_many_arguments)]
 pub fn run_config_with<A, F>(
     a: &A,
@@ -871,12 +888,18 @@ pub fn run_config_with<A, F>(
     rep_seed: u64,
     options: RunOptions,
     budget: Option<Duration>,
+    probe: Option<&Probe<A>>,
     snapshot: F,
 ) -> (Samples, f64, FillStats, usize, bool)
 where
     A: PhysicalAllocator + Sync,
     F: FnOnce(&A, usize),
 {
+    let probe = if n_threads == 1 && options.kind == MeasureKind::Fragmentation {
+        probe
+    } else {
+        None
+    };
     let occ: Vec<CachePad<AtomicUsize>> = (0..n_threads)
         .map(|_| CachePad(AtomicUsize::new(0)))
         .collect();
@@ -910,6 +933,7 @@ where
                         fill_samples,
                         options,
                         budget,
+                        probe,
                         aborted,
                     )
                 })
@@ -964,6 +988,7 @@ pub fn run_config<A: PhysicalAllocator + Sync>(
         pool_frames,
         rep_seed,
         options,
+        None,
         None,
         |_, _| {},
     );
