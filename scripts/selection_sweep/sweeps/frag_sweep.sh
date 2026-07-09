@@ -37,6 +37,9 @@
 #
 # Run:               ./scripts/selection_sweep/sweeps/frag_sweep.sh           (or: all)
 # One step:          ./scripts/selection_sweep/sweeps/frag_sweep.sh bench|plot
+# Sensitivity study: ./scripts/selection_sweep/sweeps/frag_sweep.sh sens
+#                      (perturbs SEL_DEATH and SEL_MULTI_ORDERS on a reduced grid;
+#                       writes <machine>.sens.{csv,frag.csv,meta.json})
 # Override machine:  MACHINE=desktop ./scripts/selection_sweep/sweeps/frag_sweep.sh
 # Override any axis: SEL_MIX=kernel SEL_UTIL_PEAK=80,99 ./scripts/selection_sweep/sweeps/frag_sweep.sh
 # Quick smoke:       SEL_OPS=2000 SEL_REPS=1 SEL_POOLS=65536 SEL_UTIL_PEAK=80,99 \
@@ -65,13 +68,17 @@ export SEL_MAX_OPS="${SEL_MAX_OPS:-3145728}"
 export SEL_NO_ANCHORS="${SEL_NO_ANCHORS:-1}"
 export SEL_INCLUDE_BARE="${SEL_INCLUDE_BARE:-1}"
 export SEL_FRAG_ONLY="${SEL_FRAG_ONLY:-1}"
+# Lifetime/size knobs — canonical defaults keep the base fragmentation-vs-fill run
+# byte-identical; the `sens` mode overrides them per invocation.
+export SEL_DEATH="${SEL_DEATH:-30}"
+export SEL_MULTI_ORDERS="${SEL_MULTI_ORDERS:-1-3}"
 
 # Project the full selection CSV to a frag-only, one-row-per-candidate table.
 project_frag() {
     awk -F, '
     NR==1 {
         for (i = 1; i <= NF; i++) idx[$i] = i
-        n = split("alloc,wrapper,pool_frames,threads,mix,util_peak_pct,prefill_fill_pct,mean_fill_pct,p50_fill_pct,p95_fill_pct,peak_fill_pct,final_fill_pct,int_frag_bytes,int_frag_ratio,ext_frag_ratio,frag_index,fragmentation_index,huge_free,hp_success_pct,seq_frames", cols, ",")
+        n = split("alloc,wrapper,pool_frames,threads,mix,util_peak_pct,prefill_fill_pct,mean_fill_pct,p50_fill_pct,p95_fill_pct,peak_fill_pct,final_fill_pct,int_frag_bytes,int_frag_ratio,ext_frag_ratio,frag_index,fragmentation_index,huge_free,hp_success_pct,seq_frames,death_pct,multi_min_order,multi_max_order,rep,seed", cols, ",")
         for (j = 1; j <= n; j++) printf "%s%s", cols[j], (j < n ? "," : "\n")
         next
     }
@@ -121,15 +128,82 @@ run_plot() {
     python3 "$HERE/plots/frag_plot.py" "$DATA" figures/selection_frag/
 }
 
+# Fragmentation *sensitivity* run: same binary/dir/projection as the canonical
+# frag run, but perturbs the two exposed lifetime/size knobs — task-death rate
+# (SEL_DEATH) and the multi-frame order range (SEL_MULTI_ORDERS) — across a
+# reduced mix/fill/pool grid. Two invocations concatenated into one CSV: the
+# order axis is meaningless for the `base` mix (multi_per_mille=0), so the
+# 3-5 order perturbation is run on the multi-bearing mixes only, avoiding wasted
+# cells. Writes <machine>.sens.{csv,frag.csv,meta.json}.
+run_sens() {
+    local sens_csv="$DATA/$MACHINE.sens.csv"
+    local sens_frag="$DATA/$MACHINE.sens.frag.csv"
+    local sens_meta="$DATA/$MACHINE.sens.meta.json"
+    echo "== selection_sweep fragmentation SENSITIVITY run -> $sens_csv =="
+    mkdir -p "$DATA"
+
+    # Shared sens grid — overrides the canonical top-of-file exports. Untimed and
+    # single-threaded, so an unstable CPU is tolerated (as in the base run).
+    export SEL_POOLS="65536,262144"
+    export SEL_UTIL_PEAK="70,90,95"
+    export SEL_UTIL_CYCLES="0"
+    export SEL_THREADS="1"
+    export SEL_CROSS="0"
+    export SEL_REPS="5"
+    export SEL_NO_ANCHORS="1"
+    export SEL_INCLUDE_BARE="1"
+    export SEL_FRAG_ONLY="1"
+    export BENCH_ALLOW_UNSTABLE_CPU="${BENCH_ALLOW_UNSTABLE_CPU:-1}"
+    export BENCH_CPU_LIST="${BENCH_CPU_LIST:-}"
+    BENCH_CPU_LIST="$(python3 scripts/bench_preflight.py)"
+    export BENCH_CPU_LIST
+    export BENCH_RUN_STARTED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+    local tmp_csv tmp_frag
+    tmp_csv="$(mktemp "$DATA/.${MACHINE}.sens.csv.XXXXXX")"
+    tmp_frag="$(mktemp "$DATA/.${MACHINE}.sens.frag.csv.XXXXXX")"
+    trap 'rm -f "$tmp_csv" "$tmp_frag"' RETURN
+
+    echo "   [1/2] mix=base,kernel,huge orders=1-3 death=0,10,30,60"
+    SEL_MIX="base,kernel,huge" SEL_MULTI_ORDERS="1-3" SEL_DEATH="0,10,30,60" \
+        SEL_FORMAT=csv cargo bench --features stats --bench selection_sweep > "$tmp_csv"
+    echo "   [2/2] mix=kernel,huge orders=3-5 death=0,10,30,60"
+    # Drop the header row so the second invocation concatenates cleanly.
+    SEL_MIX="kernel,huge" SEL_MULTI_ORDERS="3-5" SEL_DEATH="0,10,30,60" \
+        SEL_FORMAT=csv cargo bench --features stats --bench selection_sweep | tail -n +2 >> "$tmp_csv"
+
+    project_frag "$tmp_csv" > "$tmp_frag"
+    export BENCH_RUN_FINISHED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    mv "$tmp_csv" "$sens_csv"
+    mv "$tmp_frag" "$sens_frag"
+    trap - RETURN
+    echo "   $(($(wc -l < "$sens_csv") - 1)) full rows, $(($(wc -l < "$sens_frag") - 1)) frag rows  [machine: $MACHINE]"
+
+    echo "== capture provenance -> $sens_meta =="
+    # Record the two-invocation layout for provenance; the per-row death/order
+    # values are self-described by the death_pct/multi_min_order/multi_max_order
+    # CSV columns.
+    export SEL_MIX="base,kernel,huge | kernel,huge"
+    export SEL_MULTI_ORDERS="1-3 | 3-5"
+    export SEL_DEATH="0,10,30,60"
+    local tmp_meta
+    tmp_meta="$(mktemp "$DATA/.${MACHINE}.sens.meta.XXXXXX")"
+    python3 scripts/capture_meta.py \
+        --name selection_frag_sens --env-prefix SEL_ --env-prefix BENCH_ --machine "$MACHINE" > "$tmp_meta"
+    python3 -m json.tool "$tmp_meta" >/dev/null
+    mv "$tmp_meta" "$sens_meta"
+}
+
 case "${1:-all}" in
     bench) run_bench ;;
     plot) run_plot ;;
+    sens) run_sens; run_plot ;;
     all)
         run_bench; run_plot
         echo "selection_frag artifacts written for machine: $MACHINE"
         ;;
     *)
-        echo "usage: $0 [all|bench|plot]   (env: MACHINE, SEL_*)" >&2
+        echo "usage: $0 [all|bench|plot|sens]   (env: MACHINE, SEL_*)" >&2
         exit 2
         ;;
 esac

@@ -132,7 +132,8 @@ pub const CSV_HEADER: &str = "alloc,wrapper,pool_frames,threads,mix,cross_cpu,ha
                               huge_alloc_attempts,huge_alloc_successes,\
                               hp_success_pct,alloc_fail,prefill_fill_pct,mean_fill_pct,p50_fill_pct,p95_fill_pct,peak_fill_pct,final_fill_pct,\
                               int_frag_bytes,ext_frag_ratio,flush_per_huge,util_peak_pct,\
-                              int_frag_ratio,frag_index,seq_frames,fragmentation_index,huge_free";
+                              int_frag_ratio,frag_index,seq_frames,fragmentation_index,huge_free,\
+                              death_pct,multi_min_order,multi_max_order";
 
 /// One CSV data row in [`CSV_HEADER`] column order.
 pub struct Row<'a> {
@@ -177,6 +178,10 @@ pub struct Row<'a> {
     pub seq_frames: &'a str,
     pub fragmentation_index: &'a str,
     pub huge_free: &'a str,
+    /// Lifetime/size knobs; identical across every candidate in a cell.
+    pub death_pct: usize,
+    pub multi_min_order: usize,
+    pub multi_max_order: usize,
 }
 
 impl Row<'_> {
@@ -187,7 +192,8 @@ impl Row<'_> {
              {p50},{p99},{p999},{max},\
              {attempt:.3},{success:.3},{workload_iter:.3},\
              {ba},{bs},{ma},{ms},{ha},{hs},{hp},{afail},{prefill_fill:.1},{mean_fill:.1},{p50_fill:.1},{p95_fill:.1},{fill:.1},{final_fill:.1},\
-             {int_frag},{ext_frag},{flush},{util_peak},{int_frag_ratio},{frag_index},{seq_frames},{fragmentation_index},{huge_free}",
+             {int_frag},{ext_frag},{flush},{util_peak},{int_frag_ratio},{frag_index},{seq_frames},{fragmentation_index},{huge_free},\
+             {death_pct},{multi_min_order},{multi_max_order}",
             alloc = self.alloc,
             wrapper = self.wrapper,
             pool = self.pool,
@@ -233,6 +239,9 @@ impl Row<'_> {
             seq_frames = self.seq_frames,
             fragmentation_index = self.fragmentation_index,
             huge_free = self.huge_free,
+            death_pct = self.death_pct,
+            multi_min_order = self.multi_min_order,
+            multi_max_order = self.multi_max_order,
         );
     }
 }
@@ -386,6 +395,9 @@ pub fn emit_rows(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
             seq_frames: &agg.seq_frames,
             fragmentation_index: &agg.fragmentation_index,
             huge_free: &agg.huge_free,
+            death_pct: cell.k.death_pct,
+            multi_min_order: cell.k.multi_min_order,
+            multi_max_order: cell.k.multi_max_order,
         }
         .write();
     }

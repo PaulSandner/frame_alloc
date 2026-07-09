@@ -38,7 +38,9 @@
 //! Env knobs: `SEL_FORMAT`, `SEL_OPS`, `SEL_OPS_PER_FRAME`, `SEL_MAX_OPS`,
 //! `SEL_REPS`, `SEL_POOLS`, `SEL_THREADS`, `SEL_CROSS`, `SEL_UTIL_PEAK`
 //! (actual global-pool fill, default `70`), `SEL_UTIL_FLOOR` (triangle floor,
-//! default `50`), `SEL_UTIL_CYCLES` (default `0`, fixed target), `SEL_DEATH`,
+//! default `50`), `SEL_UTIL_CYCLES` (default `0`, fixed target), `SEL_DEATH`
+//! (comma list, default `30`), `SEL_MULTI_ORDERS` (comma list of inclusive
+//! `min-max` buddy-order ranges for multi-frame requests, default `1-3`),
 //! `SEL_RAM_CAP`, `SEL_MIX`, `SEL_INCLUDE_BARE`, `SEL_NO_ANCHORS`,
 //! `SEL_FRAG_ONLY` (single untimed fixed-operation pass with a final snapshot).
 //! Latency uses the same fixed per-cell iteration count as the paired workload;
@@ -89,7 +91,7 @@ use sweep::{
     SLOW_POOL_CAP, build_in_pool, deterministic_shuffle, emit_rows, measure, mk_region, no_flush,
     order_seed, parse_list, parse_threads, snap_in_exact, snap_in_frag, snap_none,
 };
-use workload::{BASE, BASE_BYTES, Knobs, ORDERS};
+use workload::{BASE, BASE_BYTES, HUGE_ORDER, Knobs, ORDERS};
 
 type Summary = SummaryBuddyAllocator<ORDERS>;
 type Bitmap = BitmapBuddyAllocator<ORDERS>;
@@ -138,6 +140,46 @@ fn validate_names(key: &str, spec: &str, allowed: &[&str]) {
     assert!(!seen.is_empty(), "{key} must not be empty");
 }
 
+/// Parse `SEL_MULTI_ORDERS` - a comma list of inclusive `min-max` buddy-order
+/// ranges for multi-frame requests (e.g. `1-3,3-5`), default `1-3`. Each `max`
+/// must sit strictly below the huge order so the multi class never collides with
+/// the huge class.
+fn parse_multi_orders() -> Vec<(usize, usize)> {
+    let Ok(spec) = std::env::var("SEL_MULTI_ORDERS") else {
+        return vec![(1, 3)];
+    };
+    let mut out = Vec::new();
+    for token in spec.split(',') {
+        let token = token.trim();
+        let (lo, hi) = token
+            .split_once('-')
+            .unwrap_or_else(|| panic!("SEL_MULTI_ORDERS token {token:?} is not a min-max range"));
+        let lo: usize = lo
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("SEL_MULTI_ORDERS min {lo:?} is not an integer"));
+        let hi: usize = hi
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("SEL_MULTI_ORDERS max {hi:?} is not an integer"));
+        assert!(
+            lo >= 1 && lo <= hi,
+            "SEL_MULTI_ORDERS range {token:?} must satisfy 1 <= min <= max"
+        );
+        assert!(
+            hi < HUGE_ORDER,
+            "SEL_MULTI_ORDERS max {hi} must be < huge order {HUGE_ORDER}"
+        );
+        assert!(
+            !out.contains(&(lo, hi)),
+            "SEL_MULTI_ORDERS contains duplicate range {token:?}"
+        );
+        out.push((lo, hi));
+    }
+    assert!(!out.is_empty(), "SEL_MULTI_ORDERS must not be empty");
+    out
+}
+
 #[allow(clippy::collapsible_match)]
 fn main() {
     let csv = std::env::var("SEL_FORMAT").as_deref() == Ok("csv");
@@ -148,7 +190,6 @@ fn main() {
     let ops_per_frame = env_usize("SEL_OPS_PER_FRAME", 2);
     let max_ops = env_usize("SEL_MAX_OPS", MAX_OPS_TOTAL);
     let reps = env_usize("SEL_REPS", 7);
-    let death = env_usize("SEL_DEATH", 30);
     let ram_cap = env_usize("SEL_RAM_CAP", DEFAULT_RAM_CAP_FRAMES);
     let anchors = std::env::var("SEL_NO_ANCHORS").is_err();
     let include_bare = std::env::var("SEL_INCLUDE_BARE").as_deref() == Ok("1");
@@ -167,6 +208,8 @@ fn main() {
     let mut threads_list = parse_threads("SEL_THREADS");
     let mut cross_list = parse_list("SEL_CROSS", &[20], true);
     let mut util_peaks = parse_list("SEL_UTIL_PEAK", &[70], false);
+    let mut deaths = parse_list("SEL_DEATH", &[30], true);
+    let mut multi_orders = parse_multi_orders();
     let util_floor = env_usize("SEL_UTIL_FLOOR", 50);
     let util_cycles = env_usize("SEL_UTIL_CYCLES", 0);
 
@@ -180,7 +223,10 @@ fn main() {
     assert!(reps > 0, "SEL_REPS must be > 0");
     assert!(ops_per_frame > 0, "SEL_OPS_PER_FRAME must be > 0");
     assert!(max_ops > 0, "SEL_MAX_OPS must be > 0");
-    assert!(death <= 100, "SEL_DEATH must be <= 100");
+    assert!(
+        deaths.iter().all(|&v| v <= 100),
+        "SEL_DEATH values must be <= 100"
+    );
     assert!(util_floor <= 100, "SEL_UTIL_FLOOR must be <= 100");
     assert!(
         cross_list.iter().all(|&v| v <= 100),
@@ -204,10 +250,13 @@ fn main() {
     deterministic_shuffle(&mut mixes, schedule_seed ^ 0x03);
     deterministic_shuffle(&mut cross_list, schedule_seed ^ 0x04);
     deterministic_shuffle(&mut util_peaks, schedule_seed ^ 0x05);
+    deterministic_shuffle(&mut deaths, schedule_seed ^ 0x06);
+    deterministic_shuffle(&mut multi_orders, schedule_seed ^ 0x07);
 
     eprintln!(
-        "selection sweep — pools={pools:?} threads={threads_list:?} cross={cross_list:?} \
-         util={util_peaks:?} (host {host}) ops/frame={ops_per_frame} max_ops={max_ops} \
+        "selection sweep - pools={pools:?} threads={threads_list:?} cross={cross_list:?} \
+         util={util_peaks:?} death={deaths:?} orders={multi_orders:?} (host {host}) \
+         ops/frame={ops_per_frame} max_ops={max_ops} \
          reps={reps} ram_cap={ram_cap} bare={include_bare} anchors={anchors} \
          frag_only={fragmentation_only} floor={floor}"
     );
@@ -216,7 +265,13 @@ fn main() {
     }
 
     let n_mix = mixes.iter().filter(|(m, _, _)| active(m)).count();
-    let total = pools.len() * threads_list.len() * cross_list.len() * util_peaks.len() * n_mix;
+    let total = pools.len()
+        * threads_list.len()
+        * cross_list.len()
+        * util_peaks.len()
+        * n_mix
+        * deaths.len()
+        * multi_orders.len();
     let t0 = Instant::now();
     let mut cell_idx = 0usize;
 
@@ -241,188 +296,227 @@ fn main() {
                 }
                 for &util_peak in &util_peaks {
                     for &cross in &cross_list {
-                        let k = Knobs {
-                            ops,
-                            cross_cpu_pct: cross,
-                            multi_per_mille: multi,
-                            huge_per_mille: huge,
-                            death_pct: death,
-                            util_floor_pct: util_floor,
-                            util_peak_pct: util_peak,
-                            util_cycles,
-                            ..Knobs::default()
-                        };
-                        let ctx = Cell {
-                            pool,
-                            threads,
-                            mix,
-                            cross,
-                            k,
-                            reps,
-                            csv,
-                            fragmentation_only,
-                        };
-                        cell_idx += 1;
-                        let el = t0.elapsed().as_secs_f64();
-                        let eta = if cell_idx > 1 {
-                            el / (cell_idx - 1) as f64 * (total - cell_idx + 1) as f64
-                        } else {
-                            0.0
-                        };
-                        eprintln!(
-                            "[cell {cell_idx}/{total} elapsed {el:.0}s eta ~{eta:.0}s] \
+                        for &death in &deaths {
+                            for &(mo_min, mo_max) in &multi_orders {
+                                let k = Knobs {
+                                    ops,
+                                    cross_cpu_pct: cross,
+                                    multi_per_mille: multi,
+                                    huge_per_mille: huge,
+                                    death_pct: death,
+                                    multi_min_order: mo_min,
+                                    multi_max_order: mo_max,
+                                    util_floor_pct: util_floor,
+                                    util_peak_pct: util_peak,
+                                    util_cycles,
+                                    ..Knobs::default()
+                                };
+                                let ctx = Cell {
+                                    pool,
+                                    threads,
+                                    mix,
+                                    cross,
+                                    k,
+                                    reps,
+                                    csv,
+                                    fragmentation_only,
+                                };
+                                cell_idx += 1;
+                                let el = t0.elapsed().as_secs_f64();
+                                let eta = if cell_idx > 1 {
+                                    el / (cell_idx - 1) as f64 * (total - cell_idx + 1) as f64
+                                } else {
+                                    0.0
+                                };
+                                eprintln!(
+                                    "[cell {cell_idx}/{total} elapsed {el:.0}s eta ~{eta:.0}s] \
                          pool={pool} threads={threads} mix={mix} cross={cross} ops/thr={ops}"
-                        );
+                                );
 
-                        // `bare` and `depot` over one backend. `$buddy` gates the sparse
-                        // bitmap prefault; `$run` gates the whole backend.
-                        macro_rules! sweep_backend {
-                            ($alloc:literal, $bty:ty, $buddy:literal, $bare_snap:path, $run:expr) => {{
-                                if $run {
-                                    if include_bare {
-                                        measure(
+                                // `bare` and `depot` over one backend. `$buddy` gates the sparse
+                                // bitmap prefault; `$run` gates the whole backend.
+                                macro_rules! sweep_backend {
+                                    ($alloc:literal, $bty:ty, $buddy:literal, $bare_snap:path, $run:expr) => {{
+                                        if $run {
+                                            if include_bare {
+                                                measure(
+                                                    &ctx,
+                                                    $alloc,
+                                                    "bare",
+                                                    || {
+                                                        build_in_pool::<$bty>(
+                                                            pool,
+                                                            region_bytes,
+                                                            committed,
+                                                            $buddy,
+                                                            || <$bty>::new(BASE),
+                                                        )
+                                                    },
+                                                    $bare_snap,
+                                                    no_flush,
+                                                    emit_rows,
+                                                );
+                                            }
+                                            measure(
+                                                &ctx,
+                                                $alloc,
+                                                &depot_wrapper,
+                                                || {
+                                                    build_in_pool::<Depot<$bty>>(
+                                                        pool,
+                                                        region_bytes,
+                                                        committed,
+                                                        $buddy,
+                                                        || {
+                                                            DepotAllocator::new(
+                                                                BASE,
+                                                                <$bty>::new(BASE),
+                                                            )
+                                                        },
+                                                    )
+                                                },
+                                                |_a: &Depot<$bty>, _live: usize| {
+                                                    #[cfg(feature = "stats")]
+                                                    {
+                                                        snap_in(_a, _live).map(|mut f| {
+                                                            f.sequestered_frames =
+                                                                Some(_a.cached_frames());
+                                                            f
+                                                        })
+                                                    }
+                                                    #[cfg(not(feature = "stats"))]
+                                                    {
+                                                        let _ = (_a, _live);
+                                                        None
+                                                    }
+                                                },
+                                                |_a: &Depot<$bty>| -> Option<usize> {
+                                                    #[cfg(feature = "stats")]
+                                                    {
+                                                        Some(_a.frames_flushed())
+                                                    }
+                                                    #[cfg(not(feature = "stats"))]
+                                                    {
+                                                        None
+                                                    }
+                                                },
+                                                emit_rows,
+                                            );
+                                        }
+                                    }};
+                                }
+
+                                // In-crate backends × bare/depot. The bitmap/summary buddies
+                                // run at every pool, while the intrusive-metadata backends
+                                // (list buddy, freelist) run only within SLOW_POOL_CAP.
+                                let mut order = [0usize, 1, 2, 3, 4, 5, 6, 7];
+                                let olen = order.len();
+                                order.rotate_left(cell_idx % olen);
+                                if cell_idx.is_multiple_of(2) {
+                                    order.reverse();
+                                }
+                                for id in order {
+                                    match id {
+                                        0 => sweep_backend!(
+                                            "bitmap",
+                                            Bitmap,
+                                            true,
+                                            snap_in_frag,
+                                            true
+                                        ),
+                                        1 => sweep_backend!(
+                                            "summary",
+                                            Summary,
+                                            true,
+                                            snap_in_frag,
+                                            true
+                                        ),
+                                        2 => sweep_backend!(
+                                            "list",
+                                            List,
+                                            false,
+                                            snap_in_frag,
+                                            slow_ok
+                                        ),
+                                        3 => {
+                                            sweep_backend!(
+                                                "freelist",
+                                                Flist,
+                                                false,
+                                                snap_in_exact,
+                                                slow_ok
+                                            )
+                                        }
+                                        4 if anchors => measure(
                                             &ctx,
-                                            $alloc,
-                                            "bare",
+                                            "ext-buddy",
+                                            "lk",
                                             || {
-                                                build_in_pool::<$bty>(
-                                                    pool,
-                                                    region_bytes,
-                                                    committed,
-                                                    $buddy,
-                                                    || <$bty>::new(BASE),
-                                                )
+                                                let r = mk_region(region_bytes, committed);
+                                                let a = LockedExternBuddy::<ORDERS>::new(
+                                                    r.addr(),
+                                                    BASE,
+                                                );
+                                                a.add_frames(pool);
+                                                (a, r)
                                             },
-                                            $bare_snap,
+                                            snap_none,
                                             no_flush,
                                             emit_rows,
-                                        );
-                                    }
-                                    measure(
-                                        &ctx,
-                                        $alloc,
-                                        &depot_wrapper,
-                                        || {
-                                            build_in_pool::<Depot<$bty>>(
-                                                pool,
-                                                region_bytes,
-                                                committed,
-                                                $buddy,
-                                                || DepotAllocator::new(BASE, <$bty>::new(BASE)),
-                                            )
-                                        },
-                                        |_a: &Depot<$bty>, _live: usize| {
-                                            #[cfg(feature = "stats")]
-                                            {
-                                                snap_in(_a, _live).map(|mut f| {
-                                                    f.sequestered_frames = Some(_a.cached_frames());
-                                                    f
-                                                })
+                                        ),
+                                        5 if anchors && slow_ok => {
+                                            if pool <= 4096 {
+                                                run_tlsf::<20>(&ctx);
+                                            } else {
+                                                run_tlsf::<24>(&ctx);
                                             }
-                                            #[cfg(not(feature = "stats"))]
-                                            {
-                                                let _ = (_a, _live);
-                                                None
-                                            }
-                                        },
-                                        |_a: &Depot<$bty>| -> Option<usize> {
-                                            #[cfg(feature = "stats")]
-                                            {
-                                                Some(_a.frames_flushed())
-                                            }
-                                            #[cfg(not(feature = "stats"))]
-                                            {
-                                                None
-                                            }
-                                        },
-                                        emit_rows,
-                                    );
-                                }
-                            }};
-                        }
-
-                        // In-crate backends × bare/depot. The bitmap/summary buddies
-                        // run at every pool, while the intrusive-metadata backends
-                        // (list buddy, freelist) run only within SLOW_POOL_CAP.
-                        let mut order = [0usize, 1, 2, 3, 4, 5, 6, 7];
-                        let olen = order.len();
-                        order.rotate_left(cell_idx % olen);
-                        if cell_idx.is_multiple_of(2) {
-                            order.reverse();
-                        }
-                        for id in order {
-                            match id {
-                                0 => sweep_backend!("bitmap", Bitmap, true, snap_in_frag, true),
-                                1 => sweep_backend!("summary", Summary, true, snap_in_frag, true),
-                                2 => sweep_backend!("list", List, false, snap_in_frag, slow_ok),
-                                3 => {
-                                    sweep_backend!("freelist", Flist, false, snap_in_exact, slow_ok)
-                                }
-                                4 if anchors => measure(
-                                    &ctx,
-                                    "ext-buddy",
-                                    "lk",
-                                    || {
-                                        let r = mk_region(region_bytes, committed);
-                                        let a = LockedExternBuddy::<ORDERS>::new(r.addr(), BASE);
-                                        a.add_frames(pool);
-                                        (a, r)
-                                    },
-                                    snap_none,
-                                    no_flush,
-                                    emit_rows,
-                                ),
-                                5 if anchors && slow_ok => {
-                                    if pool <= 4096 {
-                                        run_tlsf::<20>(&ctx);
-                                    } else {
-                                        run_tlsf::<24>(&ctx);
+                                        }
+                                        6 if anchors => measure(
+                                            &ctx,
+                                            "llfree",
+                                            "lf",
+                                            || {
+                                                let r = mk_region(region_bytes, committed);
+                                                let a = ExternLlfree::new(r.addr(), BASE, pool);
+                                                (a, r)
+                                            },
+                                            snap_none,
+                                            no_flush,
+                                            emit_rows,
+                                        ),
+                                        // LLFree under the same depot wrapper as the in-crate
+                                        // backends: attributes the magazine tier's contribution
+                                        // independently of the backend. No `AllocatorStats`, so
+                                        // no occupancy snapshot; the flush counter still tells
+                                        // how often the contiguous path drained the cache.
+                                        7 if anchors => measure(
+                                            &ctx,
+                                            "llfree",
+                                            &depot_wrapper,
+                                            || {
+                                                let r = mk_region(region_bytes, committed);
+                                                let a: Depot<ExternLlfree> = DepotAllocator::new(
+                                                    BASE,
+                                                    ExternLlfree::new(r.addr(), BASE, pool),
+                                                );
+                                                (a, r)
+                                            },
+                                            snap_none,
+                                            |_a: &Depot<ExternLlfree>| -> Option<usize> {
+                                                #[cfg(feature = "stats")]
+                                                {
+                                                    Some(_a.frames_flushed())
+                                                }
+                                                #[cfg(not(feature = "stats"))]
+                                                {
+                                                    None
+                                                }
+                                            },
+                                            emit_rows,
+                                        ),
+                                        _ => {}
                                     }
                                 }
-                                6 if anchors => measure(
-                                    &ctx,
-                                    "llfree",
-                                    "lf",
-                                    || {
-                                        let r = mk_region(region_bytes, committed);
-                                        let a = ExternLlfree::new(r.addr(), BASE, pool);
-                                        (a, r)
-                                    },
-                                    snap_none,
-                                    no_flush,
-                                    emit_rows,
-                                ),
-                                // LLFree under the same depot wrapper as the in-crate
-                                // backends: attributes the magazine tier's contribution
-                                // independently of the backend. No `AllocatorStats`, so
-                                // no occupancy snapshot; the flush counter still tells
-                                // how often the contiguous path drained the cache.
-                                7 if anchors => measure(
-                                    &ctx,
-                                    "llfree",
-                                    &depot_wrapper,
-                                    || {
-                                        let r = mk_region(region_bytes, committed);
-                                        let a: Depot<ExternLlfree> = DepotAllocator::new(
-                                            BASE,
-                                            ExternLlfree::new(r.addr(), BASE, pool),
-                                        );
-                                        (a, r)
-                                    },
-                                    snap_none,
-                                    |_a: &Depot<ExternLlfree>| -> Option<usize> {
-                                        #[cfg(feature = "stats")]
-                                        {
-                                            Some(_a.frames_flushed())
-                                        }
-                                        #[cfg(not(feature = "stats"))]
-                                        {
-                                            None
-                                        }
-                                    },
-                                    emit_rows,
-                                ),
-                                _ => {}
                             }
                         }
                     }
