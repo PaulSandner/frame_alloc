@@ -28,8 +28,9 @@ pub unsafe trait PhysicalAllocator {
     ///
     /// # Safety
     ///
-    /// `phys` must be the address previously returned by `allocate_physical`
-    /// with the same `ps` and `count`, and must not be used after this call.
+    /// * `phys` must be the address previously returned by `allocate_physical`
+    ///   with the same `ps` and `count`, and must not be used after this call.
+    /// * The allocator must have been initialized (see [`RegionInit`](RegionInit)).
     unsafe fn deallocate_physical(&self, ps: PageSize, count: NonZeroUsize, phys: usize);
 }
 
