@@ -40,6 +40,10 @@ name = "micro_tiers"
 harness = false
 
 [[bench]]
+name = "micro_regioned"
+harness = false
+
+[[bench]]
 name = "footprint"
 harness = false
 

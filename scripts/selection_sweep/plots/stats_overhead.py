@@ -26,10 +26,7 @@ import statistics
 import sys
 from pathlib import Path
 
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
+from common import plt
 
 # Latency classes worth quoting (allocation paths; frees/fails are noisier and
 # the fail classes are usually empty in a hot-path cell).
