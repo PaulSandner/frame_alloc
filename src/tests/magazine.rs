@@ -8,8 +8,8 @@ extern crate std;
 
 use crate::tests::common::{N1, OwnedRegion};
 use crate::{
-    AllocatorStats, BitmapBuddyAllocator, CpuId, MagazineAllocator, PageSize, PhysicalAllocator,
-    RegionInit,
+    AllocatorStats, BitmapBuddyAllocator, CpuId, InitError, MagazineAllocator, PageSize,
+    PhysicalAllocator, RegionInit,
 };
 use core::cell::Cell;
 use core::num::NonZeroUsize;
@@ -192,6 +192,28 @@ fn concurrent_no_double_alloc_or_leak() {
         remaining += 1;
     }
     assert!(remaining > 0, "pool empty after churn — frames leaked");
+}
+
+#[test]
+fn try_init_forwards_backend_error() {
+    // The wrapper's `try_init` forwards the backend's `InitError` unchanged.
+    let total_bytes = 16 * BASE.bytes();
+    let max_block = BASE.bytes() << (ORDERS - 1);
+    let region = OwnedRegion::new(total_bytes, max_block);
+    let alloc: Mag = MagazineAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS>::new(BASE));
+    // phys_base + 1 is not base-frame aligned — a backend `Misaligned`.
+    let e =
+        unsafe { alloc.try_init_region(region.addr() + 1, region.addr() as *mut u8, total_bytes) };
+    assert_eq!(
+        e,
+        Err(InitError::Misaligned {
+            required: BASE.bytes()
+        })
+    );
+    // Untouched: a corrected retry succeeds and the allocator works.
+    let ok = unsafe { alloc.try_init_region(region.addr(), region.addr() as *mut u8, total_bytes) };
+    assert_eq!(ok, Ok(()));
+    assert!(alloc.allocate_physical(BASE, N1).is_ok());
 }
 
 #[test]

@@ -8,8 +8,8 @@ extern crate std;
 
 use crate::tests::common::{N1, OwnedRegion, n};
 use crate::{
-    AllocError, AllocatorStats, BitmapBuddyAllocator, PageSize, PhysRange, PhysicalAllocator,
-    RegionInit,
+    AllocError, AllocatorStats, BitmapBuddyAllocator, InitError, PageSize, PhysRange,
+    PhysicalAllocator, RegionInit,
 };
 use alloc::vec::Vec;
 use std::collections::HashSet;
@@ -281,32 +281,42 @@ fn request_exceeding_max_order_is_too_large() {
 }
 
 #[test]
-#[should_panic(expected = "total_frames must be > 0")]
-fn init_zero_total_frames_panics() {
+fn init_zero_total_frames_errors() {
     let region = OwnedRegion::new(PS_256.bytes(), PS_256.bytes());
     let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
-    unsafe { alloc.init_region(region.addr(), region.addr() as *mut u8, 0) };
+    let e = unsafe { alloc.try_init_region(region.addr(), region.addr() as *mut u8, 0) };
+    assert_eq!(e, Err(InitError::InvalidSpan));
 }
 
 #[test]
-#[should_panic(expected = "phys_base must be aligned to base_frame.bytes()")]
-fn init_unaligned_phys_base_panics() {
+fn init_unaligned_phys_base_errors() {
     let span = 8 * PS_64.bytes();
     let region = OwnedRegion::new(span, PS_256.bytes());
     let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
     // phys_base + 1 is not even base-frame aligned.
-    unsafe { alloc.init_region(region.addr() + 1, region.addr() as *mut u8, span) };
+    let e = unsafe { alloc.try_init_region(region.addr() + 1, region.addr() as *mut u8, span) };
+    assert_eq!(
+        e,
+        Err(InitError::Misaligned {
+            required: PS_64.bytes()
+        })
+    );
 }
 
 #[test]
-#[should_panic(expected = "phys_base must be aligned to max_page")]
-fn init_phys_base_not_max_aligned_panics() {
+fn init_phys_base_not_max_aligned_errors() {
     let fb = PS_64.bytes();
     let region = OwnedRegion::new(8 * fb, PS_256.bytes());
     let base = region.addr();
     let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
     // base + one frame is base-frame aligned but not max_page (256 B) aligned.
-    unsafe { alloc.init_region(base + fb, base as *mut u8, 7 * fb) };
+    let e = unsafe { alloc.try_init_region(base + fb, base as *mut u8, 7 * fb) };
+    assert_eq!(
+        e,
+        Err(InitError::Misaligned {
+            required: PS_256.bytes()
+        })
+    );
 }
 
 #[test]
@@ -390,24 +400,29 @@ fn add_usable_on_uninit_panics() {
 }
 
 #[test]
-#[should_panic(expected = "no usable range large enough to host the bitmap")]
-fn empty_usable_panics() {
+fn empty_usable_metadata_wont_fit() {
     let region = OwnedRegion::new(16 * PS_64.bytes(), PS_256.bytes());
     let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
     // No usable range at all — there is nowhere to carve the bitmap from.
-    unsafe {
-        alloc.init(
+    let e = unsafe {
+        alloc.try_init(
             region.addr(),
             region.addr() as *mut u8,
             16 * PS_64.bytes(),
             &[],
         )
     };
+    match e {
+        Err(InitError::MetadataWontFit { required_bytes }) => {
+            assert!(required_bytes >= PS_64.bytes());
+            assert_eq!(required_bytes % PS_64.bytes(), 0);
+        }
+        other => panic!("expected MetadataWontFit, got {other:?}"),
+    }
 }
 
 #[test]
-#[should_panic(expected = "sorted ascending and non-overlapping")]
-fn unsorted_usable_panics() {
+fn unsorted_usable_errors() {
     let fb = PS_64.bytes();
     let region = OwnedRegion::new(16 * fb, PS_256.bytes());
     let base = region.addr();
@@ -419,12 +434,12 @@ fn unsorted_usable_panics() {
         PhysRange { base, len: 4 * fb },
     ];
     let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
-    unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
+    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    assert_eq!(e, Err(InitError::InvalidUsable { index: 1 }));
 }
 
 #[test]
-#[should_panic(expected = "sorted ascending and non-overlapping")]
-fn overlapping_usable_panics() {
+fn overlapping_usable_errors() {
     let fb = PS_64.bytes();
     let region = OwnedRegion::new(16 * fb, PS_256.bytes());
     let base = region.addr();
@@ -436,35 +451,35 @@ fn overlapping_usable_panics() {
         }, // overlaps the first
     ];
     let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
-    unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
+    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    assert_eq!(e, Err(InitError::InvalidUsable { index: 1 }));
 }
 
 #[test]
-#[should_panic(expected = "outside the span")]
-fn out_of_span_usable_panics() {
+fn out_of_span_usable_errors() {
     let fb = PS_64.bytes();
     let region = OwnedRegion::new(16 * fb, PS_256.bytes());
     let base = region.addr();
     // 20 frames of usable range in a 16-frame span.
     let usable = [PhysRange { base, len: 20 * fb }];
     let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
-    unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
+    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
 }
 
 #[test]
-#[should_panic(expected = "usable range must be non-empty")]
-fn empty_range_panics() {
+fn empty_range_errors() {
     let fb = PS_64.bytes();
     let region = OwnedRegion::new(16 * fb, PS_256.bytes());
     let base = region.addr();
     let usable = [PhysRange { base, len: 0 }];
     let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
-    unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
+    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
 }
 
 #[test]
-#[should_panic(expected = "usable range base must be aligned to base_frame.bytes()")]
-fn unaligned_range_base_panics() {
+fn unaligned_range_base_errors() {
     let fb = PS_64.bytes();
     let region = OwnedRegion::new(16 * fb, PS_256.bytes());
     let base = region.addr();
@@ -473,12 +488,12 @@ fn unaligned_range_base_panics() {
         len: 4 * fb,
     }];
     let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
-    unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
+    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
 }
 
 #[test]
-#[should_panic(expected = "usable range len must be a multiple of base_frame.bytes()")]
-fn unaligned_range_len_panics() {
+fn unaligned_range_len_errors() {
     let fb = PS_64.bytes();
     let region = OwnedRegion::new(16 * fb, PS_256.bytes());
     let base = region.addr();
@@ -487,7 +502,36 @@ fn unaligned_range_len_panics() {
         len: 4 * fb + 1,
     }];
     let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
-    unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
+    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
+}
+
+#[test]
+fn err_leaves_allocator_reusable() {
+    // A failed try_init must not consume the one-time init: a corrected retry
+    // succeeds and the allocator works.
+    let fb = PS_64.bytes();
+    let region = OwnedRegion::new(16 * fb, PS_256.bytes());
+    let base = region.addr();
+    let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
+
+    let bad = unsafe { alloc.try_init_region(base + fb, base as *mut u8, 15 * fb) };
+    assert_eq!(
+        bad,
+        Err(InitError::Misaligned {
+            required: PS_256.bytes()
+        })
+    );
+
+    let ok = unsafe { alloc.try_init_region(base, base as *mut u8, 16 * fb) };
+    assert_eq!(ok, Ok(()));
+    let p = alloc
+        .allocate_physical(PS_64, N1)
+        .expect("alloc after retry");
+    unsafe { alloc.deallocate_physical(PS_64, N1, p) };
+
+    let again = unsafe { alloc.try_init_region(base, base as *mut u8, 16 * fb) };
+    assert_eq!(again, Err(InitError::AlreadyInitialized));
 }
 
 #[test]

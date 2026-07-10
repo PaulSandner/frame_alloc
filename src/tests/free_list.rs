@@ -8,7 +8,8 @@ extern crate std;
 
 use crate::tests::common::{HhdmProvenance, N1, OwnedRegion, TestProvenance, n};
 use crate::{
-    AllocatorStats, FreeListAllocator, PageSize, PhysRange, PhysicalAllocator, RegionInit,
+    AllocatorStats, FreeListAllocator, InitError, PageSize, PhysRange, PhysicalAllocator,
+    RegionInit,
 };
 use alloc::vec::Vec;
 use core::num::NonZeroUsize;
@@ -398,8 +399,7 @@ fn invariant_holds_after_random_ops() {
 }
 
 #[test]
-#[should_panic(expected = "sorted ascending and non-overlapping")]
-fn unsorted_usable_panics() {
+fn unsorted_usable_errors() {
     let fb = PS_64.bytes();
     let region = OwnedRegion::new(16 * fb, PS_256.bytes());
     let base = region.addr();
@@ -411,12 +411,12 @@ fn unsorted_usable_panics() {
         PhysRange { base, len: 4 * fb },
     ];
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
+    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    assert_eq!(e, Err(InitError::InvalidUsable { index: 1 }));
 }
 
 #[test]
-#[should_panic(expected = "sorted ascending and non-overlapping")]
-fn overlapping_usable_panics() {
+fn overlapping_usable_errors() {
     let fb = PS_64.bytes();
     let region = OwnedRegion::new(16 * fb, PS_256.bytes());
     let base = region.addr();
@@ -428,23 +428,23 @@ fn overlapping_usable_panics() {
         },
     ];
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
+    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    assert_eq!(e, Err(InitError::InvalidUsable { index: 1 }));
 }
 
 #[test]
-#[should_panic(expected = "usable range must be non-empty")]
-fn empty_range_panics() {
+fn empty_range_errors() {
     let fb = PS_64.bytes();
     let region = OwnedRegion::new(16 * fb, PS_256.bytes());
     let base = region.addr();
     let usable = [PhysRange { base, len: 0 }];
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
+    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
 }
 
 #[test]
-#[should_panic(expected = "usable range base must be aligned to base_frame.bytes()")]
-fn unaligned_range_base_panics() {
+fn unaligned_range_base_errors() {
     let fb = PS_64.bytes();
     let region = OwnedRegion::new(16 * fb, PS_256.bytes());
     let base = region.addr();
@@ -453,12 +453,12 @@ fn unaligned_range_base_panics() {
         len: 4 * fb,
     }];
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
+    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
 }
 
 #[test]
-#[should_panic(expected = "usable range len must be a multiple of base_frame.bytes()")]
-fn unaligned_range_len_panics() {
+fn unaligned_range_len_errors() {
     let fb = PS_64.bytes();
     let region = OwnedRegion::new(16 * fb, PS_256.bytes());
     let base = region.addr();
@@ -467,25 +467,56 @@ fn unaligned_range_len_panics() {
         len: 4 * fb + 1,
     }];
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    unsafe { alloc.init(base, base as *mut u8, 16 * fb, &usable) };
+    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
 }
 
 #[test]
-#[should_panic(expected = "phys_base must be aligned to base_frame.bytes()")]
-fn init_unaligned_phys_base_panics() {
+fn init_unaligned_phys_base_errors() {
     let fb = PS_64.bytes();
     let region = OwnedRegion::new(16 * fb, PS_256.bytes());
     let base = region.addr();
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    unsafe { alloc.init(base + 1, base as *mut u8, 16 * fb, &[]) };
+    let e = unsafe { alloc.try_init(base + 1, base as *mut u8, 16 * fb, &[]) };
+    assert_eq!(
+        e,
+        Err(InitError::Misaligned {
+            required: PS_64.bytes()
+        })
+    );
 }
 
 #[test]
-#[should_panic(expected = "total_frames must be > 0")]
-fn init_zero_total_frames_panics() {
+fn init_zero_total_frames_errors() {
     let region = OwnedRegion::new(PS_256.bytes(), PS_256.bytes());
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    unsafe { alloc.init_region(region.addr(), region.addr() as *mut u8, 0) };
+    let e = unsafe { alloc.try_init_region(region.addr(), region.addr() as *mut u8, 0) };
+    assert_eq!(e, Err(InitError::InvalidSpan));
+}
+
+#[test]
+fn err_leaves_allocator_reusable() {
+    // A failed try_init must not consume the one-time init: a corrected retry
+    // succeeds and the allocator works.
+    let fb = PS_64.bytes();
+    let region = OwnedRegion::new(16 * fb, PS_256.bytes());
+    let base = region.addr();
+    let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
+
+    let bad = unsafe { alloc.try_init(base + 1, base as *mut u8, 16 * fb, &[]) };
+    assert_eq!(
+        bad,
+        Err(InitError::Misaligned {
+            required: PS_64.bytes()
+        })
+    );
+
+    let ok = unsafe { alloc.try_init_region(base, base as *mut u8, 16 * fb) };
+    assert_eq!(ok, Ok(()));
+    let p = alloc
+        .allocate_physical(PS_64, N1)
+        .expect("alloc after retry");
+    unsafe { alloc.deallocate_physical(PS_64, N1, p) };
 }
 
 #[cfg(audit)]

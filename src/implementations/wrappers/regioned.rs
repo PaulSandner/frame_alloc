@@ -1,6 +1,6 @@
 use crate::strategies::cpu_id::NoCpuId;
 use crate::util::cache::CachePadded;
-use crate::{AllocError, CpuId, PageSize, PhysRange, PhysicalAllocator, RegionInit};
+use crate::{AllocError, CpuId, InitError, PageSize, PhysRange, PhysicalAllocator, RegionInit};
 use core::marker::PhantomData;
 use core::mem::{ManuallyDrop, MaybeUninit};
 use core::num::NonZeroUsize;
@@ -73,18 +73,97 @@ impl<const REGIONS: usize, A, S> RegionedAllocator<REGIONS, A, S> {
         }
     }
 
-    /// Initialise region `idx` over the disjoint physical span
+    /// Fallible initialisation of region `idx` over the disjoint physical span
     /// `[phys_base, phys_base + span_len)`, freeing only `usable`. Delegates to
-    /// the backend's [`RegionInit::init`] and records the span for address
+    /// the backend's [`RegionInit::try_init`] and records the span for address
     /// routing.
+    ///
+    /// Call at most once *successfully* per region index, single-threaded, before
+    /// any concurrent use. On `Err` the region is left untouched — its bounds stay
+    /// `(0, 0)` and a corrected retry is permitted.
+    ///
+    /// # Errors
+    ///
+    /// * [`InitError::Misaligned`] if `phys_base` is not base-frame aligned;
+    /// * [`InitError::InvalidSpan`] if `span_len` is zero, not a base-frame
+    ///   multiple, or overflows the address space;
+    /// * [`InitError::AlreadyInitialized`] if region `idx` was already initialised;
+    /// * [`InitError::OverlapsRegion`] if the span overlaps an initialised region;
+    /// * any error returned by the backend's [`RegionInit::try_init`].
+    ///
+    /// # Panics
+    ///
+    /// If `idx >= REGIONS` (a structural bug, like any out-of-bounds index).
+    ///
+    /// # Safety
+    ///
+    /// The `(phys_base, virt_base, span_len, usable)` arguments must satisfy the
+    /// backend's [`RegionInit::try_init`] safety contract, and the spans of
+    /// distinct regions must be disjoint.
+    pub unsafe fn try_init_at(
+        &self,
+        idx: usize,
+        phys_base: usize,
+        virt_base: *mut u8,
+        span_len: usize,
+        usable: &[PhysRange],
+    ) -> Result<(), InitError>
+    where
+        A: RegionInit,
+    {
+        assert!(
+            idx < REGIONS,
+            "region index {idx} out of range (REGIONS={REGIONS})"
+        );
+        if !phys_base.is_multiple_of(self.base_frame.bytes()) {
+            return Err(InitError::Misaligned {
+                required: self.base_frame.bytes(),
+            });
+        }
+        if span_len == 0 || !span_len.is_multiple_of(self.base_frame.bytes()) {
+            return Err(InitError::InvalidSpan);
+        }
+        let span_end = phys_base
+            .checked_add(span_len)
+            .ok_or(InitError::InvalidSpan)?;
+
+        if self.bounds[idx].0.load(Relaxed) != 0 || self.bounds[idx].1.load(Relaxed) != 0 {
+            return Err(InitError::AlreadyInitialized);
+        }
+        for j in 0..REGIONS {
+            if j == idx {
+                continue;
+            }
+            let lo = self.bounds[j].0.load(Relaxed);
+            let hi = self.bounds[j].1.load(Relaxed);
+            if hi != 0 && phys_base < hi && span_end > lo {
+                return Err(InitError::OverlapsRegion { other: j });
+            }
+        }
+
+        // SAFETY: the caller upholds the backend's `try_init` contract for this
+        // span. On `Err` the backend guarantees it is untouched, and we skip the
+        // bounds stores below, so the region stays uninitialised and retryable.
+        unsafe { self.regions[idx].try_init(phys_base, virt_base, span_len, usable) }?;
+
+        self.bounds[idx].0.store(phys_base, Relaxed);
+        self.bounds[idx].1.store(span_end, Relaxed);
+        Ok(())
+    }
+
+    /// As [`try_init_at`](Self::try_init_at) but panic on any [`InitError`].
     ///
     /// Call once per region index, single-threaded, before any concurrent use.
     ///
     /// # Safety
     ///
     /// `idx < REGIONS`. The `(phys_base, virt_base, span_len, usable)` arguments
-    /// must satisfy the backend's [`RegionInit::init`] contract, and the spans of
-    /// distinct regions must be disjoint.
+    /// must satisfy the backend's [`RegionInit::try_init`] contract, and the spans
+    /// of distinct regions must be disjoint.
+    ///
+    /// # Panics
+    ///
+    /// If `idx >= REGIONS`, or if initialisation returns an [`InitError`].
     pub unsafe fn init_at(
         &self,
         idx: usize,
@@ -95,46 +174,11 @@ impl<const REGIONS: usize, A, S> RegionedAllocator<REGIONS, A, S> {
     ) where
         A: RegionInit,
     {
-        assert!(
-            idx < REGIONS,
-            "region index {idx} out of range (REGIONS={REGIONS})"
-        );
-        assert!(span_len > 0, "span_len must be > 0");
-        assert_eq!(
-            phys_base % self.base_frame.bytes(),
-            0,
-            "phys_base must be aligned to base_frame.bytes()"
-        );
-        assert_eq!(
-            span_len % self.base_frame.bytes(),
-            0,
-            "span_len must be a multiple of the base frame size"
-        );
-        let span_end = phys_base
-            .checked_add(span_len)
-            .expect("region span overflows the address space");
-
-        assert!(
-            self.bounds[idx].0.load(Relaxed) == 0 && self.bounds[idx].1.load(Relaxed) == 0,
-            "region {idx} initialised twice"
-        );
-        assert!(
-            (0..REGIONS).all(|j| {
-                if j == idx {
-                    return true;
-                }
-                let lo = self.bounds[j].0.load(Relaxed);
-                let hi = self.bounds[j].1.load(Relaxed);
-                hi == 0 || phys_base >= hi || span_end <= lo
-            }),
-            "region {idx} span [{phys_base:#x}, {span_end:#x}) overlaps another region"
-        );
-
-        // SAFETY: the caller upholds the backend's `init` contract for this span.
-        unsafe { self.regions[idx].init(phys_base, virt_base, span_len, usable) };
-
-        self.bounds[idx].0.store(phys_base, Relaxed);
-        self.bounds[idx].1.store(span_end, Relaxed);
+        // SAFETY: forwarded under the caller's trait-level guarantees.
+        match unsafe { self.try_init_at(idx, phys_base, virt_base, span_len, usable) } {
+            Ok(()) => {}
+            Err(e) => panic!("RegionedAllocator::init_at failed: {e:?}"),
+        }
     }
 
     /// Transition a reserved in-span range to free, routed to the owning region.
@@ -231,6 +275,16 @@ impl<const REGIONS: usize, A, S> RegionedAllocator<REGIONS, A, S> {
     #[cfg(any(feature = "stats", test))]
     pub(crate) fn regions(&self) -> impl ExactSizeIterator<Item = &A> {
         self.regions.iter().map(|r| &**r)
+    }
+
+    /// The recorded `(base, end)` routing span of region `idx`; `(0, 0)` marks an
+    /// uninitialised region. (Test only).
+    #[cfg(test)]
+    pub(crate) fn region_bounds(&self, idx: usize) -> (usize, usize) {
+        (
+            self.bounds[idx].0.load(Relaxed),
+            self.bounds[idx].1.load(Relaxed),
+        )
     }
 }
 

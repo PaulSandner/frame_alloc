@@ -35,6 +35,7 @@ mod implementations {
 pub use allocator::AllocError;
 #[cfg(any(feature = "stats", test))]
 pub use allocator::AllocatorStats;
+pub use allocator::InitError;
 pub use allocator::PhysRange;
 pub use allocator::PhysicalAllocator;
 pub use allocator::RegionInit;

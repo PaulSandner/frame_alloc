@@ -9,7 +9,7 @@ extern crate std;
 use crate::strategies::cpu_id::NoCpuId;
 use crate::tests::common::{N1, OwnedRegion};
 use crate::{
-    AllocError, AllocatorStats, BitmapBuddyAllocator, CpuId, PageSize, PhysRange,
+    AllocError, AllocatorStats, BitmapBuddyAllocator, CpuId, InitError, PageSize, PhysRange,
     PhysicalAllocator, RegionedAllocator,
 };
 use core::cell::Cell;
@@ -394,8 +394,7 @@ fn pad_cells_moves_each_element_exactly_once() {
 }
 
 #[test]
-#[should_panic(expected = "initialised twice")]
-fn init_at_double_init_panics() {
+fn init_at_double_init_errors() {
     let bytes = 32 * BASE.bytes();
     let r = OwnedRegion::new(bytes, max_block());
     let alloc: Regioned = RegionedAllocator::new(
@@ -407,14 +406,16 @@ fn init_at_double_init_panics() {
         len: bytes,
     }];
     unsafe {
-        alloc.init_at(0, r.addr(), r.addr() as *mut u8, bytes, &usable);
-        alloc.init_at(0, r.addr(), r.addr() as *mut u8, bytes, &usable);
+        alloc
+            .try_init_at(0, r.addr(), r.addr() as *mut u8, bytes, &usable)
+            .expect("first init");
+        let e = alloc.try_init_at(0, r.addr(), r.addr() as *mut u8, bytes, &usable);
+        assert_eq!(e, Err(InitError::AlreadyInitialized));
     }
 }
 
 #[test]
-#[should_panic(expected = "overlaps another region")]
-fn init_at_overlapping_spans_panic() {
+fn init_at_overlapping_spans_errors() {
     let bytes = 32 * BASE.bytes();
     let r = OwnedRegion::new(bytes, max_block());
     let alloc: Regioned = RegionedAllocator::new(
@@ -422,17 +423,20 @@ fn init_at_overlapping_spans_panic() {
         [const { BitmapBuddyAllocator::<ORDERS>::new(BASE) }; REGIONS],
     );
     unsafe {
-        alloc.init_at(
-            0,
-            r.addr(),
-            r.addr() as *mut u8,
-            bytes,
-            &[PhysRange {
-                base: r.addr(),
-                len: bytes,
-            }],
-        );
-        alloc.init_at(
+        alloc
+            .try_init_at(
+                0,
+                r.addr(),
+                r.addr() as *mut u8,
+                bytes,
+                &[PhysRange {
+                    base: r.addr(),
+                    len: bytes,
+                }],
+            )
+            .expect("first init");
+        // Region 1's span overlaps region 0 exactly; the reported `other` is 0.
+        let e = alloc.try_init_at(
             1,
             r.addr(),
             r.addr() as *mut u8,
@@ -442,6 +446,7 @@ fn init_at_overlapping_spans_panic() {
                 len: bytes,
             }],
         );
+        assert_eq!(e, Err(InitError::OverlapsRegion { other: 0 }));
     }
 }
 
@@ -475,38 +480,39 @@ fn init_at_out_of_range_panics() {
 }
 
 #[test]
-#[should_panic(expected = "span_len must be > 0")]
-fn init_at_zero_span_panics() {
+fn init_at_zero_span_errors() {
     let r = OwnedRegion::new(32 * BASE.bytes(), max_block());
     let alloc: Regioned = RegionedAllocator::new(
         BASE,
         [const { BitmapBuddyAllocator::<ORDERS>::new(BASE) }; REGIONS],
     );
-    unsafe { alloc.init_at(0, r.addr(), r.addr() as *mut u8, 0, &[]) };
+    let e = unsafe { alloc.try_init_at(0, r.addr(), r.addr() as *mut u8, 0, &[]) };
+    assert_eq!(e, Err(InitError::InvalidSpan));
+    // The failed attempt left region 0 uninitialised and retryable.
+    assert_eq!(alloc.region_bounds(0), (0, 0));
 }
 
 #[test]
-#[should_panic(expected = "span_len must be a multiple of the base frame size")]
-fn init_at_unaligned_span_panics() {
+fn init_at_unaligned_span_errors() {
     let r = OwnedRegion::new(32 * BASE.bytes(), max_block());
     let alloc: Regioned = RegionedAllocator::new(
         BASE,
         [const { BitmapBuddyAllocator::<ORDERS>::new(BASE) }; REGIONS],
     );
     // One byte past a whole number of base frames.
-    unsafe { alloc.init_at(0, r.addr(), r.addr() as *mut u8, BASE.bytes() + 1, &[]) };
+    let e = unsafe { alloc.try_init_at(0, r.addr(), r.addr() as *mut u8, BASE.bytes() + 1, &[]) };
+    assert_eq!(e, Err(InitError::InvalidSpan));
 }
 
 #[test]
-#[should_panic(expected = "phys_base must be aligned to base_frame.bytes()")]
-fn init_at_unaligned_base_panics() {
+fn init_at_unaligned_base_errors() {
     let r = OwnedRegion::new(32 * BASE.bytes(), max_block());
     let alloc: Regioned = RegionedAllocator::new(
         BASE,
         [const { BitmapBuddyAllocator::<ORDERS>::new(BASE) }; REGIONS],
     );
-    unsafe {
-        alloc.init_at(
+    let e = unsafe {
+        alloc.try_init_at(
             0,
             r.addr() + 1,
             r.addr() as *mut u8,
@@ -517,6 +523,39 @@ fn init_at_unaligned_base_panics() {
             }],
         )
     };
+    assert_eq!(
+        e,
+        Err(InitError::Misaligned {
+            required: BASE.bytes()
+        })
+    );
+}
+
+#[test]
+fn init_at_err_leaves_region_retryable() {
+    // A failed try_init_at leaves the region uninitialised (bounds 0,0) and a
+    // corrected retry succeeds.
+    let bytes = 32 * BASE.bytes();
+    let r = OwnedRegion::new(bytes, max_block());
+    let alloc: Regioned = RegionedAllocator::new(
+        BASE,
+        [const { BitmapBuddyAllocator::<ORDERS>::new(BASE) }; REGIONS],
+    );
+    let usable = [PhysRange {
+        base: r.addr(),
+        len: bytes,
+    }];
+
+    // Misaligned span_len rejects before the region records any bounds.
+    let bad = unsafe { alloc.try_init_at(0, r.addr(), r.addr() as *mut u8, bytes + 1, &usable) };
+    assert_eq!(bad, Err(InitError::InvalidSpan));
+    assert_eq!(alloc.region_bounds(0), (0, 0));
+
+    // Corrected retry over the same region index succeeds.
+    let ok = unsafe { alloc.try_init_at(0, r.addr(), r.addr() as *mut u8, bytes, &usable) };
+    assert_eq!(ok, Ok(()));
+    assert_eq!(alloc.region_bounds(0), (r.addr(), r.addr() + bytes));
+    assert!(alloc.alloc_in_region(0, BASE, N1).is_ok());
 }
 
 #[test]

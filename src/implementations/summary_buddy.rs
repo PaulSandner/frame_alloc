@@ -1,5 +1,5 @@
 use crate::allocator::PhysRange;
-use crate::{AllocError, PageSize, PhysicalAllocator, RegionInit};
+use crate::{AllocError, InitError, PageSize, PhysicalAllocator, RegionInit};
 use core::marker::PhantomData;
 use core::num::NonZeroUsize;
 use core::ptr;
@@ -60,6 +60,19 @@ const fn alloc_bitmap_words_for(
         k += 1;
     }
     total
+}
+
+/// Validated initialisation parameters produced by [`SummaryBuddyAllocator::validate`]
+/// and consumed by [`SummaryBuddyAllocator::commit`]. Carrying it separates the
+/// pure validation from the infallible mutation so that a rejected `try_init`
+/// never touches allocator state.
+struct InitPlan {
+    /// Total base frames spanned by `[phys_base, phys_base + span_len)`.
+    total_frames: usize,
+    /// Index into `usable` of the range that hosts the bitmap.
+    host_idx: usize,
+    /// Frames carved from the host range for the bitmap.
+    reserved_frames: usize,
 }
 
 /// A lock-free, bitmap-only buddy allocator with a two-level summary bitmap
@@ -163,90 +176,121 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
         (phys_base, real_base - phys_base + real_len)
     }
 
-    /// Internal function behind [`RegionInit::init`](RegionInit::init). The bitmap is carved
-    /// from the first usable range large enough to hold it; the remainder of that
-    /// range stays allocatable. Holes between usable ranges stay reserved.
+    /// Pure validation behind [`RegionInit::try_init`](RegionInit::try_init):
+    /// check every argument and locate the bitmap host without mutating any
+    /// allocator state. On success it returns an [`InitPlan`] for
+    /// [`commit`](Self::commit); on failure the allocator is untouched.
     ///
-    /// `phys_base` is a pure coordinate origin: it must be max-block-aligned but
-    /// need not itself be usable RAM (a phantom prefix is never freed).
+    /// The bitmap is carved from the first usable range large enough to hold it;
+    /// the remainder of that range stays allocatable. Holes between usable ranges
+    /// stay reserved. `phys_base` is a pure coordinate origin: it must be
+    /// max-block-aligned but need not itself be usable RAM.
     ///
-    /// # Safety
+    /// # Errors
     ///
-    /// See [`RegionInit::init`](RegionInit::init). `virt_base` must carry
-    /// valid provenance over the span and point to ≥ `total_frames * frame_bytes`
-    /// exclusively-owned bytes; call once, single-threaded, before any concurrent
-    /// allocation.
-    unsafe fn init_impl(
+    /// See [`RegionInit::try_init`](RegionInit::try_init). This implementation
+    /// reports the stronger `max_page` alignment on `phys_base` and the
+    /// [`AtomicUsize`] alignment on `virt_base` via [`InitError::Misaligned`].
+    fn validate(
         &self,
         phys_base: usize,
         virt_base: *mut u8,
         span_len: usize,
         usable: &[PhysRange],
-    ) {
+    ) -> Result<InitPlan, InitError> {
         let frame_bytes = self.base_frame.bytes();
 
-        assert_eq!(
-            span_len % frame_bytes,
-            0,
-            "span_len must be a multiple of the base frame size"
-        );
+        if !self.bitmap.load(Relaxed).is_null() {
+            return Err(InitError::AlreadyInitialized);
+        }
+
+        if span_len == 0 || !span_len.is_multiple_of(frame_bytes) {
+            return Err(InitError::InvalidSpan);
+        }
         let total_frames = span_len / frame_bytes;
-        assert!(total_frames > 0, "total_frames must be > 0");
-        assert_eq!(
-            phys_base % frame_bytes,
-            0,
-            "phys_base must be aligned to base_frame.bytes()"
-        );
-        assert_eq!(
-            phys_base % self.max_page.bytes(),
-            0,
-            "phys_base must be aligned to max_page; a returned page (≤ max_page) is \
-               then naturally aligned per the PhysicalAllocator contract"
-        );
-        assert_eq!(
-            virt_base.align_offset(align_of::<AtomicUsize>()),
-            0,
-            "virt_base must be aligned to align_of::<AtomicUsize>()"
-        );
-        assert!(
-            self.bitmap.load(Relaxed).is_null(),
-            "allocator already initialised"
-        );
+
+        if !phys_base.is_multiple_of(frame_bytes) {
+            return Err(InitError::Misaligned {
+                required: frame_bytes,
+            });
+        }
+        // `phys_base` aligned to max_page so a returned page (≤ max_page) is
+        // naturally aligned per the PhysicalAllocator contract.
+        if !phys_base.is_multiple_of(self.max_page.bytes()) {
+            return Err(InitError::Misaligned {
+                required: self.max_page.bytes(),
+            });
+        }
+        if virt_base.align_offset(align_of::<AtomicUsize>()) != 0 {
+            return Err(InitError::Misaligned {
+                required: align_of::<AtomicUsize>(),
+            });
+        }
 
         let span_end = phys_base
             .checked_add(total_frames * frame_bytes)
-            .expect("phys_base + span_len overflows usize");
+            .ok_or(InitError::InvalidSpan)?;
         let mut prev_end = phys_base;
-        for r in usable {
-            assert!(r.len > 0, "usable range must be non-empty");
-            assert_eq!(
-                r.base % frame_bytes,
-                0,
-                "usable range base must be aligned to base_frame.bytes()"
-            );
-            assert_eq!(
-                r.len % frame_bytes,
-                0,
-                "usable range len must be a multiple of base_frame.bytes()"
-            );
-            assert!(
-                r.base >= prev_end,
-                "usable ranges must be sorted ascending and non-overlapping"
-            );
-            let r_end = r.base.checked_add(r.len).expect("usable range overflows");
-            assert!(r_end <= span_end, "usable range falls outside the span");
+        for (index, r) in usable.iter().enumerate() {
+            if r.len == 0
+                || !r.base.is_multiple_of(frame_bytes)
+                || !r.len.is_multiple_of(frame_bytes)
+                || r.base < prev_end
+            {
+                return Err(InitError::InvalidUsable { index });
+            }
+            let r_end = r
+                .base
+                .checked_add(r.len)
+                .ok_or(InitError::InvalidUsable { index })?;
+            if r_end > span_end {
+                return Err(InitError::InvalidUsable { index });
+            }
             prev_end = r_end;
         }
 
         let bitmap_words = alloc_bitmap_words_for(total_frames, ORDERS, G::SUMMARY_MIN_L1_WORDS);
         let bitmap_bytes = bitmap_words * size_of::<usize>();
         let reserved = bitmap_bytes.div_ceil(frame_bytes);
+        let required_bytes = reserved * frame_bytes;
 
         // Find the first usable range that can host the bitmap.
         let host_idx = usable
             .iter()
-            .position(|r| r.len >= reserved * frame_bytes)
-            .expect("pool too small: no usable range large enough to host the bitmap");
+            .position(|r| r.len >= required_bytes)
+            .ok_or(InitError::MetadataWontFit { required_bytes })?;
+
+        Ok(InitPlan {
+            total_frames,
+            host_idx,
+            reserved_frames: reserved,
+        })
+    }
+
+    /// Infallible commit behind [`RegionInit::try_init`](RegionInit::try_init):
+    /// publish the metadata and register the usable frames from a validated
+    /// [`InitPlan`]. This is the first and only mutation of allocator state.
+    ///
+    /// # Safety
+    ///
+    /// `plan` must have come from [`validate`](Self::validate) with the same
+    /// `phys_base`/`virt_base`/`usable`. `virt_base` must carry valid provenance
+    /// over the span and point to ≥ `total_frames * frame_bytes` exclusively-owned
+    /// bytes; call once, single-threaded, before any concurrent allocation.
+    unsafe fn commit(
+        &self,
+        phys_base: usize,
+        virt_base: *mut u8,
+        usable: &[PhysRange],
+        plan: InitPlan,
+    ) {
+        let frame_bytes = self.base_frame.bytes();
+        let InitPlan {
+            total_frames,
+            host_idx,
+            reserved_frames: reserved,
+        } = plan;
+
         let bitmap_phys = usable[host_idx].base;
         // SAFETY: `bitmap_phys` is in-span, so the offset is within the mapping.
         let bitmap_virt = unsafe { virt_base.add(bitmap_phys - phys_base) };
@@ -274,7 +318,11 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
             self.summary_lens[k].store(words, Relaxed);
             off += words;
         }
-        debug_assert_eq!(off, bitmap_words, "bitmap layout size mismatch");
+        debug_assert_eq!(
+            off,
+            alloc_bitmap_words_for(total_frames, ORDERS, G::SUMMARY_MIN_L1_WORDS),
+            "bitmap layout size mismatch"
+        );
 
         self.base_phys.store(phys_base, Relaxed);
         self.total_frames.store(total_frames, Relaxed);
@@ -927,14 +975,18 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
 }
 
 unsafe impl<const ORDERS: usize, G: GateConfig> RegionInit for SummaryBuddyAllocator<ORDERS, G> {
-    unsafe fn init(
+    unsafe fn try_init(
         &self,
         phys_base: usize,
         virt_base: *mut u8,
         span_len: usize,
         usable: &[PhysRange],
-    ) {
-        unsafe { self.init_impl(phys_base, virt_base, span_len, usable) };
+    ) -> Result<(), InitError> {
+        let plan = self.validate(phys_base, virt_base, span_len, usable)?;
+        // SAFETY: `plan` came from `validate` with these same arguments; the
+        // caller upholds the trait-level provenance/ownership/once contract.
+        unsafe { self.commit(phys_base, virt_base, usable, plan) };
+        Ok(())
     }
 
     unsafe fn add_usable(&self, base: usize, len: usize) {

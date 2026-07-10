@@ -102,7 +102,7 @@ pub use regioned::Regioned1;
 mod regioned {
     use core::num::NonZeroUsize;
     use frame_alloc::{
-        AllocError, AllocatorStats, PageSize, PhysRange, PhysicalAllocator, RegionInit,
+        AllocError, AllocatorStats, InitError, PageSize, PhysRange, PhysicalAllocator, RegionInit,
         RegionedAllocator,
     };
 
@@ -115,16 +115,19 @@ mod regioned {
     }
 
     unsafe impl<A: RegionInit> RegionInit for Regioned1<A> {
-        unsafe fn init(
+        unsafe fn try_init(
             &self,
             phys_base: usize,
             virt_base: *mut u8,
             span_len: usize,
             usable: &[PhysRange],
-        ) {
+        ) -> Result<(), InitError> {
             // SAFETY: forwarded verbatim under the caller's `RegionInit` guarantees;
             // the lone region owns the whole span.
-            unsafe { self.0.init_at(0, phys_base, virt_base, span_len, usable) };
+            unsafe {
+                self.0
+                    .try_init_at(0, phys_base, virt_base, span_len, usable)
+            }
         }
 
         unsafe fn add_usable(&self, base: usize, len: usize) {

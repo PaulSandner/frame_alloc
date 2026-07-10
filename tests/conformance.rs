@@ -19,7 +19,7 @@ mod common;
 
 use common::{N1, OwnedRegion, PS_64, PS_256, Regioned1, TestProvenance, n};
 use frame_alloc::{
-    AllocError, AllocatorStats, BitmapBuddyAllocator, DepotAllocator, FreeListAllocator,
+    AllocError, AllocatorStats, BitmapBuddyAllocator, DepotAllocator, FreeListAllocator, InitError,
     ListBuddyAllocator, MagazineAllocator, NoCpuId, PageSize, PhysRange, PhysicalAllocator,
     RegionInit, SummaryBuddyAllocator,
 };
@@ -128,6 +128,32 @@ macro_rules! conformance_suite {
             fn oversized_request_errors() {
                 pool!(a, _region, 8);
                 assert!(a.allocate_physical(PS_64, n(1 << 40)).is_err());
+            }
+
+            #[test]
+            fn init_err_leaves_allocator_retryable() {
+                // A failed `try_init` leaves the allocator in its valid empty
+                // state; a corrected retry succeeds and serves memory.
+                let fs = PS_64.bytes();
+                let frames = 16;
+                let region = OwnedRegion::new(fs * frames, PS_256.bytes());
+                let a = ($make)(PS_64);
+
+                // phys_base + 1 is not base-frame aligned — a checkable failure.
+                let bad = unsafe {
+                    a.try_init_region(region.addr() + 1, region.as_mut_ptr(), fs * frames)
+                };
+                assert!(
+                    matches!(bad, Err(InitError::Misaligned { .. })),
+                    "expected Misaligned, got {bad:?}"
+                );
+
+                // Untouched: the once was not consumed, so a corrected retry works.
+                let ok =
+                    unsafe { a.try_init_region(region.addr(), region.as_mut_ptr(), fs * frames) };
+                assert_eq!(ok, Ok(()));
+                let p = a.allocate_physical(PS_64, N1).expect("alloc after retry");
+                unsafe { a.deallocate_physical(PS_64, N1, p) };
             }
 
             #[test]

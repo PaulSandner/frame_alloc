@@ -1,8 +1,8 @@
 use crate::util::cache::CachePadded;
 use crate::util::lock::Lock;
 use crate::{
-    AllocError, InterruptControl, NoInterruptControl, PageSize, PhysRange, PhysicalAllocator,
-    Provenance, RegionInit,
+    AllocError, InitError, InterruptControl, NoInterruptControl, PageSize, PhysRange,
+    PhysicalAllocator, Provenance, RegionInit,
 };
 use core::marker::PhantomData;
 use core::num::NonZeroUsize;
@@ -160,50 +160,60 @@ impl<const ORDERS: usize, P: Provenance, I: InterruptControl> ListBuddyAllocator
         }
     }
 
-    /// Internal function behind [`RegionInit::init`](RegionInit::init).
-    unsafe fn init_impl(&self, phys_base: usize, span_len: usize, usable: &[PhysRange]) {
+    /// Internal function behind [`RegionInit::try_init`](RegionInit::try_init).
+    ///
+    /// All arguments are validated before the first `add_region` mutation, so on
+    /// `Err` the allocator is untouched and the call may be retried.
+    ///
+    /// # Errors
+    ///
+    /// See [`RegionInit::try_init`](RegionInit::try_init). Nodes live in free
+    /// frames rather than a carved bitmap, so this backend never reports
+    /// [`InitError::MetadataWontFit`].
+    unsafe fn init_impl(
+        &self,
+        phys_base: usize,
+        span_len: usize,
+        usable: &[PhysRange],
+    ) -> Result<(), InitError> {
         let frame_bytes = self.base.bytes();
 
-        assert_eq!(
-            span_len % frame_bytes,
-            0,
-            "span_len must be a multiple of the base frame size"
-        );
+        if span_len == 0 || !span_len.is_multiple_of(frame_bytes) {
+            return Err(InitError::InvalidSpan);
+        }
         let total_frames = span_len / frame_bytes;
-        assert!(total_frames > 0, "total_frames must be > 0");
-        assert_eq!(
-            phys_base % frame_bytes,
-            0,
-            "phys_base must be aligned to base_frame.bytes()"
-        );
+
+        if !phys_base.is_multiple_of(frame_bytes) {
+            return Err(InitError::Misaligned {
+                required: frame_bytes,
+            });
+        }
 
         let span_end = phys_base
             .checked_add(total_frames * frame_bytes)
-            .expect("phys_base + span_len overflows usize");
+            .ok_or(InitError::InvalidSpan)?;
         let mut prev_end = phys_base;
-        for r in usable {
-            assert!(r.len > 0, "usable range must be non-empty");
-            assert_eq!(
-                r.base % frame_bytes,
-                0,
-                "usable range base must be aligned to base_frame.bytes()"
-            );
-            assert_eq!(
-                r.len % frame_bytes,
-                0,
-                "usable range len must be a multiple of base_frame.bytes()"
-            );
-            assert!(
-                r.base >= prev_end,
-                "usable ranges must be sorted ascending and non-overlapping"
-            );
-            let r_end = r.base.checked_add(r.len).expect("usable range overflows");
-            assert!(r_end <= span_end, "usable range falls outside the span");
+        for (index, r) in usable.iter().enumerate() {
+            if r.len == 0
+                || !r.base.is_multiple_of(frame_bytes)
+                || !r.len.is_multiple_of(frame_bytes)
+                || r.base < prev_end
+            {
+                return Err(InitError::InvalidUsable { index });
+            }
+            let r_end = r
+                .base
+                .checked_add(r.len)
+                .ok_or(InitError::InvalidUsable { index })?;
+            if r_end > span_end {
+                return Err(InitError::InvalidUsable { index });
+            }
             prev_end = r_end;
         }
         for r in usable {
             unsafe { self.add_region(r.base, r.len) };
         }
+        Ok(())
     }
 
     /// Register the region `[base, base + len)` as free memory.
@@ -515,7 +525,7 @@ impl<const ORDERS: usize, P: Provenance, I: InterruptControl> ListBuddyAllocator
 unsafe impl<const ORDERS: usize, P: Provenance, I: InterruptControl> RegionInit
     for ListBuddyAllocator<ORDERS, P, I>
 {
-    unsafe fn init(
+    unsafe fn try_init(
         &self,
         phys_base: usize,
         // Provenance is sourced per-frame from `P::create`, so the mapping
@@ -523,10 +533,8 @@ unsafe impl<const ORDERS: usize, P: Provenance, I: InterruptControl> RegionInit
         _virt_base: *mut u8,
         span_len: usize,
         usable: &[PhysRange],
-    ) {
-        unsafe {
-            self.init_impl(phys_base, span_len, usable);
-        }
+    ) -> Result<(), InitError> {
+        unsafe { self.init_impl(phys_base, span_len, usable) }
     }
 
     unsafe fn add_usable(&self, base: usize, len: usize) {

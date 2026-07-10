@@ -165,15 +165,18 @@ unsafe impl<
 unsafe impl<A: RegionInit, S, const SLOTS: usize, const CAP: usize, I: InterruptControl> RegionInit
     for MagazineAllocator<A, S, SLOTS, CAP, I>
 {
-    unsafe fn init(
+    unsafe fn try_init(
         &self,
         phys_base: usize,
         virt_base: *mut u8,
         span_len: usize,
         usable: &[crate::allocator::PhysRange],
-    ) {
+    ) -> Result<(), crate::InitError> {
         // SAFETY: forwarded unchanged to the backend.
-        unsafe { self.backend.init(phys_base, virt_base, span_len, usable) };
+        unsafe {
+            self.backend
+                .try_init(phys_base, virt_base, span_len, usable)
+        }
     }
 
     unsafe fn add_usable(&self, base: usize, len: usize) {

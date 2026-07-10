@@ -1,5 +1,5 @@
 use crate::allocator::PhysRange;
-use crate::{AllocError, PageSize, PhysicalAllocator, RegionInit};
+use crate::{AllocError, InitError, PageSize, PhysicalAllocator, RegionInit};
 use core::num::NonZeroUsize;
 use core::ptr;
 use core::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
@@ -120,16 +120,24 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
         (phys_base, real_base - phys_base + real_len)
     }
 
-    /// Internal function behind [`RegionInit::init`](RegionInit::init). The bitmap is carved
-    /// from the first usable range large enough to hold it; the remainder of that
-    /// range stays allocatable. Holes between usable ranges stay reserved.
+    /// Internal function behind [`RegionInit::try_init`](RegionInit::try_init). The
+    /// bitmap is carved from the first usable range large enough to hold it; the
+    /// remainder of that range stays allocatable. Holes between usable ranges stay
+    /// reserved.
+    ///
+    /// Every argument is validated before the first mutation (the bitmap zeroing),
+    /// so on `Err` the allocator is untouched and the call may be retried.
     ///
     /// `phys_base` is a pure coordinate origin: it must be max-block-aligned but
     /// need not itself be usable RAM (a phantom prefix is never freed).
     ///
+    /// # Errors
+    ///
+    /// See [`RegionInit::try_init`](RegionInit::try_init).
+    ///
     /// # Safety
     ///
-    /// See [`RegionInit::init`](RegionInit::init). `virt_base` must carry
+    /// See [`RegionInit::try_init`](RegionInit::try_init). `virt_base` must carry
     /// valid provenance over the span and point to ≥ `total_frames * frame_bytes`
     /// exclusively-owned bytes; call once, single-threaded, before any concurrent
     /// allocation.
@@ -139,71 +147,68 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
         virt_base: *mut u8,
         span_len: usize,
         usable: &[PhysRange],
-    ) {
+    ) -> Result<(), InitError> {
         let frame_bytes = self.base_frame.bytes();
 
-        assert_eq!(
-            span_len % frame_bytes,
-            0,
-            "span_len must be a multiple of the base frame size"
-        );
+        if !self.bitmap.load(Relaxed).is_null() {
+            return Err(InitError::AlreadyInitialized);
+        }
+
+        if span_len == 0 || !span_len.is_multiple_of(frame_bytes) {
+            return Err(InitError::InvalidSpan);
+        }
         let total_frames = span_len / frame_bytes;
-        assert!(total_frames > 0, "total_frames must be > 0");
-        assert_eq!(
-            phys_base % frame_bytes,
-            0,
-            "phys_base must be aligned to base_frame.bytes()"
-        );
-        assert_eq!(
-            phys_base % self.max_page.bytes(),
-            0,
-            "phys_base must be aligned to max_page; a returned page (≤ max_page) is \
-               then naturally aligned per the PhysicalAllocator contract"
-        );
-        assert_eq!(
-            virt_base.align_offset(align_of::<AtomicUsize>()),
-            0,
-            "virt_base must be aligned to align_of::<AtomicUsize>()"
-        );
-        assert!(
-            self.bitmap.load(Relaxed).is_null(),
-            "allocator already initialised"
-        );
+
+        if !phys_base.is_multiple_of(frame_bytes) {
+            return Err(InitError::Misaligned {
+                required: frame_bytes,
+            });
+        }
+        // `phys_base` aligned to max_page so a returned page (≤ max_page) is
+        // naturally aligned per the PhysicalAllocator contract.
+        if !phys_base.is_multiple_of(self.max_page.bytes()) {
+            return Err(InitError::Misaligned {
+                required: self.max_page.bytes(),
+            });
+        }
+        if virt_base.align_offset(align_of::<AtomicUsize>()) != 0 {
+            return Err(InitError::Misaligned {
+                required: align_of::<AtomicUsize>(),
+            });
+        }
 
         let span_end = phys_base
             .checked_add(total_frames * frame_bytes)
-            .expect("phys_base + span_len overflows usize");
+            .ok_or(InitError::InvalidSpan)?;
         let mut prev_end = phys_base;
-        for r in usable {
-            assert!(r.len > 0, "usable range must be non-empty");
-            assert_eq!(
-                r.base % frame_bytes,
-                0,
-                "usable range base must be aligned to base_frame.bytes()"
-            );
-            assert_eq!(
-                r.len % frame_bytes,
-                0,
-                "usable range len must be a multiple of base_frame.bytes()"
-            );
-            assert!(
-                r.base >= prev_end,
-                "usable ranges must be sorted ascending and non-overlapping"
-            );
-            let r_end = r.base.checked_add(r.len).expect("usable range overflows");
-            assert!(r_end <= span_end, "usable range falls outside the span");
+        for (index, r) in usable.iter().enumerate() {
+            if r.len == 0
+                || !r.base.is_multiple_of(frame_bytes)
+                || !r.len.is_multiple_of(frame_bytes)
+                || r.base < prev_end
+            {
+                return Err(InitError::InvalidUsable { index });
+            }
+            let r_end = r
+                .base
+                .checked_add(r.len)
+                .ok_or(InitError::InvalidUsable { index })?;
+            if r_end > span_end {
+                return Err(InitError::InvalidUsable { index });
+            }
             prev_end = r_end;
         }
 
         let bitmap_words = alloc_bitmap_words_for(total_frames, ORDERS);
         let bitmap_bytes = bitmap_words * size_of::<usize>();
         let reserved = bitmap_bytes.div_ceil(frame_bytes);
+        let required_bytes = reserved * frame_bytes;
 
         // Find the first usable range that can host the bitmap.
         let host_idx = usable
             .iter()
-            .position(|r| r.len >= reserved * frame_bytes)
-            .expect("pool too small: no usable range large enough to host the bitmap");
+            .position(|r| r.len >= required_bytes)
+            .ok_or(InitError::MetadataWontFit { required_bytes })?;
         let bitmap_phys = usable[host_idx].base;
         // SAFETY: `bitmap_phys` is in-span, so the offset is within the mapping.
         let bitmap_virt = unsafe { virt_base.add(bitmap_phys - phys_base) };
@@ -240,6 +245,7 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
                 unsafe { self.add_region(base, len) };
             }
         }
+        Ok(())
     }
 
     /// Register `[base, base + len)` as free memory.
@@ -696,14 +702,14 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
 }
 
 unsafe impl<const ORDERS: usize> RegionInit for BitmapBuddyAllocator<ORDERS> {
-    unsafe fn init(
+    unsafe fn try_init(
         &self,
         phys_base: usize,
         virt_base: *mut u8,
         span_len: usize,
         usable: &[PhysRange],
-    ) {
-        unsafe { self.init_impl(phys_base, virt_base, span_len, usable) };
+    ) -> Result<(), InitError> {
+        unsafe { self.init_impl(phys_base, virt_base, span_len, usable) }
     }
 
     unsafe fn add_usable(&self, base: usize, len: usize) {
