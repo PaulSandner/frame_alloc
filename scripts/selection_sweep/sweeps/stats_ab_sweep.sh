@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Stats-feature overhead A/B (write-up plan §7.2).
+# Stats-feature overhead.
 #
 # Every timed dataset is collected with `--features stats`, which gates the
 # per-operation counters and fragmentation accounting in all backends and
@@ -24,10 +24,6 @@
 #   bench -> benches/data/stats_overhead/<machine>.{stats,nostats}.p<N>.csv
 #   meta  -> benches/data/stats_overhead/<machine>.meta.json
 #   plot  -> figures/stats_overhead/   (stats_overhead.py: table + bar figure)
-#
-# This run is TIMED, so — unlike the frag runs — BENCH_ALLOW_UNSTABLE_CPU must
-# NOT be set: the standard preflight (pinned CPUs, performance governor, no
-# turbo) is required.
 #
 # Before running:
 #   echo 1 | sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo

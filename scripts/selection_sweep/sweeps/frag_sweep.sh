@@ -142,8 +142,7 @@ run_sens() {
     echo "== selection_sweep fragmentation SENSITIVITY run -> $sens_csv =="
     mkdir -p "$DATA"
 
-    # Shared sens grid — overrides the canonical top-of-file exports. Untimed and
-    # single-threaded, so an unstable CPU is tolerated (as in the base run).
+    # Shared sens grid — overrides the canonical top-of-file exports.
     export SEL_POOLS="65536,262144"
     export SEL_UTIL_PEAK="70,90,95"
     export SEL_UTIL_CYCLES="0"
