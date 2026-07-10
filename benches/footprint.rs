@@ -245,7 +245,6 @@ mod imp {
         let managed = a.total_bytes();
         let in_pool = (pool * BASE_BYTES).saturating_sub(managed);
         let largest = a.largest_free_bytes() / BASE_BYTES;
-        drop(a);
         drop(r);
         (span, managed, in_pool, largest)
     }
@@ -281,7 +280,6 @@ mod imp {
         let managed = a.total_bytes();
         let in_pool = (pool * BASE_BYTES).saturating_sub(managed);
         let largest = a.largest_free_bytes() / BASE_BYTES;
-        drop(a);
         drop(r);
         (span, managed, in_pool, largest)
     }
