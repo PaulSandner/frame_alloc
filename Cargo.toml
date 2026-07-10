@@ -44,6 +44,10 @@ name = "micro_regioned"
 harness = false
 
 [[bench]]
+name = "regioned_sweep"
+harness = false
+
+[[bench]]
 name = "footprint"
 harness = false
 
