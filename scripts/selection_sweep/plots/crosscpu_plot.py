@@ -19,24 +19,17 @@ Figures:
   workload_health/<mix>[_pX_uY]_<machine>
       Valid reps, operation success, achieved fill, huge success, and the
       achieved-vs-target cross-CPU diagonal.
-  side_effects/<mix>[_pX_uY]_<machine>
-      Cache footprint and fragmentation vs cross-CPU handoff rate.
 """
 import sys
-from math import nan
 from pathlib import Path
 
 from common import (
-    MAX_TARGET_FILL_ERROR_PP, MIN_OPERATION_SUCCESS_PCT, PERF_METRICS,
-    SIDE_METRICS, candidate_color, candidate_label, candidate_line,
-    candidate_sort_key, cellval, distinct, draw_candidate_split_cell, finish,
-    fmt_num, grade_proxies, graded_cell, instant_floor_ns, load,
-    matching_rows, plot_graded, prepare_output_dir, safe_num,
-    text_color_for, winner_candidates, winner_value_label,
+    MIN_OPERATION_SUCCESS_PCT, PERF_METRICS,
+    candidate_color, candidate_label, candidate_line, candidate_sort_key,
+    cellval, distinct, finish, fmt_num, grade_proxies, graded_cell,
+    instant_floor_ns, load, plot_graded, plt, prepare_output_dir,
+    render_winner_map, safe_num, status_valid_pct,
 )
-import matplotlib.pyplot as plt
-import numpy as np
-from matplotlib.colors import BoundaryNorm, ListedColormap
 
 MIX_ORDER = ("base", "kernel", "huge")
 
@@ -83,15 +76,6 @@ def cross_candidates(rows, machine, mix, pool, util):
     return sorted(cs, key=candidate_sort_key)
 
 
-def candidate_has_metric(context_rows, metric, cand):
-    alloc, wrapper = cand
-    return any(
-        r.get(metric) is not None
-        for r in context_rows
-        if r.get("alloc") == alloc and r.get("wrapper") == wrapper
-    )
-
-
 def cross_pin(machine, mix, pool, util, cross, thread=None, cls=None):
     pin = dict(machine=machine, mix=mix, pool_frames=pool, util_peak_pct=util,
                cross_cpu=cross)
@@ -111,13 +95,6 @@ def tag_for_cross(rows, machines, machine, mix, pool, util):
     if len(machines) > 1:
         parts.append(str(machine))
     return "_".join(parts)
-
-
-def status_valid_pct(rows, **pin):
-    matched, _ = matching_rows(rows, quality="all", **pin)
-    if not matched:
-        return nan
-    return 100.0 * sum(bool(r.get("_status_ok")) for r in matched) / len(matched)
 
 
 def fig_cross_sensitivity(rows, machine, mix, pool, util, out):
@@ -182,71 +159,19 @@ def fig_winner_map(rows, machine, mix, pool, util, out):
     if not crosses or not threads or not cs:
         print(f"skip {out} - no data")
         return
-    floor_ns = instant_floor_ns(rows, machine)
-
-    cmap = ListedColormap([candidate_color(c) for c in cs])
-    cmap.set_bad("#e6e6e6")
-    norm = BoundaryNorm(np.arange(-0.5, len(cs) + 0.5, 1), cmap.N)
-    fig, axes = plt.subplots(len(PERF_METRICS), 1,
-                             figsize=(6.9, 2.15 * len(PERF_METRICS) + 1.0),
-                             squeeze=False)
-    for ri, (label, cls, metric, unit, higher, _) in enumerate(PERF_METRICS):
-        ax = axes[ri][0]
-        grid = np.full((len(crosses), len(threads)), nan)
-        winners = [[[] for _ in threads] for _ in crosses]
-        values = [[nan for _ in threads] for _ in crosses]
-        for yi, cross in enumerate(crosses):
-            for xi, thread in enumerate(threads):
-                pin = cross_pin(machine, mix, pool, util, cross, thread)
-                cell_winners, value = winner_candidates(
-                    rows, cs, metric, cls, higher, pin)
-                if not cell_winners:
-                    continue
-                winners[yi][xi] = cell_winners
-                grid[yi][xi] = cs.index(cell_winners[0])
-                values[yi][xi] = value
-        ax.imshow(grid, cmap=cmap, norm=norm, aspect="auto",
-                  interpolation="nearest")
-        ax.set_xticks(range(len(threads)))
-        ax.set_xticklabels([int(t) for t in threads])
-        ax.set_yticks(range(len(crosses)))
-        ax.set_yticklabels([f"{fmt_num(c)}%" for c in crosses])
-        ax.set_ylabel(f"{label}\ncross-CPU frees", fontsize=8)
-        if ri == len(PERF_METRICS) - 1:
-            ax.set_xlabel("threads")
-        for yi in range(len(crosses)):
-            for xi in range(len(threads)):
-                idx = grid[yi][xi]
-                if idx != idx:
-                    continue
-                cell_winners = winners[yi][xi]
-                cand = cell_winners[0]
-                draw_candidate_split_cell(ax, xi, yi, cell_winners)
-                text = winner_value_label(metric, values[yi][xi], floor_ns)
-                bbox = (dict(facecolor="white", alpha=0.55, edgecolor="none",
-                             pad=0.25)
-                        if len(cell_winners) > 1 else None)
-                ax.text(xi, yi, text, ha="center", va="center", fontsize=6,
-                        color=("#111" if len(cell_winners) > 1
-                               else text_color_for(candidate_color(cand))),
-                        bbox=bbox, zorder=4)
-        ax.set_title(f"best {unit}; {'higher' if higher else 'lower'} is better",
-                     fontsize=9)
-    handles = [
-        plt.Rectangle((0, 0), 1, 1, facecolor=candidate_color(c),
-                      label=candidate_label(c))
-        for c in cs
-    ]
-    axes[0][0].legend(handles=handles, fontsize=6, frameon=False,
-                      bbox_to_anchor=(1.02, 1.0), loc="upper left")
-    fig.suptitle(
-        f"Winner map over cross-CPU flow ({machine}, mix={mix}, "
-        f"pool={int(pool)} frames, fill={fmt_num(util)}%). Gray cells have no "
-        "comparison-grade candidate; split cells are exact ties; floor = "
-        "latency at or below 2x the measured timer floor.",
-        fontsize=10,
+    render_winner_map(
+        rows, cs, crosses, threads, out,
+        pin_fn=lambda cross, thread: cross_pin(machine, mix, pool, util, cross,
+                                               thread),
+        y_ticklabels=[f"{fmt_num(c)}%" for c in crosses],
+        y_axis_note="cross-CPU frees",
+        floor_ns=instant_floor_ns(rows, machine),
+        suptitle=(
+            f"Winner map over cross-CPU flow ({machine}, mix={mix}, "
+            f"pool={int(pool)} frames, fill={fmt_num(util)}%). Gray cells have no "
+            "comparison-grade candidate; split cells are exact ties; floor = "
+            "latency at or below 2x the measured timer floor."),
     )
-    finish(fig, out)
 
 
 def fig_workload_health(rows, machine, mix, pool, util, out):
@@ -312,61 +237,6 @@ def fig_workload_health(rows, machine, mix, pool, util, out):
     finish(fig, out)
 
 
-def fig_side_effects(rows, machine, mix, pool, util, out):
-    """Footprint and fragmentation over the cross-CPU axis, per thread count."""
-    crosses = axis_crosses(rows, machine, mix, pool, util)
-    threads = axis_threads(rows, machine, mix, pool, util)
-    cs_all = cross_candidates(rows, machine, mix, pool, util)
-    if not crosses or not threads or not cs_all:
-        print(f"skip {out} - no data")
-        return
-
-    x = [float(c) for c in crosses]
-    context = axis_rows(rows, machine, mix, pool, util)
-    fig, axes = plt.subplots(len(SIDE_METRICS), len(threads),
-                             figsize=(2.75 * len(threads) + 1.0,
-                                      2.35 * len(SIDE_METRICS) + 0.7),
-                             squeeze=False, sharex=True)
-    for ri, (label, metric, unit, logy) in enumerate(SIDE_METRICS):
-        cs = [c for c in cs_all
-              if candidate_has_metric(context, metric, c)]
-        for ci, thread in enumerate(threads):
-            ax = axes[ri][ci]
-            had_positive = False
-            for cand in cs:
-                alloc, wrapper = cand
-                cells = [
-                    graded_cell(rows, metric, alloc=alloc, wrapper=wrapper,
-                                **cross_pin(machine, mix, pool, util, cross,
-                                            thread, "base alloc"))
-                    for cross in crosses
-                ]
-                had_positive |= any(c[1] == c[1] and c[1] > 0 for c in cells)
-                plot_graded(ax, x, cells, candidate_color(cand),
-                            ls=candidate_line(cand),
-                            label=candidate_label(cand), show_spread=True)
-            if logy and had_positive:
-                ax.set_yscale("log")
-            ax.grid(True, ls=":", lw=0.5, alpha=0.6)
-            if ri == 0:
-                ax.set_title(f"threads: {int(thread)}", fontsize=9)
-            if ri == len(SIDE_METRICS) - 1:
-                ax.set_xlabel("cross-CPU frees (%)")
-            if ci == 0:
-                unit_note = f"{unit}, log" if logy else unit
-                ax.set_ylabel(f"{label}\n{unit_note}", fontsize=8)
-    handles, _ = axes[0][0].get_legend_handles_labels()
-    axes[0][0].legend(handles=handles + grade_proxies(), fontsize=5.5,
-                      frameon=False, ncol=2)
-    fig.suptitle(
-        f"Footprint and fragmentation vs cross-CPU flow ({machine}, mix={mix}, "
-        f"pool={int(pool)} frames, fill={fmt_num(util)}%). Candidates without "
-        "snapshot support are omitted.",
-        fontsize=10,
-    )
-    finish(fig, out)
-
-
 def main():
     src = sys.argv[1] if len(sys.argv) > 1 else "benches/data/selection_crosscpu"
     outdir = Path(sys.argv[2] if len(sys.argv) > 2
@@ -376,7 +246,6 @@ def main():
         "cross_sensitivity": outdir / "cross_sensitivity",
         "winner_map": outdir / "winner_map",
         "workload_health": outdir / "workload_health",
-        "side_effects": outdir / "side_effects",
     }
     for path in out.values():
         path.mkdir(exist_ok=True)
@@ -394,8 +263,6 @@ def main():
                            out["winner_map"] / tag)
             fig_workload_health(rows, machine, mix, pool, util,
                                 out["workload_health"] / tag)
-            fig_side_effects(rows, machine, mix, pool, util,
-                             out["side_effects"] / tag)
 
 
 if __name__ == "__main__":

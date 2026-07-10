@@ -10,7 +10,7 @@ paired) and whiskers span the rep min–max in both axes. Pure matplotlib +
 stdlib csv (no pandas):
 `pip install matplotlib`.
 
-    python3 scripts/selection_sweep/frag_plot.py \
+    python3 scripts/selection_sweep/plots/frag_plot.py \
         benches/data/selection_frag/ figures/selection_frag/
 
 Canonical figures (from `<machine>.frag.csv`): external, internal, huge_index,
@@ -26,11 +26,7 @@ import csv
 import sys
 from pathlib import Path
 
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-from matplotlib.colors import to_rgba
+from common import distinct, plt, prepare_output_dir, to_rgba
 
 # Base frames per 2 MiB huge page (matches workload.rs HUGE_FRAMES).
 HUGE_FRAMES = 512
@@ -116,16 +112,6 @@ def load(path, sens=False):
                 r.setdefault("machine", stem)
                 rows.append(r)
     return rows
-
-
-def distinct(rows, key, order=None):
-    vals = {r[key] for r in rows if r.get(key) not in (None, "")}
-    if order is not None:
-        return [v for v in order if v in vals]
-    try:
-        return sorted(vals, key=float)
-    except (TypeError, ValueError):
-        return sorted(vals)
 
 
 def cellreps(rows, xfield, yfield, **eq):
@@ -432,7 +418,7 @@ def render_sensitivity(rows, outdir):
 def main():
     src = sys.argv[1] if len(sys.argv) > 1 else "benches/data/selection_frag"
     outdir = Path(sys.argv[2] if len(sys.argv) > 2 else "figures/selection_frag")
-    outdir.mkdir(parents=True, exist_ok=True)
+    prepare_output_dir(outdir)
     rows = load(src)
     sens_rows = load(src, sens=True)
     if not rows and not sens_rows:
@@ -468,7 +454,7 @@ def main():
     fig_metric(rows, outdir / "sequester", "seq_frames",
                "sequestered frames (% of pool)",
                "Depot sequestration vs fill — frames held out of circulation",
-               "depot-lazy-c128-d2048", "depot-lazy wrapper",
+               "depot-lazy-c128-d512", "depot-lazy wrapper",
                per_pool=True, scale=100.0)
 
 

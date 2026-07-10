@@ -20,27 +20,20 @@ Figures:
       Which candidate wins each pool x thread cell for the headline metrics.
   workload_health/<mix>[_cX_uY]_<machine>
       Progress, fill, huge-page success, and achieved cross-CPU diagnostics.
-  side_effects/<mix>[_cX_uY]_<machine>
-      Cache footprint and fragmentation snapshots for candidates that expose them.
 """
 import sys
-from math import nan
 from pathlib import Path
 
+# The performance, winner-map, and health views are the same candidate-vs-thread
+# renders the primary sweep already builds; they live in common so this script
+# only owns the scaling-specific figure.
 from common import (
     candidates, candidate_color, candidate_label, candidate_line, cat_axis,
-    cellval, distinct, finish, fmt_num, grade_proxies, graded_cell,
-    load, op_pools, op_threads, operating_points, plot_graded,
+    cellval, distinct, fig_candidate_comparison, fig_winner_map,
+    fig_workload_health, finish, fmt_num, grade_proxies, graded_cell,
+    load, nan, op_pools, op_threads, operating_points, plot_graded, plt,
     prepare_output_dir, tag_for,
 )
-# The performance, winner-map, health, and side-effect views are the same
-# candidate-vs-thread renders the primary plotter already builds; reuse them so
-# this script only owns the scaling-specific figure.
-from plot import (
-    fig_candidate_comparison, fig_side_effects, fig_winner_map,
-    fig_workload_health,
-)
-import matplotlib.pyplot as plt
 
 # Throughput is a run-level aggregate; read it off the multi-alloc rows to match
 # the "successful throughput" entry in PERF_METRICS.
@@ -150,7 +143,6 @@ def main():
         "scalability": outdir / "scalability",
         "winner_map": outdir / "winner_map",
         "workload_health": outdir / "workload_health",
-        "side_effects": outdir / "side_effects",
     }
     for path in out.values():
         path.mkdir(exist_ok=True)
@@ -170,8 +162,6 @@ def main():
                            out["winner_map"] / tag)
             fig_workload_health(rows, machine, mix, cross, util,
                                 out["workload_health"] / tag)
-            fig_side_effects(rows, machine, mix, cross, util,
-                             out["side_effects"] / tag)
 
 
 if __name__ == "__main__":

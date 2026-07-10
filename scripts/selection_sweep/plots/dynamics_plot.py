@@ -26,32 +26,28 @@ Figures:
   workload_health/<mix>[_cX_uY]_<machine>
       Valid reps, operation success, achieved fill, huge success, and achieved
       cross-CPU vs churn cycles.
-  side_effects/<mix>[_cX_uY]_<machine>
-      Footprint and fragmentation growth under churn.
 """
 import re
 import sys
-from math import nan
 from pathlib import Path
 
 import common
 from common import (
     INDEX_FIELDS, MAX_COMPARISON_FILL_DELTA_PP, MIN_HEALTHY_REP_FRACTION,
     MIN_METRIC_REPS, MIN_OPERATION_SUCCESS_PCT, PERCENTILE_MIN_SAMPLES,
-    PERF_METRICS, SIDE_METRICS, candidates, candidate_color, candidate_label,
-    candidate_line, distinct, draw_candidate_split_cell, finish, fmt_num,
-    grade_proxies, instant_floor_ns, metric_has_data, op_rows, op_threads,
-    operating_points, plot_graded, prepare_output_dir, tag_for, text_color_for,
-    winner_value_label,
+    PERF_METRICS, candidates, candidate_color, candidate_label, candidate_line,
+    cat_axis, cellval, distinct, finish, fmt_num, grade_proxies,
+    instant_floor_ns, op_rows, op_threads, operating_points, plot_graded, plt,
+    prepare_output_dir, render_winner_map, status_valid_pct, tag_for,
 )
-import matplotlib.pyplot as plt
-import numpy as np
-from matplotlib.colors import BoundaryNorm, ListedColormap
 from plot_util import Grader
 
 # Churn runs deliberately oscillate below `util_peak`, so the fixed-fill grader
 # would flag every cell saturated on fill drift. This grader adds churn to the
-# cell index and keeps operation success as the only capacity gate.
+# cell index and keeps operation success as the only capacity gate. Only the
+# saturation-sensitive `graded_cell` needs it; cell values (and thus the winner
+# map) are unaffected by the churn-specific saturation rule, so those keep using
+# the shared grader.
 GRADER = Grader(
     index_fields=INDEX_FIELDS + ("util_cycles",),
     status_field="_status_ok",
@@ -67,8 +63,6 @@ GRADER = Grader(
         ("operation_success_pct", "below", MIN_OPERATION_SUCCESS_PCT),
     ),
 )
-matching_rows = GRADER.matching_rows
-cellval = GRADER.cellval
 graded_cell = GRADER.graded_cell
 
 CYCLE_RE = re.compile(r"\.c(\d+)$")
@@ -127,28 +121,6 @@ def dyn_pin(machine, mix, cross, util, cyc, thread=None, cls=None):
     return pin
 
 
-def winner_candidates(rows, cs, metric, cls, higher_better, pin):
-    scored = []
-    for cand in cs:
-        alloc, wrapper = cand
-        value = cellval(rows, metric, alloc=alloc, wrapper=wrapper,
-                        **pin, **{"class": cls})
-        if value == value:
-            scored.append((value, cand))
-    if not scored:
-        return [], nan
-    best_val = (max(v for v, _ in scored) if higher_better
-                else min(v for v, _ in scored))
-    return [cand for value, cand in scored if value == best_val], best_val
-
-
-def status_valid_pct(rows, **pin):
-    matched, _ = matching_rows(rows, quality="all", **pin)
-    if not matched:
-        return nan
-    return 100.0 * sum(bool(r.get("_status_ok")) for r in matched) / len(matched)
-
-
 def fig_churn_resilience(rows, machine, mix, cross, util, out):
     """Headline: absolute performance over the churn axis, per thread count."""
     cycles = op_cycles(rows, machine, mix, cross, util)
@@ -181,7 +153,7 @@ def fig_churn_resilience(rows, machine, mix, cross, util, out):
                             label=candidate_label(cand), show_spread=True)
             if logy and had_positive:
                 ax.set_yscale("log")
-            cat_cycle_axis(ax, cycles)
+            cat_axis(ax, [int(c) for c in cycles])
             if ri == 0:
                 ax.set_title(f"threads: {int(thread)}", fontsize=9)
             if ri == len(PERF_METRICS) - 1:
@@ -211,71 +183,18 @@ def fig_winner_map(rows, machine, mix, cross, util, out):
     if not cycles or not threads or not cs:
         print(f"skip {out} - no data")
         return
-    floor_ns = instant_floor_ns(rows, machine)
-
-    cmap = ListedColormap([candidate_color(c) for c in cs])
-    cmap.set_bad("#e6e6e6")
-    norm = BoundaryNorm(np.arange(-0.5, len(cs) + 0.5, 1), cmap.N)
-    fig, axes = plt.subplots(len(PERF_METRICS), 1,
-                             figsize=(6.9, 2.15 * len(PERF_METRICS) + 1.0),
-                             squeeze=False)
-    for ri, (label, cls, metric, unit, higher, _) in enumerate(PERF_METRICS):
-        ax = axes[ri][0]
-        grid = np.full((len(cycles), len(threads)), nan)
-        winners = [[[] for _ in threads] for _ in cycles]
-        values = [[nan for _ in threads] for _ in cycles]
-        for yi, cyc in enumerate(cycles):
-            for xi, thread in enumerate(threads):
-                pin = dyn_pin(machine, mix, cross, util, cyc, thread)
-                cell_winners, value = winner_candidates(
-                    rows, cs, metric, cls, higher, pin)
-                if not cell_winners:
-                    continue
-                winners[yi][xi] = cell_winners
-                grid[yi][xi] = cs.index(cell_winners[0])
-                values[yi][xi] = value
-        ax.imshow(grid, cmap=cmap, norm=norm, aspect="auto",
-                  interpolation="nearest")
-        ax.set_xticks(range(len(threads)))
-        ax.set_xticklabels([int(t) for t in threads])
-        ax.set_yticks(range(len(cycles)))
-        ax.set_yticklabels([int(c) for c in cycles])
-        ax.set_ylabel(f"{label}\nfill/drain cycles", fontsize=8)
-        if ri == len(PERF_METRICS) - 1:
-            ax.set_xlabel("threads")
-        for yi in range(len(cycles)):
-            for xi in range(len(threads)):
-                idx = grid[yi][xi]
-                if idx != idx:
-                    continue
-                cell_winners = winners[yi][xi]
-                cand = cell_winners[0]
-                draw_candidate_split_cell(ax, xi, yi, cell_winners)
-                text = winner_value_label(metric, values[yi][xi], floor_ns)
-                bbox = (dict(facecolor="white", alpha=0.55, edgecolor="none",
-                             pad=0.25)
-                        if len(cell_winners) > 1 else None)
-                ax.text(xi, yi, text, ha="center", va="center", fontsize=6,
-                        color=("#111" if len(cell_winners) > 1
-                               else text_color_for(candidate_color(cand))),
-                        bbox=bbox, zorder=4)
-        ax.set_title(f"best {unit}; {'higher' if higher else 'lower'} is better",
-                     fontsize=9)
-    handles = [
-        plt.Rectangle((0, 0), 1, 1, facecolor=candidate_color(c),
-                      label=candidate_label(c))
-        for c in cs
-    ]
-    axes[0][0].legend(handles=handles, fontsize=6, frameon=False,
-                      bbox_to_anchor=(1.02, 1.0), loc="upper left")
-    fig.suptitle(
-        f"Winner map under churn ({machine}, mix={mix}, "
-        f"cross={fmt_num(cross)}%, peak fill={fmt_num(util)}%). Gray cells have "
-        "no comparison-grade candidate; split cells are exact ties; floor = "
-        "latency at or below 2x the measured timer floor.",
-        fontsize=10,
+    render_winner_map(
+        rows, cs, cycles, threads, out,
+        pin_fn=lambda cyc, thread: dyn_pin(machine, mix, cross, util, cyc,
+                                           thread),
+        y_ticklabels=[int(c) for c in cycles], y_axis_note="fill/drain cycles",
+        floor_ns=instant_floor_ns(rows, machine),
+        suptitle=(
+            f"Winner map under churn ({machine}, mix={mix}, "
+            f"cross={fmt_num(cross)}%, peak fill={fmt_num(util)}%). Gray cells have "
+            "no comparison-grade candidate; split cells are exact ties; floor = "
+            "latency at or below 2x the measured timer floor."),
     )
-    finish(fig, out)
 
 
 def fig_workload_health(rows, machine, mix, cross, util, out):
@@ -319,7 +238,7 @@ def fig_workload_health(rows, machine, mix, cross, util, out):
                         ls=candidate_line(cand),
                         label=candidate_label(cand))
             ax.set_ylim(-2, 103)
-            cat_cycle_axis(ax, cycles)
+            cat_axis(ax, [int(c) for c in cycles])
             if ri == 0:
                 ax.set_title(f"threads: {int(thread)}", fontsize=9)
             if ri == len(metrics) - 1:
@@ -338,67 +257,6 @@ def fig_workload_health(rows, machine, mix, cross, util, out):
     finish(fig, out)
 
 
-def fig_side_effects(rows, machine, mix, cross, util, out):
-    """Footprint and fragmentation growth under churn, per thread count."""
-    cycles = op_cycles(rows, machine, mix, cross, util)
-    threads = op_threads(rows, machine, mix, cross, util)
-    cs_all = candidates(rows, machine, mix, cross, util)
-    if not cycles or not threads or not cs_all:
-        print(f"skip {out} - no data")
-        return
-
-    xs = range(len(cycles))
-    fig, axes = plt.subplots(len(SIDE_METRICS), len(threads),
-                             figsize=(2.75 * len(threads) + 1.0,
-                                      2.35 * len(SIDE_METRICS) + 0.7),
-                             squeeze=False, sharex=True)
-    for ri, (label, metric, unit, logy) in enumerate(SIDE_METRICS):
-        cs = [c for c in cs_all
-              if metric_has_data(rows, metric, c, machine, mix, cross, util)]
-        for ci, thread in enumerate(threads):
-            ax = axes[ri][ci]
-            had_positive = False
-            for cand in cs:
-                alloc, wrapper = cand
-                cells = [
-                    graded_cell(rows, metric, alloc=alloc, wrapper=wrapper,
-                                **dyn_pin(machine, mix, cross, util, cyc,
-                                          thread, "base alloc"))
-                    for cyc in cycles
-                ]
-                had_positive |= any(c[1] == c[1] and c[1] > 0 for c in cells)
-                plot_graded(ax, xs, cells, candidate_color(cand),
-                            ls=candidate_line(cand),
-                            label=candidate_label(cand), show_spread=True)
-            if logy and had_positive:
-                ax.set_yscale("log")
-            cat_cycle_axis(ax, cycles)
-            if ri == 0:
-                ax.set_title(f"threads: {int(thread)}", fontsize=9)
-            if ri == len(SIDE_METRICS) - 1:
-                ax.set_xlabel("fill/drain cycles")
-            if ci == 0:
-                unit_note = f"{unit}, log" if logy else unit
-                ax.set_ylabel(f"{label}\n{unit_note}", fontsize=8)
-    handles, _ = axes[0][0].get_legend_handles_labels()
-    axes[0][0].legend(handles=handles + grade_proxies(), fontsize=5.5,
-                      frameon=False, ncol=2)
-    fig.suptitle(
-        f"Footprint and fragmentation under churn ({machine}, mix={mix}, "
-        f"cross={fmt_num(cross)}%, peak fill={fmt_num(util)}%). Candidates "
-        "without snapshot support are omitted.",
-        fontsize=10,
-    )
-    finish(fig, out)
-
-
-def cat_cycle_axis(ax, cycles):
-    ax.set_xticks(range(len(cycles)))
-    ax.set_xticklabels([int(c) for c in cycles])
-    ax.set_xlim(-0.25, len(cycles) - 0.75)
-    ax.grid(True, ls=":", lw=0.5, alpha=0.6)
-
-
 def main():
     src = sys.argv[1] if len(sys.argv) > 1 else "benches/data/selection_dynamics"
     outdir = Path(sys.argv[2] if len(sys.argv) > 2
@@ -408,7 +266,6 @@ def main():
         "churn_resilience": outdir / "churn_resilience",
         "winner_map": outdir / "winner_map",
         "workload_health": outdir / "workload_health",
-        "side_effects": outdir / "side_effects",
     }
     for path in out.values():
         path.mkdir(exist_ok=True)
@@ -426,8 +283,6 @@ def main():
                            out["winner_map"] / tag)
             fig_workload_health(rows, machine, mix, cross, util,
                                 out["workload_health"] / tag)
-            fig_side_effects(rows, machine, mix, cross, util,
-                             out["side_effects"] / tag)
 
 
 if __name__ == "__main__":

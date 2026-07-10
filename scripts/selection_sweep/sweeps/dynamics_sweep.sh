@@ -75,7 +75,7 @@ print(",".join(v))')"
         tmp_csv="$(mktemp "$DATA/.${MACHINE}.csv.XXXXXX")"
         tmp_log="$(mktemp "$DATA/.${MACHINE}.log.XXXXXX")"
         # Scalar override per run: the benchmark reads SEL_UTIL_CYCLES as a single usize.
-        SEL_UTIL_CYCLES="$cyc" SEL_FORMAT=csv cargo bench --features stats --bench selection_sweep \
+        SEL_UTIL_CYCLES="$cyc" SEL_FORMAT=csv cargo bench --bench selection_sweep \
             > "$tmp_csv" 2> >(tee "$tmp_log" >&2)
         [ -z "$FLOOR" ] && FLOOR="$(grep -oP 'instant_floor_ns=\K[0-9]+' "$tmp_log" | head -1 || true)"
         mv "$tmp_csv" "$out"

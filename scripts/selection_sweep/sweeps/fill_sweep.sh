@@ -78,7 +78,7 @@ print(",".join(str(t) for t in sorted({1, max(2, n // 4), n} if n > 1 else {1}))
     tmp_csv="$(mktemp "$DATA/.${MACHINE}.csv.XXXXXX")"
     tmp_log="$(mktemp "$DATA/.${MACHINE}.log.XXXXXX")"
     trap 'rm -f "$tmp_csv" "$tmp_log"' RETURN
-    SEL_FORMAT=csv cargo bench --features stats --bench selection_sweep \
+    SEL_FORMAT=csv cargo bench --bench selection_sweep \
         > "$tmp_csv" 2> >(tee "$tmp_log" >&2)
     FLOOR="$(grep -oP 'instant_floor_ns=\K[0-9]+' "$tmp_log" | head -1 || true)"
     export BENCH_RUN_FINISHED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"

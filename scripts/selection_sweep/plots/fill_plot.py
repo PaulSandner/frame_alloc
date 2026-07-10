@@ -18,25 +18,17 @@ Figures:
       Operation-success collapse as target fill rises.
   workload_health/<mix>[_cX]_<machine>
       Valid reps, achieved fill, huge success, and achieved cross-CPU.
-  side_effects/<mix>[_cX]_<machine>
-      Cache footprint and fragmentation vs target fill.
 """
 import sys
-from math import nan
 from pathlib import Path
 
 from common import (
     MAX_TARGET_FILL_ERROR_PP, MIN_OPERATION_SUCCESS_PCT, PERF_METRICS,
-    SIDE_METRICS, candidates, candidate_color, candidate_label,
-    candidate_line, cellval, common_pin, distinct, draw_candidate_split_cell,
-    finish, fmt_num, grade_proxies, graded_cell, instant_floor_ns, load,
-    matching_rows, metric_has_data,
-    plot_graded, prepare_output_dir, safe_num, text_color_for,
-    winner_candidates, winner_value_label,
+    candidates, candidate_color, candidate_label, candidate_line, cellval,
+    common_pin, distinct, finish, fmt_num, grade_proxies, graded_cell,
+    instant_floor_ns, load, plot_graded, plt, prepare_output_dir,
+    render_winner_map, safe_num, status_valid_pct,
 )
-import matplotlib.pyplot as plt
-import numpy as np
-from matplotlib.colors import BoundaryNorm, ListedColormap
 
 PREFERRED_THREADS = (16.0, 8.0, 4.0)
 MIX_ORDER = ("base", "kernel", "huge")
@@ -90,13 +82,6 @@ def tag_for_fill(rows, machines, machine, mix, cross):
     if len(machines) > 1:
         parts.append(str(machine))
     return "_".join(parts)
-
-
-def status_valid_pct(rows, **pin):
-    matched, _ = matching_rows(rows, quality="all", **pin)
-    if not matched:
-        return nan
-    return 100.0 * sum(bool(r.get("_status_ok")) for r in matched) / len(matched)
 
 
 def fig_fill_sensitivity(rows, machine, mix, cross, out):
@@ -163,79 +148,21 @@ def fig_winner_map(rows, machine, mix, cross, out):
     if not pools or not fills or not threads or not cs:
         print(f"skip {out} - no data")
         return
-    floor_ns = instant_floor_ns(rows, machine)
-
     combos = [(pool, fill) for pool in pools for fill in fills]
     ylabels = [f"p{int(pool)} - f{fmt_num(fill)}%" for pool, fill in combos]
-    cmap = ListedColormap([candidate_color(c) for c in cs])
-    cmap.set_bad("#e6e6e6")
-    norm = BoundaryNorm(np.arange(-0.5, len(cs) + 0.5, 1), cmap.N)
-
-    fig, axes = plt.subplots(len(PERF_METRICS), 1,
-                             figsize=(7.8,
-                                      2.65 * len(PERF_METRICS) + 1.0),
-                             squeeze=False)
-    for ri, (label, cls, metric, unit, higher, _) in enumerate(PERF_METRICS):
-        ax = axes[ri][0]
-        grid = np.full((len(combos), len(threads)), nan)
-        winners = [[[] for _ in threads] for _ in combos]
-        values = [[nan for _ in threads] for _ in combos]
-        for yi, (pool, fill) in enumerate(combos):
-            for xi, thread in enumerate(threads):
-                pin = common_pin(machine, mix, cross, fill, pool, thread)
-                cell_winners, value = winner_candidates(
-                    rows, cs, metric, cls, higher, pin)
-                if not cell_winners:
-                    continue
-                winners[yi][xi] = cell_winners
-                grid[yi][xi] = cs.index(cell_winners[0])
-                values[yi][xi] = value
-
-        ax.imshow(grid, cmap=cmap, norm=norm, aspect="auto",
-                  interpolation="nearest")
-        ax.set_xticks(range(len(threads)))
-        ax.set_xticklabels([int(t) for t in threads])
-        ax.set_yticks(range(len(combos)))
-        ax.set_yticklabels(ylabels, fontsize=6)
-        ax.set_ylabel(f"{label}\npool - fill", fontsize=8)
-        if ri == len(PERF_METRICS) - 1:
-            ax.set_xlabel("threads")
-        for yi in range(len(combos)):
-            for xi in range(len(threads)):
-                idx = grid[yi][xi]
-                if idx != idx:
-                    continue
-                cell_winners = winners[yi][xi]
-                cand = cell_winners[0]
-                draw_candidate_split_cell(ax, xi, yi, cell_winners)
-                label = winner_value_label(metric, values[yi][xi], floor_ns)
-                bbox = (dict(facecolor="white", alpha=0.55, edgecolor="none",
-                             pad=0.25)
-                        if len(cell_winners) > 1 else None)
-                ax.text(xi, yi,
-                        label,
-                        ha="center", va="center", fontsize=5.5,
-                        color=("#111" if len(cell_winners) > 1
-                               else text_color_for(candidate_color(cand))),
-                        bbox=bbox, zorder=4)
-        ax.set_title(f"best {unit}; {'higher' if higher else 'lower'} is better",
-                     fontsize=9)
-
-    handles = [
-        plt.Rectangle((0, 0), 1, 1, facecolor=candidate_color(c),
-                      label=candidate_label(c))
-        for c in cs
-    ]
-    axes[0][0].legend(handles=handles, fontsize=5.8, frameon=False,
-                      bbox_to_anchor=(1.02, 1.0), loc="upper left")
-    fig.suptitle(
-        f"Winner map over target fill ({machine}, mix={mix}, "
-        f"cross={fmt_num(cross)}%). Gray cells have no comparison-grade "
-        "candidate; split cells are exact ties; floor = latency at or below "
-        "2x the measured timer floor.",
-        fontsize=10,
-    )
-    finish(fig, out)
+    render_winner_map(
+        rows, cs, combos, threads, out,
+        pin_fn=lambda combo, thread: common_pin(machine, mix, cross, combo[1],
+                                                 combo[0], thread),
+        y_ticklabels=ylabels, y_axis_note="pool - fill",
+        floor_ns=instant_floor_ns(rows, machine),
+        suptitle=(
+            f"Winner map over target fill ({machine}, mix={mix}, "
+            f"cross={fmt_num(cross)}%). Gray cells have no comparison-grade "
+            "candidate; split cells are exact ties; floor = latency at or below "
+            "2x the measured timer floor."),
+        fig_width=7.8, row_height=2.65, cell_fontsize=5.5, legend_fontsize=5.8,
+        y_ticklabel_fontsize=6)
 
 
 def fig_capacity_cliff(rows, machine, mix, cross, out):
@@ -362,65 +289,6 @@ def fig_workload_health(rows, machine, mix, cross, out):
     finish(fig, out)
 
 
-def fig_side_effects(rows, machine, mix, cross, out):
-    """Footprint and fragmentation snapshots over the target-fill axis."""
-    pools = axis_pools(rows, machine, mix, cross)
-    fills = axis_fills(rows, machine, mix, cross)
-    thread = representative_thread(rows, machine, mix, cross)
-    cs_all = candidates(rows, machine, mix, cross)
-    if thread is None or not pools or not fills or not cs_all:
-        print(f"skip {out} - no data")
-        return
-
-    x = [float(fill) for fill in fills]
-    fig, axes = plt.subplots(len(SIDE_METRICS), len(pools),
-                             figsize=(3.35 * len(pools) + 1.0,
-                                      2.45 * len(SIDE_METRICS) + 0.7),
-                             squeeze=False, sharex=True)
-    for ri, (label, metric, unit, logy) in enumerate(SIDE_METRICS):
-        cs = [
-            cand for cand in cs_all
-            if metric_has_data(rows, metric, cand, machine, mix, cross)
-        ]
-        for ci, pool in enumerate(pools):
-            ax = axes[ri][ci]
-            had_positive = False
-            for cand in cs:
-                alloc, wrapper = cand
-                cells = [
-                    graded_cell(rows, metric, alloc=alloc, wrapper=wrapper,
-                                pool_frames=pool, threads=thread,
-                                machine=machine, mix=mix, cross_cpu=cross,
-                                util_peak_pct=fill,
-                                **{"class": "base alloc"})
-                    for fill in fills
-                ]
-                had_positive |= any(c[1] == c[1] and c[1] > 0 for c in cells)
-                plot_graded(ax, x, cells, candidate_color(cand),
-                            ls=candidate_line(cand),
-                            label=candidate_label(cand), show_spread=True)
-            if logy and had_positive:
-                ax.set_yscale("log")
-            ax.grid(True, ls=":", lw=0.5, alpha=0.6)
-            if ri == 0:
-                ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
-            if ri == len(SIDE_METRICS) - 1:
-                ax.set_xlabel("target fill (%)")
-            if ci == 0:
-                unit_note = f"{unit}, log" if logy else unit
-                ax.set_ylabel(f"{label}\n{unit_note}", fontsize=8)
-    handles, _ = axes[0][0].get_legend_handles_labels()
-    axes[0][0].legend(handles=handles + grade_proxies(), fontsize=5.5,
-                      frameon=False, ncol=2)
-    fig.suptitle(
-        f"Footprint and fragmentation vs target fill ({machine}, mix={mix}, "
-        f"cross={fmt_num(cross)}%, threads={int(thread)}). Candidates without "
-        "snapshot support are omitted.",
-        fontsize=10,
-    )
-    finish(fig, out)
-
-
 def main():
     src = sys.argv[1] if len(sys.argv) > 1 else "benches/data/selection_fill"
     outdir = Path(sys.argv[2] if len(sys.argv) > 2 else "figures/selection_fill")
@@ -430,7 +298,6 @@ def main():
         "winner_map": outdir / "winner_map",
         "capacity_cliff": outdir / "capacity_cliff",
         "workload_health": outdir / "workload_health",
-        "side_effects": outdir / "side_effects",
     }
     for path in out.values():
         path.mkdir(exist_ok=True)
@@ -450,8 +317,6 @@ def main():
                                out["capacity_cliff"] / tag)
             fig_workload_health(rows, machine, mix, cross,
                                 out["workload_health"] / tag)
-            fig_side_effects(rows, machine, mix, cross,
-                             out["side_effects"] / tag)
 
 
 if __name__ == "__main__":
