@@ -290,6 +290,7 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
             host_idx,
             reserved_frames: reserved,
         } = plan;
+        let reserved_bytes = reserved * frame_bytes;
 
         let bitmap_phys = usable[host_idx].base;
         // SAFETY: `bitmap_phys` is in-span, so the offset is within the mapping.
@@ -297,7 +298,7 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
 
         // Zero the bitmap:
         // SAFETY: the host range holds ≥ `reserved` frames within virt_base's mapping.
-        unsafe { ptr::write_bytes(bitmap_virt, 0, reserved * frame_bytes) };
+        unsafe { ptr::write_bytes(bitmap_virt, 0, reserved_bytes) };
 
         // Initialise lookup metadata.
         let mut off = 0usize;
@@ -329,10 +330,10 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
         self.bitmap.store(bitmap_virt, Relaxed);
 
         // Register usable frames.
-        let host_alloc_base = bitmap_phys + reserved * frame_bytes;
+        let host_alloc_base = bitmap_phys + reserved_bytes;
         for (i, r) in usable.iter().enumerate() {
             let (base, len) = if i == host_idx {
-                (host_alloc_base, r.len - reserved * frame_bytes)
+                (host_alloc_base, r.len - reserved_bytes)
             } else {
                 (r.base, r.len)
             };
@@ -387,10 +388,9 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
         #[cfg(any(feature = "stats", test))]
         self.capacity_frames.fetch_add(len / base_bytes, Relaxed);
 
-        let end = region_end;
         let mut addr = base;
-        while addr < end {
-            let remaining = end - addr;
+        while addr < region_end {
+            let remaining = region_end - addr;
             let order = (0..ORDERS).rev().find(|&k| {
                 let block = base_bytes << k;
                 block <= remaining && (addr - base_phys).is_multiple_of(block)
@@ -839,7 +839,7 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
         let mut blocks: alloc::vec::Vec<(usize, usize)> = alloc::vec::Vec::new();
 
         for k in 0..ORDERS {
-            let n_blocks = total_frames.div_ceil(1 << k);
+            let n_blocks = blocks_at_order(total_frames, k);
             let off = self.order_word_offsets[k].load(Relaxed);
             let n_words = self.bitmap_lens[k].load(Relaxed);
             let block_size = base_bytes << k;
