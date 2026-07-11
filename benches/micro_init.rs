@@ -15,10 +15,21 @@
 //!   to host the bitmap sits at `start`/`mid`/`end` of `U` islands (earlier ones
 //!   are one frame, too small), so the host `position()` scan runs `0`/`U/2`/`U-1`
 //!   deep. Bitmap bases only. Per-op, rebuilt.
-//! * **`first_alloc`** - the **first `allocate_physical` after init** (cold
-//!   metadata: first bitmap line / first summary-tree descent), `base` and `huge`
-//!   rows, against a warm steady-state `round_trip` baseline. Per-op: an untimed
-//!   fresh-allocator+init rebuild precedes each timed single allocation.
+//! * **`first_alloc`** - the **cold-metadata first-touch** penalty of the first
+//!   `allocate_physical` after init: `base` (order-0) and `huge` (order-9) rows
+//!   against a warm steady-state `round_trip` baseline. The free structure is
+//!   seeded with one order-0 and one order-9 block at bitmap word 0, so the
+//!   allocator's *search* cost is O(1) and held constant across spans - the point
+//!   isolates cold-touch, near-flat in span. Per-op: an untimed fresh-allocator+init
+//!   rebuild precedes each timed single allocation.
+//! * **`alloc_scan`** - **flat-bitmap first-alloc search cost versus free-
+//!   structure state**: at a fixed span, seed a single free order-`k` block above
+//!   the metadata host and time the first order-0 `allocate_physical`, sweeping
+//!   `k` over `0..9`. The bitmap base's `alloc_order` scans every empty order
+//!   below `k` (O(span) words per order), so its first-alloc cost climbs with
+//!   `k`; the summary base's hint tree finds the block in O(1) (flat). Isolates
+//!   the search-cost confounder that `first_alloc` holds fixed. Bitmap bases
+//!   only. Per-op, rebuilt.
 //! * **`add_usable_boot`** - **`add_usable` donation cost at boot**: a reserved
 //!   top hole donated into an idle, freshly-initialised allocator. Donated sizes
 //!   `f1` (one base frame), `m2` (2 MiB), `big` (16 MiB). The donation frees the
@@ -450,12 +461,53 @@ fn init_host(c: &mut Criterion) {
     g.finish();
 }
 
+/// Frames the base carves out of the front of the first usable range to host its
+/// bitmap (`0` for the intrusive bases, which store their nodes in-frame).
+fn reserved_frames(base: Base, frames: usize) -> usize {
+    let bytes = match base {
+        Base::Bitmap => bitmap_bytes(frames, ORDERS, None),
+        Base::Summary => bitmap_bytes(frames, ORDERS, Some(GATE)),
+        Base::List | Base::Flist => 0,
+    };
+    bytes.div_ceil(BASE_BYTES)
+}
+
+/// Usable ranges that host the metadata (if any) then seed exactly one free
+/// order-0 block and one free order-9 block, both at bitmap word 0. With the only
+/// free blocks sitting at the front of their order segments, every base finds its
+/// block in O(1) - so `first_alloc` measures cold-touch, not search depth (which
+/// `alloc_scan` sweeps instead).
+fn seed_ranges(base: Base, phys: usize, frames: usize) -> Vec<PhysRange> {
+    let host = reserved_frames(base, frames);
+    let a0 = host; // first free frame past the metadata host
+    let a9 = (a0 + 1).div_ceil(MAX_BLOCK) * MAX_BLOCK; // next max-block boundary
+    debug_assert!(a9 + MAX_BLOCK <= frames, "seed blocks overrun the span");
+    let mut usable = Vec::with_capacity(3);
+    if host > 0 {
+        usable.push(PhysRange {
+            base: phys,
+            len: host * BASE_BYTES,
+        });
+    }
+    usable.push(PhysRange {
+        base: phys + a0 * BASE_BYTES,
+        len: BASE_BYTES,
+    });
+    usable.push(PhysRange {
+        base: phys + a9 * BASE_BYTES,
+        len: MAX_BLOCK * BASE_BYTES,
+    });
+    usable
+}
+
 /// One `first_alloc` row: for each base, the first `allocate_physical(ps)` after
 /// a fresh init (per-op, cold metadata) plus a warm steady-state `round_trip`
-/// baseline (batched). `ps` is `BASE` or `HUGE`.
+/// baseline (batched). `ps` is `BASE` or `HUGE`. The free structure is seeded so
+/// the search is O(1) (see [`seed_ranges`]); the timed cost is the cold-touch.
 fn first_alloc_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, frames: usize) {
     let r = region_for(frames, base.sparse());
     let (phys, virt, span) = (r.addr(), r.ptr(), r.len());
+    let usable = seed_ranges(base, phys, frames);
 
     // Build+init an allocator into `cell`; used by the per-op prep to reset cold
     // metadata before each timed first allocation.
@@ -465,8 +517,8 @@ fn first_alloc_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, frames: us
             let reset = || {
                 let a = $mk();
                 // SAFETY: identity-mapped, exclusively-owned, max-block-aligned span;
-                // the single usable range covers it. Fresh allocator each op.
-                unsafe { a.init_region(phys, virt, span) };
+                // the seed ranges are disjoint and in-span. Fresh allocator each op.
+                unsafe { a.try_init(phys, virt, span, &usable).expect("init") };
                 *cell.borrow_mut() = a;
             };
             for (tag, ps) in [("base", BASE), ("huge", HUGE)] {
@@ -483,7 +535,7 @@ fn first_alloc_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, frames: us
             // Warm baseline: one initialised allocator, batched net-zero round trip.
             let warm = $mk();
             // SAFETY: as `reset` above; a single init before the timed batch.
-            unsafe { warm.init_region(phys, virt, span) };
+            unsafe { warm.try_init(phys, virt, span, &usable).expect("init") };
             bench_batched(g, &format!("{}_warm", base.tag()), frames, || {
                 round_trip(&warm)
             });
@@ -497,8 +549,9 @@ fn first_alloc_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, frames: us
     }
 }
 
-/// Spans for the first-alloc sweep: a subset of the init spans (the cost is
-/// near-flat in span, so a coarse sweep suffices to expose cold first-touch).
+/// Spans for the first-alloc sweep (16 MiB .. 64 GiB / 1 GiB). With the search
+/// held O(1) by [`seed_ranges`], cold-touch is genuinely near-flat in span, so a
+/// coarse sweep suffices to confirm the flatness.
 const FIRST_SPARSE: [usize; 3] = [1 << 12, 1 << 18, 1 << 24];
 const FIRST_DENSE: [usize; 2] = [1 << 12, 1 << 18];
 
@@ -514,6 +567,64 @@ fn first_alloc(c: &mut Criterion) {
         };
         for &frames in spans {
             first_alloc_base(&mut g, base, frames);
+        }
+    }
+    g.finish();
+}
+
+/// Fixed span for the scan-order study: 1 GiB sparse. Large enough that the empty
+/// low-order bitmap segments are hundreds of cache lines, so the ascending scan
+/// is visible.
+const SCAN_SPAN: usize = 1 << 18;
+
+/// One `alloc_scan` row: seed a single free order-`k` block just above the
+/// metadata host, then time the first order-0 `allocate_physical`.
+fn alloc_scan_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, k: usize) {
+    let r = region_for(SCAN_SPAN, base.sparse());
+    let (phys, virt, span) = (r.addr(), r.ptr(), r.len());
+    // Metadata host, then one order-k block at the first 2^k boundary past it.
+    let host = reserved_frames(base, SCAN_SPAN);
+    let off = host.div_ceil(1 << k) << k;
+    debug_assert!(off + (1 << k) <= SCAN_SPAN, "seed block overruns the span");
+    let usable = [
+        PhysRange {
+            base: phys,
+            len: host * BASE_BYTES,
+        },
+        PhysRange {
+            base: phys + off * BASE_BYTES,
+            len: (1 << k) * BASE_BYTES,
+        },
+    ];
+    macro_rules! scan_for {
+        ($mk:expr) => {{
+            let cell = RefCell::new($mk());
+            let reset = || {
+                let a = $mk();
+                // SAFETY: identity-mapped, exclusively-owned, max-block-aligned span;
+                // the host and seed ranges are disjoint and in-span. Fresh each op.
+                unsafe { a.try_init(phys, virt, span, &usable).expect("init") };
+                *cell.borrow_mut() = a;
+            };
+            bench_per_op(g, base.tag(), k, &reset, || {
+                black_box(cell.borrow().allocate_physical(BASE, n(1))).ok();
+            });
+        }};
+    }
+    match base {
+        Base::Bitmap => scan_for!(|| Bitmap::new(BASE)),
+        Base::Summary => scan_for!(|| Summary::new(BASE)),
+        _ => unreachable!("alloc_scan runs the bitmap bases only"),
+    }
+}
+
+fn alloc_scan(c: &mut Criterion) {
+    announce();
+    let mut g = c.benchmark_group("alloc_scan");
+    g.sample_size(30);
+    for base in [Base::Bitmap, Base::Summary] {
+        for k in 0..ORDERS {
+            alloc_scan_base(&mut g, base, k);
         }
     }
     g.finish();
@@ -694,6 +805,7 @@ criterion_group!(
     init_ranges,
     init_host,
     first_alloc,
+    alloc_scan,
     add_usable_boot,
     add_usable_live,
     regioned_init

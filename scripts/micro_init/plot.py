@@ -7,7 +7,7 @@ the per-figure series (allocator base, or sparse/dense backing); an optional
 `variant` (host placement, request size, alloc kind) is a secondary marker/style
 encoding; line style also encodes the machine when several are present.
 
-Every group is per-op, so each point carries a median→p99 tail band and the
+Every group is per-op, so each point carries a median->p99 tail band and the
 dashed Instant floor (read from the sibling <machine>.meta.json). The first_alloc
 `*_warm` rows are batch means (no single-op tail): they show median-CI bars only.
 
@@ -15,8 +15,8 @@ Pure matplotlib + stdlib csv/json (no pandas/seaborn): `pip install matplotlib`.
 
     python3 scripts/micro_init/plot.py benches/data/micro_init/ figures/micro_init/
 
-Figures (each .svg + .pdf): micro_init_<group> for each of init_span,
-init_span_cold, init_ranges, init_host, first_alloc, add_usable_boot,
+Figures (each .svg + .pdf): one per group of init_span, init_span_cold,
+init_ranges, init_host, first_alloc, alloc_scan, add_usable_boot,
 add_usable_live, regioned_init.
 """
 import csv, json, sys
@@ -52,6 +52,7 @@ GROUPS = {
     "init_ranges":     ("Init time vs usable-range count", "usable ranges", "log"),
     "init_host":       ("Init time vs bitmap-host placement", "usable ranges", "log"),
     "first_alloc":     ("First allocation after init", "span (base frames)", "log"),
+    "alloc_scan":      ("First-alloc search cost vs lowest free-block order", "lowest free-block order k", "linear"),
     "add_usable_boot": ("add_usable donation cost at boot", "donated frames", "log"),
     "add_usable_live": ("add_usable donation cost under occupancy", "occupancy (%)", "linear"),
     "regioned_init":   ("Regioned init vs region count", "regions", "linear"),
@@ -77,27 +78,58 @@ def load(path):
     return rows
 
 
-def floor_ns(path):
-    """Median Instant floor from any sibling <machine>.meta.json."""
+def load_floors(path):
+    """machine -> instant_floor_ns from the sibling `*.meta.json`(s)."""
     path = Path(path)
-    metas = list(path.glob("*.meta.json")) if path.is_dir() else \
-        list(path.parent.glob("*.meta.json"))
-    for m in metas:
-        try:
-            v = json.load(open(m)).get("instant_floor_ns")
-            if v:
-                return float(v)
-        except (OSError, ValueError):
-            pass
-    return None
+    metas = sorted(path.glob("*.meta.json")) if path.is_dir() \
+        else [path.with_suffix(".meta.json")]
+    floors = {}
+    for mp in metas:
+        if not mp.exists():
+            continue
+        d = json.loads(mp.read_text())
+        f = d.get("measurement", {}).get("instant_floor_ns")
+        m = d.get("machine")
+        if f and m:
+            floors[m] = float(f)
+    return floors
 
 
-def series_key(r):
-    """(colour key, variant) for a row."""
-    return r["series"], r["variant"]
+def style_axes(ax):
+    ax.grid(True, which="both", alpha=0.25, linewidth=0.5)
+    ax.spines[["top", "right"]].set_visible(False)
 
 
-def plot_group(rows, group, machines, floor, outdir):
+def draw_floor(ax, floors):
+    """Dashed Instant-floor reference line(s), one per distinct machine floor.
+    With >1 machine, tag each line with the machine(s) it belongs to at the
+    right edge, since a floor otherwise carries no machine encoding."""
+    by_val = {}
+    for m, f in floors.items():
+        by_val.setdefault(f, []).append(m)
+    multi = len(floors) > 1
+    for f in sorted(by_val):
+        ax.axhline(f, **FLOOR_STYLE)
+        if multi:
+            ax.text(0.995, f, ", ".join(sorted(by_val[f])),
+                    transform=ax.get_yaxis_transform(), ha="right", va="bottom",
+                    fontsize=6.5, color="#888", clip_on=True)
+    return bool(floors)
+
+
+def finish(fig, out, title, fontsize=10.5):
+    """Set the one-line suptitle, then write `out.svg` + `out.pdf` (vector,
+    thesis-ready; `out` has no extension). Matches scripts/micro style."""
+    fig.suptitle(title, fontsize=fontsize)
+    top = 0.90 if "\n" in title else 0.95  # reserve more for a two-line headline
+    fig.tight_layout(rect=(0, 0, 1, top))
+    for ext in ("svg", "pdf"):
+        fig.savefig(f"{out}.{ext}", bbox_inches="tight")
+    plt.close(fig)
+    print(f"  wrote {out}.svg / .pdf")
+
+
+def plot_group(rows, group, machines, floors, outdir):
     title, xlabel, xscale = GROUPS[group]
     grp = [r for r in rows if r["group"] == group]
     if not grp:
@@ -123,7 +155,7 @@ def plot_group(rows, group, machines, floor, outdir):
         if variant:
             seen_var[variant] = mark
 
-        # median→p99 tail band for per-op points.
+        # median->p99 tail band for per-op points.
         per_op = [p for p in pts if p["mode"] == "per_op" and p["p99_ns"]]
         if per_op:
             bx = [p["x"] for p in per_op]
@@ -139,10 +171,7 @@ def plot_group(rows, group, machines, floor, outdir):
 
         ax.plot(xs, med, style, color=color, marker=mark, ms=5, lw=1.4, zorder=3)
 
-    if floor:
-        ax.axhline(floor, **FLOOR_STYLE)
-        ax.text(0.99, floor, f" floor {floor:.0f} ns", va="bottom", ha="right",
-                transform=ax.get_yaxis_transform(), color="#888", fontsize=7)
+    floored = draw_floor(ax, floors)
 
     ax.set_xscale(xscale)
     # log-y when the medians span more than ~30x.
@@ -151,8 +180,7 @@ def plot_group(rows, group, machines, floor, outdir):
         ax.set_yscale("log")
     ax.set_xlabel(xlabel)
     ax.set_ylabel("time per op (ns)")
-    ax.set_title(title)
-    ax.grid(True, which="both", ls=":", lw=0.5, alpha=0.5)
+    style_axes(ax)
 
     handles = [Line2D([], [], color=c, marker=BASE_MARK.get(s, "o"), lw=1.4,
                       label=LABEL.get(s, s)) for s, c in sorted(seen_series.items())]
@@ -164,24 +192,23 @@ def plot_group(rows, group, machines, floor, outdir):
         handles.append(Line2D([], [], color="none", label=""))
         handles += [Line2D([], [], color="#555", ls=STYLES[i % len(STYLES)], label=mc)
                     for i, mc in enumerate(machines)]
+    if floored:
+        handles.append(Line2D([], [], label="Instant floor", **FLOOR_STYLE))
     ax.legend(handles=handles, fontsize=8, framealpha=0.9)
 
-    fig.tight_layout()
-    for ext in ("svg", "pdf"):
-        fig.savefig(Path(outdir) / f"micro_init_{group}.{ext}")
-    plt.close(fig)
+    finish(fig, outdir / group, title)
 
 
 def main():
     src = sys.argv[1] if len(sys.argv) > 1 else "benches/data/micro_init"
     outdir = sys.argv[2] if len(sys.argv) > 2 else "figures/micro_init"
-    Path(outdir).mkdir(parents=True, exist_ok=True)
+    outdir = Path(outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
     rows = load(src)
     machines = sorted({r["machine"] for r in rows})
-    floor = floor_ns(src)
+    floors = {m: f for m, f in load_floors(src).items() if m in machines}
     for group in GROUPS:
-        plot_group(rows, group, machines, floor, outdir)
-    print(f"wrote {len(GROUPS)} figures to {outdir} (machines: {', '.join(machines)})")
+        plot_group(rows, group, machines, floors, outdir)
 
 
 if __name__ == "__main__":

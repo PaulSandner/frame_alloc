@@ -40,6 +40,7 @@ GROUPS = {
     "init_ranges":     "ranges",
     "init_host":       "ranges",
     "first_alloc":     "span",
+    "alloc_scan":      "scan_order",
     "add_usable_boot": "donate_frames",
     "add_usable_live": "occupancy",
     "regioned_init":   "regions",
