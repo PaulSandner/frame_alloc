@@ -1,0 +1,596 @@
+//! Stochastic fragmentation sweep.
+//!
+//! This bench measures uniform allocatable capacity after the shared stochastic
+//! workload. Each request-size probe reruns the same fixed-operation workload
+//! with the paired per-rep seed, then allocates one request shape repeatedly at
+//! the final quiescent barrier and frees the probe allocations before cleanup.
+//!
+//! Run:
+//! ```text
+//! FRAG_SWEEP_FORMAT=csv cargo bench --features stats --bench fragmentation_sweep
+//! ```
+//! Env knobs: `FRAG_SWEEP_POOLS`, `FRAG_SWEEP_UTIL_PEAK`,
+//! `FRAG_SWEEP_MIX`, `FRAG_SWEEP_REPS`, `FRAG_SWEEP_OPS_PER_FRAME`,
+//! `FRAG_SWEEP_MAX_OPS`, `FRAG_SWEEP_DEATH`,
+//! `FRAG_SWEEP_MULTI_ORDERS`, `FRAG_SWEEP_REQUESTS`,
+//! `FRAG_SWEEP_INCLUDE_DEPOT`. Requires `--features stats`.
+
+#[path = "common/harness.rs"]
+mod harness;
+#[path = "common/stats.rs"]
+mod stats;
+#[path = "common/sweep.rs"]
+mod sweep;
+#[path = "common/workload.rs"]
+mod workload;
+
+#[cfg(feature = "stats")]
+mod imp {
+    use crate::harness::{BenchCpuId, CPU, IdentityProv, n};
+    use crate::stats::env_usize;
+    use crate::sweep::{
+        BASE_SEED, CAP, DEFAULT_RAM_CAP_FRAMES, DEPOT_CAP, SLOTS, SLOW_POOL_CAP, build_in_pool,
+        cell_budget, deterministic_shuffle, order_seed, parse_list, snap_in, splitmix64,
+    };
+    use crate::workload::{
+        BASE, BASE_BYTES, FragSnapshot, HUGE_FRAMES, HUGE_ORDER, Knobs, LARGE, MeasureKind, ORDERS,
+        RunOptions,
+    };
+    use frame_alloc::{
+        AllocatorStats, BitmapBuddyAllocator, DepotAllocator, FreeListAllocator,
+        ListBuddyAllocator, NoInterruptControl, PhysicalAllocator, RegionInit,
+        SummaryBuddyAllocator,
+    };
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    type Summary = SummaryBuddyAllocator<ORDERS>;
+    type Bitmap = BitmapBuddyAllocator<ORDERS>;
+    type List = ListBuddyAllocator<ORDERS, IdentityProv, NoInterruptControl>;
+    type Flist = FreeListAllocator<IdentityProv, NoInterruptControl>;
+    type Depot<A> = DepotAllocator<A, BenchCpuId, SLOTS, CAP, DEPOT_CAP>;
+
+    const THREADS: usize = 1;
+    const CROSS_CPU: usize = 0;
+    const DEFAULT_POOLS: [usize; 7] = [4096, 8192, 16384, 32768, 65536, 262144, 1048576];
+    const DEFAULT_UTIL_PEAKS: [usize; 6] = [50, 70, 80, 90, 95, 99];
+    const DEFAULT_OPS_PER_FRAME: usize = 3;
+    const DEFAULT_MAX_OPS: usize = 3_145_728;
+    const DEFAULT_DEATH: usize = 30;
+
+    const CSV_HEADER: &str = "alloc,wrapper,pool_frames,threads,mix,util_peak_pct,\
+                              request_kind,request_frames,rep,seed,status,\
+                              prefill_fill_pct,mean_fill_pct,p50_fill_pct,p95_fill_pct,\
+                              peak_fill_pct,final_fill_pct,\
+                              free_frames,live_frames,int_frag_bytes,int_frag_ratio,\
+                              probe_successes,usable_frames,usable_pct_free,usable_pct_pool,\
+                              base_alloc_attempts,base_alloc_successes,\
+                              multi_alloc_attempts,multi_alloc_successes,\
+                              huge_alloc_attempts,huge_alloc_successes,\
+                              hp_success_pct,alloc_fail";
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum RequestKind {
+        Base,
+        Huge,
+    }
+
+    impl RequestKind {
+        fn as_str(self) -> &'static str {
+            match self {
+                Self::Base => "base",
+                Self::Huge => "huge",
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    struct Request {
+        kind: RequestKind,
+        frames: usize,
+    }
+
+    impl Request {
+        fn default_requests() -> Vec<Self> {
+            [4, 5, 16, 24, 64, 96, 256]
+                .into_iter()
+                .map(|frames| Self {
+                    kind: RequestKind::Base,
+                    frames,
+                })
+                .chain(std::iter::once(Self {
+                    kind: RequestKind::Huge,
+                    frames: HUGE_FRAMES,
+                }))
+                .collect()
+        }
+
+        fn allocate<A: PhysicalAllocator>(self, a: &A) -> Result<usize, frame_alloc::AllocError> {
+            match self.kind {
+                RequestKind::Base => a.allocate_physical(BASE, n(self.frames)),
+                RequestKind::Huge => a.allocate_physical(LARGE, n(1)),
+            }
+        }
+
+        unsafe fn deallocate<A: PhysicalAllocator>(self, a: &A, addr: usize) {
+            match self.kind {
+                RequestKind::Base => unsafe { a.deallocate_physical(BASE, n(self.frames), addr) },
+                RequestKind::Huge => unsafe { a.deallocate_physical(LARGE, n(1), addr) },
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct Mix {
+        name: &'static str,
+        multi_per_mille: usize,
+        huge_per_mille: usize,
+    }
+
+    #[derive(Clone, Copy)]
+    struct ProbeResult {
+        snap: FragSnapshot,
+        probe_successes: usize,
+        usable_frames: usize,
+    }
+
+    struct Row<'a> {
+        alloc: &'a str,
+        wrapper: &'a str,
+        pool: usize,
+        mix: &'a str,
+        util_peak: usize,
+        request: Request,
+        rep: usize,
+        seed: u64,
+        status: &'a str,
+        prefill_fill: f64,
+        mean_fill: f64,
+        p50_fill: f64,
+        p95_fill: f64,
+        peak_fill: f64,
+        final_fill: f64,
+        result: ProbeResult,
+        alloc_attempts: [u64; 3],
+        alloc_successes: [u64; 3],
+        hp_success_pct: String,
+        alloc_fail: u64,
+    }
+
+    impl Row<'_> {
+        fn write(&self) {
+            let free_frames = self.result.snap.free_bytes / BASE_BYTES;
+            let live_frames = self.result.snap.live_frames;
+            let int_frag = self.result.snap.internal_frag_bytes();
+            let int_frag_ratio = self.result.snap.internal_frag_ratio();
+            let usable_pct_free = if free_frames == 0 {
+                String::new()
+            } else {
+                format!(
+                    "{:.1}",
+                    100.0 * self.result.usable_frames as f64 / free_frames as f64
+                )
+            };
+            let usable_pct_pool = 100.0 * self.result.usable_frames as f64 / self.pool as f64;
+            println!(
+                "{alloc},{wrapper},{pool},{threads},{mix},{util_peak},{kind},{request_frames},\
+                 {rep},{seed},{status},\
+                 {prefill_fill:.1},{mean_fill:.1},{p50_fill:.1},{p95_fill:.1},\
+                 {peak_fill:.1},{final_fill:.1},\
+                 {free_frames},{live_frames},{int_frag},{int_frag_ratio:.4},\
+                 {probe_successes},{usable_frames},{usable_pct_free},{usable_pct_pool:.1},\
+                 {ba},{bs},{ma},{ms},{ha},{hs},{hp},{alloc_fail}",
+                alloc = self.alloc,
+                wrapper = self.wrapper,
+                pool = self.pool,
+                threads = THREADS,
+                mix = self.mix,
+                util_peak = self.util_peak,
+                kind = self.request.kind.as_str(),
+                request_frames = self.request.frames,
+                rep = self.rep,
+                seed = self.seed,
+                status = self.status,
+                prefill_fill = self.prefill_fill,
+                mean_fill = self.mean_fill,
+                p50_fill = self.p50_fill,
+                p95_fill = self.p95_fill,
+                peak_fill = self.peak_fill,
+                final_fill = self.final_fill,
+                free_frames = free_frames,
+                live_frames = live_frames,
+                int_frag = int_frag,
+                int_frag_ratio = int_frag_ratio,
+                probe_successes = self.result.probe_successes,
+                usable_frames = self.result.usable_frames,
+                usable_pct_free = usable_pct_free,
+                usable_pct_pool = usable_pct_pool,
+                ba = self.alloc_attempts[0],
+                bs = self.alloc_successes[0],
+                ma = self.alloc_attempts[1],
+                ms = self.alloc_successes[1],
+                ha = self.alloc_attempts[2],
+                hs = self.alloc_successes[2],
+                hp = self.hp_success_pct.as_str(),
+                alloc_fail = self.alloc_fail,
+            );
+        }
+    }
+
+    fn parse_requests() -> Vec<Request> {
+        let Ok(spec) = std::env::var("FRAG_SWEEP_REQUESTS") else {
+            return Request::default_requests();
+        };
+        let mut out = Vec::new();
+        for token in spec.split(',') {
+            let token = token.trim();
+            let req = if token.eq_ignore_ascii_case("huge") {
+                Request {
+                    kind: RequestKind::Huge,
+                    frames: HUGE_FRAMES,
+                }
+            } else {
+                Request {
+                    kind: RequestKind::Base,
+                    frames: token.parse::<usize>().unwrap_or_else(|_| {
+                        panic!("FRAG_SWEEP_REQUESTS contains invalid value {token:?}")
+                    }),
+                }
+            };
+            assert!(req.frames > 0, "FRAG_SWEEP_REQUESTS values must be > 0");
+            assert!(
+                !out.contains(&req),
+                "FRAG_SWEEP_REQUESTS contains duplicate value {token:?}"
+            );
+            out.push(req);
+        }
+        assert!(!out.is_empty(), "FRAG_SWEEP_REQUESTS must not be empty");
+        out
+    }
+
+    fn parse_multi_orders() -> (usize, usize) {
+        let spec = std::env::var("FRAG_SWEEP_MULTI_ORDERS").unwrap_or_else(|_| "1-3".to_string());
+        let token = spec.trim();
+        let (lo, hi) = token.split_once('-').unwrap_or_else(|| {
+            panic!("FRAG_SWEEP_MULTI_ORDERS value {token:?} is not a min-max range")
+        });
+        let lo: usize = lo
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("FRAG_SWEEP_MULTI_ORDERS min {lo:?} is not an integer"));
+        let hi: usize = hi
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("FRAG_SWEEP_MULTI_ORDERS max {hi:?} is not an integer"));
+        assert!(
+            lo >= 1 && lo <= hi,
+            "FRAG_SWEEP_MULTI_ORDERS must satisfy 1 <= min <= max"
+        );
+        assert!(
+            hi < HUGE_ORDER,
+            "FRAG_SWEEP_MULTI_ORDERS max {hi} must be < huge order {HUGE_ORDER}"
+        );
+        (lo, hi)
+    }
+
+    fn parse_mixes() -> Vec<Mix> {
+        let spec = std::env::var("FRAG_SWEEP_MIX").unwrap_or_else(|_| "base,kernel,huge".into());
+        let mut out = Vec::new();
+        for token in spec.split(',') {
+            let token = token.trim();
+            let mix = match token {
+                "base" => Mix {
+                    name: "base",
+                    multi_per_mille: 0,
+                    huge_per_mille: 0,
+                },
+                "kernel" => Mix {
+                    name: "kernel",
+                    multi_per_mille: 150,
+                    huge_per_mille: 20,
+                },
+                "huge" => Mix {
+                    name: "huge",
+                    multi_per_mille: 150,
+                    huge_per_mille: 100,
+                },
+                _ => panic!("FRAG_SWEEP_MIX contains unsupported value {token:?}"),
+            };
+            assert!(
+                out.iter().all(|m: &Mix| m.name != mix.name),
+                "FRAG_SWEEP_MIX contains duplicate value {token}"
+            );
+            out.push(mix);
+        }
+        assert!(!out.is_empty(), "FRAG_SWEEP_MIX must not be empty");
+        out
+    }
+
+    fn env_flag(key: &str, default: bool) -> bool {
+        match std::env::var(key).as_deref() {
+            Ok("0") => false,
+            Ok("1") => true,
+            Ok(v) => panic!("{key} must be 0 or 1, got {v:?}"),
+            Err(_) => default,
+        }
+    }
+
+    fn fill_pct(frames: usize, pool: usize) -> f64 {
+        100.0 * frames as f64 / pool as f64
+    }
+
+    fn capacity_probe<A>(a: &A, live: usize, request: Request) -> ProbeResult
+    where
+        A: PhysicalAllocator + AllocatorStats,
+    {
+        CPU.with(|cpu| cpu.set(0));
+        let snap = snap_in(a, live).expect("stats-gated allocator snapshot missing");
+        let mut held = Vec::new();
+        while let Ok(addr) = request.allocate(a) {
+            held.push(addr);
+        }
+        let probe_successes = held.len();
+        for addr in held {
+            // SAFETY: each address was just returned by the probe with exactly this
+            // request shape and is freed once before workers leave the barrier.
+            unsafe { request.deallocate(a, addr) };
+        }
+        ProbeResult {
+            snap,
+            probe_successes,
+            usable_frames: probe_successes * request.frames,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_candidate<A, Build>(
+        csv: bool,
+        alloc: &str,
+        wrapper: &str,
+        pool: usize,
+        mix: &Mix,
+        util_peak: usize,
+        rep: usize,
+        seed: u64,
+        k: Knobs,
+        request: Request,
+        build: Build,
+    ) where
+        A: PhysicalAllocator + RegionInit + AllocatorStats + Sync,
+        Build: FnOnce() -> (A, crate::harness::Region),
+    {
+        let (a, region) = build();
+        let result = Cell::new(None);
+        let options = RunOptions {
+            kind: MeasureKind::Fragmentation,
+            min_runtime: Duration::ZERO,
+            reservoir_cap: 0,
+        };
+        let (samples, _wall, fill, prefill_frames, aborted) = crate::workload::run_config_with(
+            &a,
+            THREADS,
+            k,
+            pool,
+            seed,
+            options,
+            cell_budget(),
+            None,
+            |al, live| result.set(Some(capacity_probe(al, live, request))),
+        );
+        drop(a);
+        drop(region);
+
+        let result = result
+            .take()
+            .expect("final fragmentation snapshot closure did not run");
+        let prefill_fill = fill_pct(prefill_frames, pool);
+        let prefill_ok = prefill_fill + 1.0 >= util_peak as f64;
+        let status = if aborted {
+            "fragmentation-timeout"
+        } else if prefill_ok {
+            "ok"
+        } else {
+            "prefill-failed"
+        };
+        let hp_success_pct = if samples.alloc_attempts[2] > 0 {
+            format!(
+                "{:.1}",
+                100.0 * samples.alloc_successes[2] as f64 / samples.alloc_attempts[2] as f64
+            )
+        } else {
+            String::new()
+        };
+
+        if csv {
+            Row {
+                alloc,
+                wrapper,
+                pool,
+                mix: mix.name,
+                util_peak,
+                request,
+                rep,
+                seed,
+                status,
+                prefill_fill,
+                mean_fill: 100.0 * fill.mean_frames / pool as f64,
+                p50_fill: fill_pct(fill.p50_frames, pool),
+                p95_fill: fill_pct(fill.p95_frames, pool),
+                peak_fill: fill_pct(fill.max_frames, pool),
+                final_fill: fill_pct(fill.final_frames, pool),
+                result,
+                alloc_attempts: samples.alloc_attempts,
+                alloc_successes: samples.alloc_successes,
+                hp_success_pct,
+                alloc_fail: samples.non_huge_alloc_failures(),
+            }
+            .write();
+        } else {
+            let free_frames = result.snap.free_bytes / BASE_BYTES;
+            eprintln!(
+                "    {alloc:>8}/{wrapper:<21} rep={rep} req={kind}:{frames:<4} \
+                 fill={fill:.1}% free={free_frames} usable={usable} status={status}",
+                kind = request.kind.as_str(),
+                frames = request.frames,
+                fill = fill_pct(fill.final_frames, pool),
+                usable = result.usable_frames,
+            );
+        }
+    }
+
+    pub fn run(csv: bool) {
+        let mut pools = parse_list("FRAG_SWEEP_POOLS", &DEFAULT_POOLS, false);
+        let mut util_peaks = parse_list("FRAG_SWEEP_UTIL_PEAK", &DEFAULT_UTIL_PEAKS, false);
+        let mut mixes = parse_mixes();
+        let mut requests = parse_requests();
+        let reps = env_usize("FRAG_SWEEP_REPS", 7);
+        let ops_per_frame = env_usize("FRAG_SWEEP_OPS_PER_FRAME", DEFAULT_OPS_PER_FRAME);
+        let max_ops = env_usize("FRAG_SWEEP_MAX_OPS", DEFAULT_MAX_OPS);
+        let death = env_usize("FRAG_SWEEP_DEATH", DEFAULT_DEATH);
+        let (multi_min_order, multi_max_order) = parse_multi_orders();
+        let include_depot = env_flag("FRAG_SWEEP_INCLUDE_DEPOT", true);
+        let depot_wrapper = format!("depot-lazy-c{CAP}-d{DEPOT_CAP}");
+
+        assert!(reps > 0, "FRAG_SWEEP_REPS must be > 0");
+        assert!(ops_per_frame > 0, "FRAG_SWEEP_OPS_PER_FRAME must be > 0");
+        assert!(max_ops > 0, "FRAG_SWEEP_MAX_OPS must be > 0");
+        assert!(death <= 100, "FRAG_SWEEP_DEATH must be <= 100");
+        assert!(
+            util_peaks.iter().all(|&v| v <= 100),
+            "FRAG_SWEEP_UTIL_PEAK values must be <= 100"
+        );
+
+        let schedule_seed = order_seed();
+        deterministic_shuffle(&mut pools, schedule_seed ^ 0x31);
+        deterministic_shuffle(&mut util_peaks, schedule_seed ^ 0x32);
+        deterministic_shuffle(&mut mixes, schedule_seed ^ 0x33);
+        deterministic_shuffle(&mut requests, schedule_seed ^ 0x34);
+
+        eprintln!(
+            "fragmentation sweep - pools={pools:?} threads={THREADS} cross={CROSS_CPU} \
+             mixes={mix_names:?} util={util_peaks:?} requests={requests:?} \
+             reps={reps} ops/frame={ops_per_frame} max_ops={max_ops} death={death} \
+             orders={multi_min_order}-{multi_max_order} depot={include_depot}",
+            mix_names = mixes.iter().map(|m| m.name).collect::<Vec<_>>(),
+        );
+        if csv {
+            println!("{CSV_HEADER}");
+        }
+
+        let total_cells = pools.len() * mixes.len() * util_peaks.len() * requests.len();
+        let mut cell_idx = 0usize;
+        for &pool in &pools {
+            let committed = pool <= DEFAULT_RAM_CAP_FRAMES;
+            let slow_ok = pool <= SLOW_POOL_CAP;
+            let region_bytes = pool
+                .checked_mul(BASE_BYTES)
+                .expect("pool byte size overflow");
+            let ops = pool.saturating_mul(ops_per_frame).min(max_ops).max(1);
+            for mix in &mixes {
+                for &util_peak in &util_peaks {
+                    let k = Knobs {
+                        ops,
+                        cross_cpu_pct: CROSS_CPU,
+                        multi_per_mille: mix.multi_per_mille,
+                        huge_per_mille: mix.huge_per_mille,
+                        death_pct: death,
+                        multi_min_order,
+                        multi_max_order,
+                        util_floor_pct: 50,
+                        util_peak_pct: util_peak,
+                        util_cycles: 0,
+                        ..Knobs::default()
+                    };
+                    for &request in &requests {
+                        cell_idx += 1;
+                        eprintln!(
+                            "[cell {cell_idx}/{total_cells}] pool={pool} mix={mix} \
+                             util={util_peak} req={kind}:{frames} ops={ops}",
+                            mix = mix.name,
+                            kind = request.kind.as_str(),
+                            frames = request.frames,
+                        );
+                        for rep in 0..reps {
+                            let seed = splitmix64(BASE_SEED.wrapping_add(rep as u64));
+
+                            macro_rules! candidate {
+                                ($alloc:literal, $ty:ty, $buddy:literal, $run:expr) => {{
+                                    if $run {
+                                        run_candidate::<$ty, _>(
+                                            csv,
+                                            $alloc,
+                                            "bare",
+                                            pool,
+                                            mix,
+                                            util_peak,
+                                            rep,
+                                            seed,
+                                            k,
+                                            request,
+                                            || {
+                                                build_in_pool::<$ty>(
+                                                    pool,
+                                                    region_bytes,
+                                                    committed,
+                                                    $buddy,
+                                                    || <$ty>::new(BASE),
+                                                )
+                                            },
+                                        );
+                                        if include_depot {
+                                            run_candidate::<Depot<$ty>, _>(
+                                                csv,
+                                                $alloc,
+                                                &depot_wrapper,
+                                                pool,
+                                                mix,
+                                                util_peak,
+                                                rep,
+                                                seed,
+                                                k,
+                                                request,
+                                                || {
+                                                    build_in_pool::<Depot<$ty>>(
+                                                        pool,
+                                                        region_bytes,
+                                                        committed,
+                                                        $buddy,
+                                                        || {
+                                                            DepotAllocator::new(
+                                                                BASE,
+                                                                <$ty>::new(BASE),
+                                                            )
+                                                        },
+                                                    )
+                                                },
+                                            );
+                                        }
+                                    }
+                                }};
+                            }
+
+                            candidate!("bitmap", Bitmap, true, true);
+                            candidate!("summary", Summary, true, true);
+                            candidate!("list", List, false, slow_ok);
+                            candidate!("freelist", Flist, false, slow_ok);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    let csv = std::env::var("FRAG_SWEEP_FORMAT").as_deref() == Ok("csv");
+    #[cfg(not(feature = "stats"))]
+    {
+        let _ = csv;
+        eprintln!(
+            "fragmentation_sweep: build with `--features stats` - the comparable \
+             capacity snapshot is stats-gated."
+        );
+    }
+    #[cfg(feature = "stats")]
+    imp::run(csv);
+}

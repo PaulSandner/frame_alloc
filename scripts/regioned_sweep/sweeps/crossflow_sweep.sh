@@ -21,7 +21,7 @@
 #   echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
 #
 # Run all steps:     ./scripts/regioned_sweep/sweeps/crossflow_sweep.sh            (or: all)
-# One step:          ./scripts/regioned_sweep/sweeps/crossflow_sweep.sh bench|meta|plot
+# One step:          ./scripts/regioned_sweep/sweeps/crossflow_sweep.sh bench|plot
 # Override machine:  MACHINE=desktop ./scripts/regioned_sweep/sweeps/crossflow_sweep.sh all
 #
 # Honors every REG_* knob (see benches/regioned_sweep.rs) and BENCH_MAX_THREADS /

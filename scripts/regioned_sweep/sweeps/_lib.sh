@@ -87,7 +87,6 @@ run_plot() {
 reg_dispatch() {
     case "${1:-all}" in
         bench) run_bench ;;
-        meta) run_meta ;;
         plot) run_plot ;;
         all)
             run_bench

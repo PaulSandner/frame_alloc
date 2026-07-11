@@ -39,6 +39,7 @@ run_bench() {
     mv "$tmp_csv" "$CSV"
     trap - RETURN
     echo "   $(($(wc -l < "$CSV") - 1)) rows  [machine: $MACHINE]"
+    run_meta
 }
 
 run_meta() {
@@ -61,7 +62,7 @@ case "${1:-all}" in
     bench) run_bench ;;
     plot) run_plot ;;
     all)
-        run_bench; run_meta; run_plot
+        run_bench; run_plot
         echo "fragmentation artifacts refreshed for machine: $MACHINE"
         ;;
     *)

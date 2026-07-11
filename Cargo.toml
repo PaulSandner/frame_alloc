@@ -59,6 +59,10 @@ harness = false
 name = "fragmentation"
 harness = false
 
+[[bench]]
+name = "fragmentation_sweep"
+harness = false
+
 [dependencies]
 
 [lints.rust]
