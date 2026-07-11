@@ -15,9 +15,6 @@ pub enum AllocError {
 ///
 /// These describe the *checkable* preconditions of initialisation. The remaining
 /// unverifiable preconditions live in the `# Safety` contract instead.
-///
-/// On any `Err` the allocator is left untouched (see the [`RegionInit`] contract),
-/// so a corrected retry is permitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum InitError {
@@ -75,15 +72,42 @@ impl core::fmt::Display for InitError {
 
 /// Trait for physical frame allocators.
 ///
+/// # Contract guarantees
+///
+/// [`allocate_physical`](Self::allocate_physical) is a safe method whose returned
+/// address may later be passed to unsafe deallocation paths. Implementors must
+/// guarantee that every successful allocation:
+///
+/// * returns the base of `count` contiguous frames of size `ps`;
+/// * returns a base address aligned to `ps.bytes()`;
+/// * represents the whole byte range `[base, base + count * ps.bytes())` without
+///   arithmetic overflow;
+/// * transfers exclusive ownership of that range to the caller until it is
+///   returned with [`deallocate_physical`](Self::deallocate_physical); and
+/// * never returns a range that overlaps any still-live allocation.
+///
+/// On `Err`, the allocator must not transfer ownership of any frame.
+///
 /// # Safety
 ///
-/// Implementors must guarantee:
-/// * `allocate_physical` returns addresses aligned to `ps.bytes()` backed by
-///   real, exclusively-owned physical memory.
+/// This is an unsafe trait because safe callers and generic wrappers may rely on
+/// successful allocations being real, unique physical frames. Implementors must
+/// ensure that every successful allocation is backed by physical memory managed
+/// by this allocator and exclusively owned until deallocation.
+///
+/// # Errors
+///
+/// Unsupported page sizes, unrepresentable requests, requests too large for the
+/// allocator's configuration, and exhausted memory must be reported with
+/// [`AllocError`] rather than by returning an address that violates the contract.
 pub unsafe trait PhysicalAllocator {
     /// Allocate `count` contiguous frames of size `ps`.
     ///
     /// Returns the **physical** base address on success.
+    ///
+    /// # Errors
+    ///
+    /// See the trait-level `# Errors` documentation.
     fn allocate_physical(&self, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError>;
 
     /// Return `count` contiguous frames of size `ps` starting at `phys`.
