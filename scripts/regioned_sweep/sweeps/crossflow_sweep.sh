@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 #
-# regioned_sweep — cross-region free flow (Profile 3).
+# regioned_sweep — cross-region free flow.
 #
 #   1. bench — run the sweep      -> benches/data/regioned_crossflow/<machine>.csv
 #   2. meta  — capture provenance -> benches/data/regioned_crossflow/<machine>.meta.json
+#   3. plot  — render figures     -> figures/regioned_crossflow/
 #
 # Allocates on one CPU/home region and frees from another: a free routes by
 # physical address back to its owning region, so a cross-CPU free is a cross-region
@@ -20,7 +21,7 @@
 #   echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
 #
 # Run all steps:     ./scripts/regioned_sweep/sweeps/crossflow_sweep.sh            (or: all)
-# One step:          ./scripts/regioned_sweep/sweeps/crossflow_sweep.sh bench|meta
+# One step:          ./scripts/regioned_sweep/sweeps/crossflow_sweep.sh bench|meta|plot
 # Override machine:  MACHINE=desktop ./scripts/regioned_sweep/sweeps/crossflow_sweep.sh all
 #
 # Honors every REG_* knob (see benches/regioned_sweep.rs) and BENCH_MAX_THREADS /

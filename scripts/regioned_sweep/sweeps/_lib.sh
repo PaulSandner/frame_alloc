@@ -4,16 +4,22 @@
 # `source`s this file and calls `reg_dispatch "$@"`. Mirrors the selection_sweep
 # sweep scripts: per-machine CSV/meta/log, host preflight, provenance capture.
 #
-# There are no regioned plot scripts yet, so `plot`/`all` stop after bench+meta
-# and note that figures are a follow-up.
-
 : "${STUDY:?_lib.sh: STUDY must be set by the caller}"
 DATA="benches/data/$STUDY"
+PLOT_DIR="scripts/regioned_sweep/plots"
 MACHINE="${MACHINE:-$(hostname | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-//;s/-$//')}"
 CSV="$DATA/$MACHINE.csv"
 META="$DATA/$MACHINE.meta.json"
 LOG="$DATA/$MACHINE.log"
 FLOOR=""
+
+case "$STUDY" in
+    regioned_sweep) PLOT_SCRIPT="${PLOT_SCRIPT:-plot.py}" ;;
+    regioned_scaling) PLOT_SCRIPT="${PLOT_SCRIPT:-scaling_plot.py}" ;;
+    regioned_crossflow) PLOT_SCRIPT="${PLOT_SCRIPT:-crossflow_plot.py}" ;;
+    regioned_fallback) PLOT_SCRIPT="${PLOT_SCRIPT:-fallback_plot.py}" ;;
+    *) PLOT_SCRIPT="${PLOT_SCRIPT:-plot.py}" ;;
+esac
 
 # Shared knob defaults common to every profile.
 export REG_REPS="${REG_REPS:-7}"
@@ -73,19 +79,23 @@ run_meta() {
     mv "$tmp_meta" "$META"
 }
 
+run_plot() {
+    echo "== render figures (all machines in $DATA) -> figures/$STUDY/ =="
+    python3 "$PLOT_DIR/$PLOT_SCRIPT" "$DATA" "figures/$STUDY/"
+}
+
 reg_dispatch() {
     case "${1:-all}" in
         bench) run_bench ;;
         meta) run_meta ;;
-        plot)
-            echo "regioned_sweep: no plot scripts yet — CSV is at $CSV (figures are a follow-up)." >&2
-            ;;
+        plot) run_plot ;;
         all)
             run_bench
-            echo "$STUDY artifacts written for machine: $MACHINE (plotting is a follow-up)."
+            run_plot
+            echo "$STUDY artifacts refreshed for machine: $MACHINE"
             ;;
         *)
-            echo "usage: $0 [all|bench|meta]   (env: MACHINE, REG_*, BENCH_MAX_THREADS)" >&2
+            echo "usage: $0 [all|bench|meta|plot]   (env: MACHINE, REG_*, BENCH_MAX_THREADS)" >&2
             exit 2
             ;;
     esac

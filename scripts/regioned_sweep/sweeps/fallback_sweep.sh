@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 #
-# regioned_sweep — fallback pressure + contiguity (Profiles 2 & 5).
+# regioned_sweep — fallback pressure + contiguity.
 #
 #   1. bench — run the sweep      -> benches/data/regioned_fallback/<machine>.csv
 #   2. meta  — capture provenance -> benches/data/regioned_fallback/<machine>.meta.json
+#   3. plot  — render figures     -> figures/regioned_fallback/
 #
 # Forces the home region to deplete while other regions still have space: few
 # threads (few home regions) against a high region count means allocation piles on
@@ -15,10 +16,6 @@
 # Equal vs. asymmetric layout exposes small-region starvation and hot->cold
 # fallback.
 #
-# The region-internal fallback rate/depth are not directly observable (see the
-# module header); they are inferred from the layout plus the latency cliff and
-# huge-success collapse.
-#
 # Per-machine files (named by $MACHINE, default: hostname slug).
 #
 # Before running (quiet the CPU for stable tails):
@@ -26,7 +23,7 @@
 #   echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
 #
 # Run all steps:     ./scripts/regioned_sweep/sweeps/fallback_sweep.sh            (or: all)
-# One step:          ./scripts/regioned_sweep/sweeps/fallback_sweep.sh bench|meta
+# One step:          ./scripts/regioned_sweep/sweeps/fallback_sweep.sh bench|meta|plot
 # Override machine:  MACHINE=desktop ./scripts/regioned_sweep/sweeps/fallback_sweep.sh all
 #
 # Honors every REG_* knob (see benches/regioned_sweep.rs) and BENCH_MAX_THREADS /
@@ -39,7 +36,6 @@ STUDY=regioned_fallback
 export REG_REGIONS="${REG_REGIONS:-8}"
 export REG_LAYOUT="${REG_LAYOUT:-equal,asym}"
 export REG_POOLS="${REG_POOLS:-262144}"
-export REG_THREADS="${REG_THREADS:-1,4}"
 export REG_MIX="${REG_MIX:-huge}"
 export REG_CROSS="${REG_CROSS:-0}"
 export REG_FLOWS="${REG_FLOWS:-symmetric}"

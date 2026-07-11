@@ -2,46 +2,34 @@
 //!
 //! Drives four production candidates through the *same* phased multi-tenant
 //! workload over a grid of **region-count × layout × pool × threads × size-mix ×
-//! cross-region-free**, with paired per-rep seeds — the workload-scale companion
-//! to the controlled per-call costs in `micro_regioned.rs`.
+//! cross-region-free**, with paired per-rep seeds.
 //!
 //! ## Candidates (CSV grouped by `wrapper`)
 //!
 //! All use [`SummaryBuddyAllocator`] as the base backend; `alloc` is always
 //! `summary`, the candidate is the `wrapper` label:
 //!
-//! * `bare` — plain `Summary` (region-independent baseline).
-//! * `depot-lazy-c<CAP>-d<DEPOT_CAP>` — `Summary` under the lazy shared depot
+//! * `bare` - plain `Summary` (region-independent baseline).
+//! * `depot-lazy-c<CAP>-d<DEPOT_CAP>` - `Summary` under the lazy shared depot
 //!   (region-independent baseline).
-//! * `regioned-r<R>-<layout>` — [`RegionedAllocator`] over `R` disjoint spans of
+//! * `regioned-r<R>-<layout>` - [`RegionedAllocator`] over `R` disjoint spans of
 //!   `Summary`.
-//! * `regioned-r<R>-<layout>+depot` — regioned over per-region `Summary` + lazy
+//! * `regioned-r<R>-<layout>+depot` - regioned over per-region `Summary` + lazy
 //!   depot. Regioned and depot solve different problems (placement/locality vs.
 //!   contiguity sequestration); this row isolates their interaction.
 //!
 //! The two baselines run once per grid cell; the two regioned candidates run for
 //! every `(regions, layout)` point. **Total usable capacity is held fixed** across
-//! region counts — a pool of `P` frames is carved into `R` disjoint, max-block
+//! region counts - a pool of `P` frames is carved into `R` disjoint, max-block
 //! (2 MiB) aligned sub-spans summing to `P`, so a larger `R` means smaller
 //! per-region pools, never more memory.
 //!
 //! ## Layouts
 //!
-//! * `equal` — `R` sub-spans of ~`P/R` frames each.
-//! * `asym` — one small low/DMA-like region (~half the equal share) plus larger
+//! * `equal` - `R` sub-spans of ~`P/R` frames each.
+//! * `asym` - one small low/DMA-like region (~half the equal share) plus larger
 //!   equal peers; the imbalance shape for fallback / contiguity / starvation
 //!   stress. (Identical to `equal` at `R = 1`, so `asym` is skipped there.)
-//!
-//! ## Observable vs. inferred metrics
-//!
-//! `RegionedAllocator` exposes only **aggregate** [`AllocatorStats`] (summed
-//! total/free/largest) and has no hit/fallback counters, so per-region occupancy,
-//! local-region hit rate, and fallback rate/depth are **not measured directly**.
-//! They are *inferred* from the layout plus the observable effect: the huge-page
-//! success collapse (`hp_success_pct` with the `huge_alloc_*` counts) while
-//! aggregate memory stays ample is the locality-vs-contiguity trade this sweep
-//! exists to show; cross-region free flow is read from `handoff_actual_pct` and
-//! free-class latency; contention scaling from throughput and alloc-class tails.
 //!
 //! Run:
 //! ```text
@@ -120,9 +108,7 @@ impl Layout {
 
 /// CSV header for this study. Mirrors the canonical column set of
 /// [`sweep::CSV_HEADER`] with `regions`/`layout` inserted after `wrapper` and a
-/// `flow` column after `cross_cpu`; the always-empty-for-regioned depot/per-order
-/// columns (`flush_per_huge`, `depot_occ_pct`, `frag_index`, `huge_free`,
-/// `seq_frames`) are dropped for a uniform schema.
+/// `flow` column after `cross_cpu`.
 const REG_CSV_HEADER: &str = "alloc,wrapper,regions,layout,pool_frames,threads,mix,cross_cpu,flow,handoff_actual_pct,free_handoffs,free_decisions,\
                               class,rep,seed,status,observed,samples,p50_ns,p99_ns,p999_ns,max_ns,\
                               attempt_mops,success_mops,workload_iter_mops,\
@@ -199,7 +185,7 @@ fn reg_emit(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg, regions: usize, 
 /// multiple of [`MAX_BLOCK`] and summing exactly to `pool`.
 ///
 /// `equal` splits evenly (remainder to the last regions); `asym` reserves a small
-/// low region (~half the equal share, min one block) and splits the rest equally.
+/// low region (ca. half the equal share, min one block) and splits the rest equally.
 fn region_spans(pool: usize, r: usize, layout: Layout) -> Vec<usize> {
     assert_eq!(
         pool % MAX_BLOCK,
@@ -431,7 +417,7 @@ fn main() {
 
     let floor_ns = stats::report_floor_ns();
     eprintln!(
-        "regioned-sweep — regions={regions_list:?} layouts={:?} pools={pools:?} \
+        "regioned-sweep - regions={regions_list:?} layouts={:?} pools={pools:?} \
          threads={threads_list:?} cross={cross_list:?} flows={flows:?} util={util_peaks:?} \
          mix={mix_sel} bare={include_bare} producers={producers}‰ reps={reps} \
          ops/frame={ops_per_frame} max_ops={max_ops} floor={floor_ns}ns",

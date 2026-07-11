@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 #
-# regioned_sweep — region-count scaling (Profile 1).
+# regioned_sweep — region-count scaling.
 #
 #   1. bench — run the sweep      -> benches/data/regioned_scaling/<machine>.csv
 #   2. meta  — capture provenance -> benches/data/regioned_scaling/<machine>.meta.json
+#   3. plot  — render figures     -> figures/regioned_scaling/
 #
 # Isolates the region axis at a fixed mid-fill target and the kernel mix, over the
 # full thread ladder and one symmetric cross-region-free point. Answers the core
@@ -19,7 +20,7 @@
 #   echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
 #
 # Run all steps:     ./scripts/regioned_sweep/sweeps/scaling_sweep.sh            (or: all)
-# One step:          ./scripts/regioned_sweep/sweeps/scaling_sweep.sh bench|meta
+# One step:          ./scripts/regioned_sweep/sweeps/scaling_sweep.sh bench|meta|plot
 # Override machine:  MACHINE=desktop ./scripts/regioned_sweep/sweeps/scaling_sweep.sh all
 # Override any axis:  REG_POOLS=262144 ./scripts/regioned_sweep/sweeps/scaling_sweep.sh
 #

@@ -4,6 +4,7 @@
 #
 #   1. bench — run the sweep      -> benches/data/regioned_sweep/<machine>.csv
 #   2. meta  — capture provenance -> benches/data/regioned_sweep/<machine>.meta.json
+#   3. plot  — render figures     -> figures/regioned_sweep/
 #
 # The decision grid across the four candidates (bare summary, summary+lazy depot,
 # regioned<summary>, regioned<summary+depot>) over region-count × threads × the
@@ -19,7 +20,7 @@
 #   echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
 #
 # Run all steps:     ./scripts/regioned_sweep/sweeps/sweep.sh            (or: all)
-# One step:          ./scripts/regioned_sweep/sweeps/sweep.sh bench|meta
+# One step:          ./scripts/regioned_sweep/sweeps/sweep.sh bench|meta|plot
 # Override machine:  MACHINE=desktop ./scripts/regioned_sweep/sweeps/sweep.sh all
 # Quick smoke:       REG_OPS=2000 REG_REPS=1 REG_POOLS=65536 REG_THREADS=1,4 \
 #                      REG_REGIONS=1,2,4 ./scripts/regioned_sweep/sweeps/sweep.sh bench
