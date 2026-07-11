@@ -21,15 +21,12 @@
 # Honors every DEP_* knob (see benches/depot_sweep.rs) and BENCH_MAX_THREADS /
 # BENCH_CELL_BUDGET_S.
 set -euo pipefail
-cd "$(dirname "$0")/../../.."
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR/../../.."
 
-HERE=scripts/depot_sweep/plots
-DATA=benches/data/depot_crosscpu
-MACHINE="${MACHINE:-$(hostname | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-//;s/-$//')}"
-CSV="$DATA/$MACHINE.csv"
-META="$DATA/$MACHINE.meta.json"
-LOG="$DATA/$MACHINE.log"
-FLOOR=""
+STUDY=depot_crosscpu
+LABEL="depot_sweep cross-CPU sensitivity"
+PLOT_SCRIPT=crosscpu_plot.py
 
 export DEP_BACKENDS="${DEP_BACKENDS:-summary}"
 export DEP_POOLS="${DEP_POOLS:-65536,262144}"
@@ -40,79 +37,18 @@ export DEP_MIX="${DEP_MIX:-kernel}"
 export DEP_FLOWS="${DEP_FLOWS:-directional,symmetric}"
 export DEP_HANDOFF="${DEP_HANDOFF:-0,25,50,75,100}"
 export DEP_SYM="${DEP_SYM:-0,20,50}"
-export DEP_UTIL_CYCLES="${DEP_UTIL_CYCLES:-0}"
-export DEP_REPS="${DEP_REPS:-7}"
-export DEP_OPS_PER_FRAME="${DEP_OPS_PER_FRAME:-2}"
-export DEP_MIN_OPS="${DEP_MIN_OPS:-0}"
-export DEP_MAX_OPS="${DEP_MAX_OPS:-4000000}"
-export DEP_PRODUCERS="${DEP_PRODUCERS:-500}"
-export DEP_DEATH="${DEP_DEATH:-30}"
-export DEP_RAM_CAP="${DEP_RAM_CAP:-1048576}"
-export DEP_UTIL_FLOOR="${DEP_UTIL_FLOOR:-50}"
-export BENCH_MIN_RUNTIME_MS="${BENCH_MIN_RUNTIME_MS:-500}"
-export BENCH_LATENCY_SAMPLES="${BENCH_LATENCY_SAMPLES:-10000}"
-export BENCH_CELL_BUDGET_S="${BENCH_CELL_BUDGET_S:-90}"
-export BENCH_IMPRACTICAL_SKIP="${BENCH_IMPRACTICAL_SKIP:-2}"
-export BENCH_ORDER_SEED="${BENCH_ORDER_SEED:-2974628459203128626}"
+KNOBS="flows=$DEP_FLOWS handoff=$DEP_HANDOFF sym=$DEP_SYM"
 
-run_bench() {
-    echo "== depot_sweep cross-CPU sensitivity -> $CSV =="
-    echo "   flows=$DEP_FLOWS handoff=$DEP_HANDOFF sym=$DEP_SYM"
-    mkdir -p "$DATA"
-    export BENCH_CPU_LIST="${BENCH_CPU_LIST:-}"
-    BENCH_CPU_LIST="$(python3 scripts/bench_preflight.py)"
-    export BENCH_CPU_LIST
-    if [ -z "${DEP_THREADS:-}" ]; then
-        DEP_THREADS="$(python3 -c 'import os
+source "$SCRIPT_DIR/_lib.sh"
+
+# Cross-CPU routing needs at least two CPUs; ladder starts at two threads.
+resolve_threads() {
+    python3 -c 'import os
 n=len(os.environ["BENCH_CPU_LIST"].split(","))
 if n < 2: raise SystemExit("cross-CPU sweep requires at least two CPUs")
 v=[]; x=2
 while x <= n: v.append(str(x)); x *= 2
-print(",".join(v))')"
-        export DEP_THREADS
-    fi
-    export BENCH_RUN_STARTED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    local tmp_csv tmp_log
-    tmp_csv="$(mktemp "$DATA/.${MACHINE}.csv.XXXXXX")"
-    tmp_log="$(mktemp "$DATA/.${MACHINE}.log.XXXXXX")"
-    trap 'rm -f "$tmp_csv" "$tmp_log"' RETURN
-    DEP_FORMAT=csv cargo bench --features stats --bench depot_sweep \
-        > "$tmp_csv" 2> >(tee "$tmp_log" >&2)
-    FLOOR="$(grep -oP 'instant_floor_ns=\K[0-9]+' "$tmp_log" | head -1 || true)"
-    export BENCH_RUN_FINISHED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    mv "$tmp_csv" "$CSV"
-    mv "$tmp_log" "$LOG"
-    trap - RETURN
-    echo "   $(($(wc -l < "$CSV") - 1)) rows  [machine: $MACHINE]  floor=${FLOOR:-?}ns"
-    run_meta
+print(",".join(v))'
 }
 
-run_meta() {
-    echo "== capture provenance -> $META =="
-    mkdir -p "$DATA"
-    local args=(--name depot_crosscpu --env-prefix DEP_ --env-prefix BENCH_ --machine "$MACHINE")
-    [ -n "$FLOOR" ] && args+=(--instant-floor-ns "$FLOOR")
-    local tmp_meta
-    tmp_meta="$(mktemp "$DATA/.${MACHINE}.meta.XXXXXX")"
-    python3 scripts/capture_meta.py "${args[@]}" > "$tmp_meta"
-    python3 -m json.tool "$tmp_meta" >/dev/null
-    mv "$tmp_meta" "$META"
-}
-
-run_plot() {
-    echo "== render figures (all machines in $DATA) -> figures/depot_crosscpu/ =="
-    python3 "$HERE/crosscpu_plot.py" "$DATA" figures/depot_crosscpu/
-}
-
-case "${1:-all}" in
-    bench) run_bench ;;
-    plot) run_plot ;;
-    all)
-        run_bench; run_plot
-        echo "depot_crosscpu artifacts written for machine: $MACHINE"
-        ;;
-    *)
-        echo "usage: $0 [all|bench|plot]   (env: MACHINE, DEP_*)" >&2
-        exit 2
-        ;;
-esac
+dep_dispatch "${1:-all}"

@@ -330,7 +330,7 @@ fn main() {
                                 };
                                 eprintln!(
                                     "[cell {cell_idx}/{total} elapsed {el:.0}s eta ~{eta:.0}s] \
-                         pool={pool} threads={threads} mix={mix} cross={cross} ops/thr={ops}"
+                                    pool={pool} threads={threads} mix={mix} cross={cross} ops/thr={ops}"
                                 );
 
                                 // `bare` and `depot` over one backend. `$buddy` gates the sparse
@@ -485,10 +485,7 @@ fn main() {
                                             emit_rows,
                                         ),
                                         // LLFree under the same depot wrapper as the in-crate
-                                        // backends: attributes the magazine tier's contribution
-                                        // independently of the backend. No `AllocatorStats`, so
-                                        // no occupancy snapshot; the flush counter still tells
-                                        // how often the contiguous path drained the cache.
+                                        // backends.
                                         7 if anchors => measure(
                                             &ctx,
                                             "llfree",
