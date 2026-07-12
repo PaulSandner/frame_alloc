@@ -17,8 +17,8 @@
 #
 # Env knobs passed to the Rust test:
 #   OOM_THREADS  comma-separated thread counts (default: 1,2,4,... plus 24 if available)
-#   OOM_SLACKS   comma-separated slack frames above the thread count (default: 4)
-#   OOM_REPS     repetitions per cell (default: 20)
+#   OOM_SLACKS   comma-separated slack frames above the thread count (default: 2,4,8)
+#   OOM_REPS     repetitions per cell (default: 50)
 #   OOM_ITER     allocation attempts per worker thread (default: 10000)
 #   OOM_RETRIES  comma-separated retry counts (default: 0,1,2,3,4,6,8,16)
 set -euo pipefail
@@ -56,8 +56,8 @@ run_bench() {
 
     export OOM_MACHINE="${OOM_MACHINE:-$MACHINE}"
     export OOM_THREADS="${OOM_THREADS:-$(default_threads)}"
-    export OOM_SLACKS="${OOM_SLACKS:-${OOM_SLACK:-4}}"
-    export OOM_REPS="${OOM_REPS:-20}"
+    export OOM_SLACKS="${OOM_SLACKS:-${OOM_SLACK:-2,4,8}}"
+    export OOM_REPS="${OOM_REPS:-50}"
     export OOM_ITER="${OOM_ITER:-10000}"
     export OOM_RETRIES="${OOM_RETRIES:-0,1,2,3,4,6,8,16}"
     export OOM_FORMAT=csv

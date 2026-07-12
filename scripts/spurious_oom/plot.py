@@ -8,9 +8,9 @@ by the ignored `spurious_oom_retry_sweep` cargo test via
     python3 scripts/spurious_oom/plot.py benches/data/spurious_oom/ figures/spurious_oom/
 
 Figures:
-  * retry_rate_all      all allocators, mean rate with min/max error bars
+  * retry_rate_all      all allocators, mean rate with min/max tail whiskers
   * retry_rate_focus    bitmap/summary only
-  * retries4_scaling    bitmap/summary residual rate at max_retries=4
+  * retries4_scaling    bitmap/summary mean residual rate at max_retries=4
 """
 import csv
 import os
@@ -166,6 +166,7 @@ def plot_retry_rate(stats, out, allocs, title):
                     continue
                 xs = [r["retries"] for r in pts]
                 ys = [r["mean_rate"] for r in pts]
+                med = [r["median_rate"] for r in pts]
                 lo = [max(0.0, r["mean_rate"] - r["min_rate"]) for r in pts]
                 hi = [max(0.0, r["max_rate"] - r["mean_rate"]) for r in pts]
                 label = alloc + (f" · {machine}" if len(machines) > 1 else "")
@@ -181,6 +182,16 @@ def plot_retry_rate(stats, out, allocs, title):
                     ls=style[machine],
                     label=label,
                 )
+                ax.plot(
+                    xs,
+                    med,
+                    marker=ALLOC_MARKER.get(alloc, "o"),
+                    ms=5,
+                    markerfacecolor="white",
+                    markeredgecolor=ALLOC_COLOR.get(alloc),
+                    ls="none",
+                    alpha=0.9,
+                )
         ax.axvline(4, color="0.45", lw=0.9, ls=":")
         ax.set_yscale("symlog", linthresh=0.1)
         ax.grid(True, which="both", ls=":", lw=0.5, alpha=0.6)
@@ -188,13 +199,13 @@ def plot_retry_rate(stats, out, allocs, title):
         if idx // ncols == nrows - 1:
             ax.set_xlabel("max_retries")
         if idx % ncols == 0:
-            ax.set_ylabel("spurious OOM / M attempts\nmean, min..max")
+            ax.set_ylabel("spurious OOM / M attempts\nmean line, hollow median, min..max tail")
 
     for idx in range(len(cells), nrows * ncols):
         axes[idx // ncols][idx % ncols].axis("off")
 
     axes[0][0].legend(fontsize=7, frameon=False)
-    fig.suptitle(title, fontsize=11)
+    fig.suptitle(f"{title}: mean/median are primary; max is a tail indicator", fontsize=11)
     finish(fig, out)
 
 
@@ -232,14 +243,32 @@ def plot_retries4_scaling(stats, out):
                 if not pts:
                     continue
                 label = alloc + (f" · {machine}" if len(machines) > 1 else "")
-                ax.plot(
-                    [r["threads"] for r in pts],
-                    [r["max_rate"] for r in pts],
+                xs = [r["threads"] for r in pts]
+                ys = [r["mean_rate"] for r in pts]
+                med = [r["median_rate"] for r in pts]
+                lo = [max(0.0, r["mean_rate"] - r["min_rate"]) for r in pts]
+                hi = [max(0.0, r["max_rate"] - r["mean_rate"]) for r in pts]
+                ax.errorbar(
+                    xs,
+                    ys,
+                    yerr=[lo, hi],
                     marker=ALLOC_MARKER[alloc],
                     ms=4,
                     color=ALLOC_COLOR[alloc],
                     ls=style[machine],
+                    lw=1.2,
+                    capsize=2,
                     label=label,
+                )
+                ax.plot(
+                    xs,
+                    med,
+                    marker=ALLOC_MARKER[alloc],
+                    ms=5,
+                    markerfacecolor="white",
+                    markeredgecolor=ALLOC_COLOR[alloc],
+                    ls="none",
+                    alpha=0.9,
                 )
         ax.set_xscale("log", base=2)
         ax.set_yscale("symlog", linthresh=0.1)
@@ -247,7 +276,7 @@ def plot_retries4_scaling(stats, out):
         ax.set_title(f"slack {slack}", fontsize=9)
         ax.set_xlabel("threads")
         if ci == 0:
-            ax.set_ylabel("worst rep at max_retries=4\nspurious OOM / M attempts")
+            ax.set_ylabel("spurious OOM / M attempts at max_retries=4\nmean line, hollow median, min..max tail")
     axes[0][0].legend(fontsize=7, frameon=False)
     fig.suptitle("Residual spurious OOM at the production retry bound", fontsize=11)
     finish(fig, out)

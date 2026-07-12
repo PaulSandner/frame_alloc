@@ -7,7 +7,7 @@ use crate::{
     AllocError, BitmapBuddyAllocator, FreeListAllocator, ListBuddyAllocator, PageSize,
     PhysicalAllocator, RegionInit, SummaryBuddyAllocator,
 };
-use alloc::sync::Arc;
+use alloc::{format, sync::Arc};
 use std::{
     collections::HashSet,
     env,
@@ -181,6 +181,35 @@ fn env_slacks() -> std::vec::Vec<usize> {
     }
 }
 
+fn configured_core_ids() -> Option<Arc<std::vec::Vec<core_affinity::CoreId>>> {
+    let spec = env::var("BENCH_CPU_LIST").ok()?;
+    if spec.trim().is_empty() {
+        return None;
+    }
+    let cores: std::vec::Vec<_> =
+        spec.split(',')
+            .map(|s| {
+                let id = s.trim().parse().unwrap_or_else(|_| {
+                    panic!("BENCH_CPU_LIST must be a comma-separated usize list")
+                });
+                core_affinity::CoreId { id }
+            })
+            .collect();
+    assert!(!cores.is_empty(), "BENCH_CPU_LIST contains no CPU ids");
+    Some(Arc::new(cores))
+}
+
+fn pin_worker(core_ids: Option<&[core_affinity::CoreId]>, worker: usize) {
+    if let Some(cores) = core_ids {
+        let core = cores[worker % cores.len()];
+        assert!(
+            core_affinity::set_for_current(core),
+            "failed to pin worker {worker} to CPU {}",
+            core.id,
+        );
+    }
+}
+
 /// One tight-pool churn run; returns total provably-spurious OOM across threads.
 fn churn(
     probe: &Arc<dyn SpuriousProbe>,
@@ -188,6 +217,7 @@ fn churn(
     n_threads: usize,
     max_retries: usize,
     iter: usize,
+    core_ids: Option<&Arc<std::vec::Vec<core_affinity::CoreId>>>,
 ) -> usize {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -199,10 +229,12 @@ fn churn(
     let spurious = Arc::new(AtomicUsize::new(0));
 
     let handles: std::vec::Vec<_> = (0..n_threads)
-        .map(|_| {
+        .map(|worker| {
             let p = Arc::clone(probe);
             let s = Arc::clone(&spurious);
+            let cores = core_ids.cloned();
             thread::spawn(move || {
+                pin_worker(cores.as_ref().map(|c| c.as_slice()), worker);
                 let mut misses = 0usize;
                 for _ in 0..iter {
                     let mut r = p.alloc0();
@@ -251,16 +283,25 @@ fn churn(
 fn concurrent_cross_allocator_churn_no_loss() {
     const N_ALLOC: usize = if cfg!(miri) { 8 } else { 28 };
     let n_threads = N_ALLOC - SLACK;
+    let core_ids = configured_core_ids();
     for (name, ctor) in ALLOCATORS {
         let (probe, n_alloc, _region) = ctor(N_ALLOC);
         assert_eq!(n_alloc, N_ALLOC, "{name}: could not size pool to target");
-        churn(&probe, n_alloc, n_threads, 0, default_iter());
+        churn(
+            &probe,
+            n_alloc,
+            n_threads,
+            0,
+            default_iter(),
+            core_ids.as_ref(),
+        );
         churn(
             &probe,
             n_alloc,
             n_threads,
             SPURIOUS_OOM_RETRIES,
             default_iter(),
+            core_ids.as_ref(),
         );
     }
 }
@@ -283,6 +324,7 @@ fn spurious_oom_retry_sweep() {
     let threads = env_usize_list("OOM_THREADS", &[28 - SLACK]);
     let slacks = env_slacks();
     let retry_counts = env_usize_list("OOM_RETRIES", &DEFAULT_RETRIES);
+    let core_ids = configured_core_ids();
     let machine = env::var("OOM_MACHINE")
         .or_else(|_| env::var("MACHINE"))
         .unwrap_or_else(|_| std::string::String::from("unknown"));
@@ -309,8 +351,13 @@ fn spurious_oom_retry_sweep() {
         for &n_threads in &threads {
             assert!(n_threads > 0, "thread count must be positive");
             let n_alloc = n_threads + slack;
+            let pinning = core_ids
+                .as_ref()
+                .map_or(std::string::String::from("unpinned"), |ids| {
+                    format!("pinned over {} CPUs", ids.len())
+                });
             std::eprintln!(
-                "intrinsic spurious OOM: {n_alloc} allocatable frames, {n_threads} threads, {iter} allocs/thread, {reps} reps/cell",
+                "intrinsic spurious OOM: {n_alloc} allocatable frames, {n_threads} threads, {iter} allocs/thread, {reps} reps/cell, {pinning}",
             );
             for &retries in &retry_counts {
                 std::eprintln!("-- max_retries = {retries} --");
@@ -322,7 +369,8 @@ fn spurious_oom_retry_sweep() {
                             sized_n_alloc, n_alloc,
                             "{name}: could not size pool to target"
                         );
-                        let misses = churn(&probe, n_alloc, n_threads, retries, iter);
+                        let misses =
+                            churn(&probe, n_alloc, n_threads, retries, iter, core_ids.as_ref());
                         if let Some(out) = csv.as_mut() {
                             writeln!(
                                 out,
