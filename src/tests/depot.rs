@@ -238,6 +238,7 @@ fn small_multiframe_bypasses_and_keeps_depot() {
     unsafe { a.deallocate_physical(BASE, n4, p) };
 }
 
+#[cfg_attr(audit, ignore = "audit builds are sequential-only")]
 #[test]
 fn concurrent_cross_cpu_no_double_alloc_or_leak() {
     const ITERS: usize = if cfg!(miri) { 16 } else { 5_000 };
@@ -347,6 +348,7 @@ fn lazy_unsatisfiable_request_drains_whole_depot() {
     );
 }
 
+#[cfg_attr(audit, ignore = "audit builds are sequential-only")]
 #[test]
 fn concurrent_cross_cpu_lazy_no_double_alloc_or_leak() {
     const ITERS: usize = if cfg!(miri) { 16 } else { 5_000 };

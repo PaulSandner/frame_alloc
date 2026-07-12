@@ -114,9 +114,8 @@ pub unsafe trait PhysicalAllocator {
     ///
     /// # Safety
     ///
-    /// * `phys` must be the address previously returned by `allocate_physical`
-    ///   with the same `ps` and `count`, and must not be used after this call.
-    /// * The allocator must have been initialized (see [`RegionInit`](RegionInit)).
+    /// `phys` must be the address previously returned by `allocate_physical`
+    ///  with the same `ps` and `count`, and must not be used after this call.
     unsafe fn deallocate_physical(&self, ps: PageSize, count: NonZeroUsize, phys: usize);
 }
 
@@ -159,7 +158,9 @@ pub struct PhysRange {
 ///   does for individual frames.
 /// * Each `usable` range's memory must be exclusively owned and not aliased while
 ///   registered.
-/// * Must be called single-threaded, before any concurrent allocation.
+/// * Must be called single-threaded, and the allocator must be published to
+///   other threads with a happens-before edge (thread spawn, mutex, or a
+///   Release store / Acquire load of a ready flag) before any concurrent use.
 ///
 /// # Errors
 ///

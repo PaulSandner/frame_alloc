@@ -113,6 +113,7 @@ impl<const N: usize> SharedLifo<N> {
     }
 }
 
+#[cfg_attr(audit, ignore = "audit builds are sequential-only")]
 #[test]
 fn guard_drop_releases_the_lock() {
     let shared = Arc::new(SharedLifo::<4>::new());
@@ -148,6 +149,7 @@ fn guard_drop_releases_the_lock() {
     assert_eq!(g3.pop(), Some(7));
 }
 
+#[cfg_attr(audit, ignore = "audit builds are sequential-only")]
 #[test]
 fn concurrent_pushes_keep_every_frame() {
     const THREADS: usize = if cfg!(miri) { 4 } else { 8 };
@@ -184,6 +186,7 @@ fn concurrent_pushes_keep_every_frame() {
     );
 }
 
+#[cfg_attr(audit, ignore = "audit builds are sequential-only")]
 #[test]
 fn concurrent_pops_hand_out_each_frame_once() {
     const THREADS: usize = if cfg!(miri) { 4 } else { 8 };

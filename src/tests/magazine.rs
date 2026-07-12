@@ -149,6 +149,7 @@ fn full_magazine_spills_excess_to_backend() {
     );
 }
 
+#[cfg_attr(audit, ignore = "audit builds are sequential-only")]
 #[test]
 fn concurrent_no_double_alloc_or_leak() {
     const ITERS: usize = if cfg!(miri) { 16 } else { 5_000 };

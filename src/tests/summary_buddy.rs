@@ -90,7 +90,7 @@ fn free_stats_split_and_merge() {
         "the leftover range is a single top-order block"
     );
     assert!(
-        alloc.debug_summary_consistent(),
+        alloc.debug_summary_exact(),
         "summary must track the L1 words after init"
     );
 
@@ -101,7 +101,7 @@ fn free_stats_split_and_merge() {
         [1, 1, 0],
         "split leaves one block at order 0 and order 1"
     );
-    assert!(alloc.debug_summary_consistent(), "summary tracks the split");
+    assert!(alloc.debug_summary_exact(), "summary tracks the split");
 
     unsafe { alloc.deallocate_physical(PS_64, N1, p) };
     assert_eq!(
@@ -109,7 +109,7 @@ fn free_stats_split_and_merge() {
         [0, 0, 1],
         "merges back to one top-order block"
     );
-    assert!(alloc.debug_summary_consistent(), "summary tracks the merge");
+    assert!(alloc.debug_summary_exact(), "summary tracks the merge");
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn summary_consistent_under_churn() {
     // words empty and refill.
     let (alloc, _region) = pool(130);
     assert!(
-        alloc.debug_summary_consistent(),
+        alloc.debug_summary_exact(),
         "summary consistent on a fresh multi-word pool"
     );
 
@@ -180,7 +180,7 @@ fn summary_consistent_under_churn() {
         };
         held.push(p);
         assert!(
-            alloc.debug_summary_consistent(),
+            alloc.debug_summary_exact(),
             "summary diverged after an order-0 alloc"
         );
     }
@@ -194,7 +194,7 @@ fn summary_consistent_under_churn() {
     for &p in held.iter().step_by(2) {
         unsafe { alloc.deallocate_physical(PS_64, N1, p) };
         assert!(
-            alloc.debug_summary_consistent(),
+            alloc.debug_summary_exact(),
             "summary diverged after an order-0 dealloc"
         );
     }
@@ -202,7 +202,7 @@ fn summary_consistent_under_churn() {
         if i % 2 == 1 {
             unsafe { alloc.deallocate_physical(PS_64, N1, p) };
             assert!(
-                alloc.debug_summary_consistent(),
+                alloc.debug_summary_exact(),
                 "summary diverged draining the remainder"
             );
         }
@@ -670,6 +670,7 @@ fn phantom_origin_rounds_down_to_max_page() {
     assert_eq!(alloc.phantom_origin(1088, 256), (1024, 320));
 }
 
+#[cfg_attr(audit, ignore = "audit builds are sequential-only")]
 #[test]
 fn summary_multiword_scan() {
     let (alloc, _region) = pool(5000);
@@ -691,11 +692,59 @@ fn summary_multiword_scan() {
     }
     assert_eq!(alloc.free_bytes(), n_alloc * PS_64.bytes());
     assert!(
-        alloc.debug_summary_consistent(),
+        alloc.debug_summary_exact(),
         "summary inconsistent after multi-word drain/refill"
     );
 }
 
+#[test]
+fn stale_positive_summary_bit_is_repaired_on_probe() {
+    let (alloc, region) = pool(5000);
+    let n_alloc = 5000 - alloc.reserved_frames();
+
+    let addrs: Vec<usize> = (0..n_alloc)
+        .map(|_| alloc.allocate_physical(PS_64, N1).expect("drain failed"))
+        .collect();
+    assert!(
+        alloc.allocate_physical(PS_64, N1).is_err(),
+        "pool should be exhausted"
+    );
+
+    let base = region.addr();
+    let word_bits = usize::BITS as usize;
+    let real = addrs
+        .iter()
+        .copied()
+        .find(|&p| ((p - base) / PS_64.bytes()) / word_bits > 0)
+        .expect("pool should contain an allocatable frame beyond L1 word 0");
+    unsafe { alloc.deallocate_physical(PS_64, N1, real) };
+    assert!(
+        alloc.debug_summary_exact(),
+        "single deallocation should leave an exact summary before corruption"
+    );
+
+    alloc.corrupt_set_summary_bit(0, 0);
+    assert!(
+        alloc.debug_summary_consistent(),
+        "stale-positive bits are allowed by the one-sided invariant"
+    );
+    assert!(
+        !alloc.debug_summary_exact(),
+        "exact sequential checker should still detect the stale positive"
+    );
+
+    assert_eq!(
+        alloc.allocate_physical(PS_64, N1),
+        Ok(real),
+        "allocation should skip the stale summary word and find the real free frame"
+    );
+    assert!(
+        alloc.debug_summary_exact(),
+        "probing the stale summary bit should repair it"
+    );
+}
+
+#[cfg_attr(audit, ignore = "audit builds are sequential-only")]
 #[test]
 fn cursor_active_drain_refill() {
     let (alloc, _region) = pool(70000);
@@ -721,7 +770,7 @@ fn cursor_active_drain_refill() {
     }
     assert_eq!(alloc.free_bytes(), n_alloc * PS_64.bytes());
     assert!(
-        alloc.debug_summary_consistent(),
+        alloc.debug_summary_exact(),
         "summary inconsistent after cursor-active drain/refill"
     );
 }

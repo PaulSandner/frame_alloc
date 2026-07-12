@@ -86,6 +86,10 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
             "ORDERS exceeds usize bit width"
         );
         assert!(
+            base_frame.bytes() >= align_of::<AtomicUsize>(),
+            "base_frame must be at least word-aligned so the in-pool bitmap is AtomicUsize-aligned"
+        );
+        assert!(
             (base_frame.log2() as usize) + ORDERS - 1 < usize::BITS as usize,
             "base_frame.bytes() << (ORDERS-1) overflows usize; reduce ORDERS or base_frame"
         );

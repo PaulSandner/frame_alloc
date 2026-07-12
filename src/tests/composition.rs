@@ -267,6 +267,7 @@ fn pinned_region_never_steals_even_with_cache() {
     }
 }
 
+#[cfg_attr(audit, ignore = "audit builds are sequential-only")]
 #[test]
 fn concurrent_cross_cpu_no_double_alloc_or_leak() {
     const ITERS: usize = if cfg!(miri) { 16 } else { 5_000 };

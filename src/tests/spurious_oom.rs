@@ -194,6 +194,7 @@ fn churn(probe: &Arc<dyn SpuriousProbe>, n_alloc: usize, max_retries: usize) -> 
 }
 
 /// Correctness only — the spurious *rate* is measured separately.
+#[cfg_attr(audit, ignore = "audit builds are sequential-only")]
 #[test]
 fn concurrent_cross_allocator_churn_no_loss() {
     const N_ALLOC: usize = if cfg!(miri) { 8 } else { 28 };

@@ -248,6 +248,7 @@ macro_rules! conformance_suite {
                 );
             }
 
+            #[cfg_attr(audit, ignore = "audit builds are sequential-only")]
             #[test]
             fn concurrent_alloc_no_duplicates() {
                 const N_THREADS: usize = if cfg!(miri) { 4 } else { 8 };
@@ -302,6 +303,7 @@ macro_rules! conformance_suite {
                 assert_eq!(a.free_bytes(), capacity * fs, "pool fully reassembled");
             }
 
+            #[cfg_attr(audit, ignore = "audit builds are sequential-only")]
             #[test]
             fn concurrent_alloc_dealloc_churn() {
                 // A pool much smaller than the thread count forces every alloc to

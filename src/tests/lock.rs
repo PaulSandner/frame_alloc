@@ -106,6 +106,7 @@ struct Shared {
 // SAFETY: `counter` is only ever touched while holding `lock`; `flag` is atomic.
 unsafe impl Sync for Shared {}
 
+#[cfg_attr(audit, ignore = "audit builds are sequential-only")]
 #[test]
 fn mutual_exclusion_under_contention() {
     const THREADS: u64 = if cfg!(miri) { 4 } else { 8 };
@@ -143,6 +144,7 @@ fn mutual_exclusion_under_contention() {
     );
 }
 
+#[cfg_attr(audit, ignore = "audit builds are sequential-only")]
 #[test]
 fn acquire_blocks_while_held() {
     let shared = Arc::new(Shared {

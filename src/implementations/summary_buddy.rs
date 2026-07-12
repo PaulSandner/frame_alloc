@@ -137,6 +137,10 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
             "ORDERS exceeds usize bit width"
         );
         assert!(
+            base_frame.bytes() >= align_of::<AtomicUsize>(),
+            "base_frame must be at least word-aligned so the in-pool bitmap is AtomicUsize-aligned"
+        );
+        assert!(
             (base_frame.log2() as usize) + ORDERS - 1 < usize::BITS as usize,
             "base_frame.bytes() << (ORDERS-1) overflows usize; reduce ORDERS or base_frame"
         );
@@ -276,7 +280,9 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
     /// `plan` must have come from [`validate`](Self::validate) with the same
     /// `phys_base`/`virt_base`/`usable`. `virt_base` must carry valid provenance
     /// over the span and point to ≥ `total_frames * frame_bytes` exclusively-owned
-    /// bytes; call once, single-threaded, before any concurrent allocation.
+    /// bytes; call once, single-threaded. The allocator must be published to
+    /// other threads with a happens-before edge (thread spawn, mutex, or a
+    /// Release store / Acquire load of a ready flag) before any concurrent use.
     unsafe fn commit(
         &self,
         phys_base: usize,
@@ -417,10 +423,7 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
         }
         let mut result = self.alloc_order(order);
         let mut attempts = 0;
-        while result == Err(AllocError::OutOfMemory)
-            && attempts < SPURIOUS_OOM_RETRIES
-            && self.maybe_has_free(order)
-        {
+        while result == Err(AllocError::OutOfMemory) && attempts < SPURIOUS_OOM_RETRIES {
             core::hint::spin_loop();
             result = self.alloc_order(order);
             attempts += 1;
@@ -494,16 +497,21 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
                     while s != 0 {
                         let s_bit = s.trailing_zeros() as usize;
                         let wi = sw * usize::BITS as usize + s_bit;
-                        if wi < n_words
-                            && let Some(bit) =
+                        if wi < n_words {
+                            let l1_cell = unsafe { &*bitmap_base.add(word_off + wi) };
+                            if let Some(bit) =
                                 unsafe { self.try_grab_word(bitmap_base, word_off + wi, k, wi) }
-                        {
-                            if use_cursor && sw != cur {
-                                self.summary_cursor[k].store(sw, Relaxed);
+                            {
+                                if use_cursor && sw != cur {
+                                    self.summary_cursor[k].store(sw, Relaxed);
+                                }
+                                break 'find (wi * usize::BITS as usize + bit, k);
                             }
-                            break 'find (wi * usize::BITS as usize + bit, k);
+                            self.clear_summary_bit_then_recheck(s_cell, s_bit, l1_cell);
                         }
-                        // This summary bit didn't yield a block. Drop it locally and try the next.
+                        // This summary bit didn't yield a block. For valid L1 words,
+                        // repair the shared stale-positive bit above; then drop it
+                        // locally and try the next.
                         s &= !(1usize << s_bit);
                     }
                 }
@@ -611,13 +619,6 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
         }
     }
 
-    /// Whether `free_counts` reports a possibly-allocatable block at or above
-    /// `order`.
-    #[inline]
-    fn maybe_has_free(&self, order: usize) -> bool {
-        (order..ORDERS).any(|k| self.free_counts[k].load(Relaxed) != 0)
-    }
-
     /// Compute the buddy order for `count` frames of size `ps`.
     ///
     /// `ps` must be a power-of-two multiple of `base_bytes`, which is guaranteed
@@ -720,12 +721,27 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
         let (s_word, s_bit) = self.summary_addr(order, wi);
         let s_cell = unsafe { &*base.add(s_word) };
         if new == 0 {
-            s_cell.fetch_and(!(1usize << s_bit), Release);
-            if l1_cell.load(Acquire) != 0 {
-                s_cell.fetch_or(1usize << s_bit, Release);
-            }
+            self.clear_summary_bit_then_recheck(s_cell, s_bit, l1_cell);
         } else {
             s_cell.fetch_or(1usize << s_bit, Release);
+        }
+    }
+
+    /// Clear one summary bit, then re-set it if the L1 word is or became
+    /// non-empty. The AcqRel clear synchronizes with a concurrent Release set of
+    /// the same summary bit, making that freer's preceding L1 write visible to
+    /// the recheck.
+    #[inline(always)]
+    fn clear_summary_bit_then_recheck(
+        &self,
+        s_cell: &AtomicUsize,
+        s_bit: usize,
+        l1_cell: &AtomicUsize,
+    ) {
+        let mask = 1usize << s_bit;
+        s_cell.fetch_and(!mask, AcqRel);
+        if l1_cell.load(Acquire) != 0 {
+            s_cell.fetch_or(mask, Release);
         }
     }
 
@@ -826,7 +842,9 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
     ///   free block);
     /// * the free total never exceeds the allocatable capacity.
     /// * `free_counts[k]` equals the L1 popcount at every order (in the quiescent
-    ///   single-threaded state these runs use) and that the summary is exact.
+    ///   single-threaded state these runs use) and the summary has no false
+    ///   negatives. False-positive summary bits are allowed under concurrent
+    ///   maintenance and are repaired lazily by the scanner.
     #[cfg(audit)]
     fn audit(&self) {
         let base = self.bitmap.load(Relaxed) as *const AtomicUsize;
@@ -923,16 +941,60 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
         unsafe { &*base.add(w) }.fetch_or(1usize << b, Relaxed);
     }
 
+    /// Test-only corruption hook: set the summary bit for L1 word `wi` without
+    /// changing the L1 word. This models a stale-positive summary bit.
+    #[cfg(test)]
+    pub(crate) fn corrupt_set_summary_bit(&self, order: usize, wi: usize) {
+        assert_ne!(
+            self.summary_lens[order].load(Relaxed),
+            0,
+            "order-{order} has no summary segment"
+        );
+        let base = self.bitmap.load(Relaxed) as *const AtomicUsize;
+        let (w, b) = self.summary_addr(order, wi);
+        unsafe { &*base.add(w) }.fetch_or(1usize << b, Relaxed);
+    }
+
     /// Test-only: run the structural audit on demand (see [`Self::audit`]).
     #[cfg(all(test, audit))]
     pub(crate) fn run_audit(&self) {
         self.audit();
     }
 
-    /// Test-only invariant: in a quiescent (single-threaded) state, every
-    /// summary bit equals "its L1 word is non-empty".
+    /// Test-only invariant: every non-empty L1 word must have its summary bit
+    /// set. Under concurrent maintenance the reverse is intentionally weaker:
+    /// stale-positive summary bits may point at empty L1 words and are repaired
+    /// lazily by the scanner.
     #[cfg(any(test, audit))]
     pub(crate) fn debug_summary_consistent(&self) -> bool {
+        let base = self.bitmap.load(Relaxed) as *const AtomicUsize;
+        if base.is_null() {
+            return false;
+        }
+        let bpw = usize::BITS as usize;
+        for k in 0..ORDERS {
+            if self.summary_lens[k].load(Relaxed) == 0 {
+                continue;
+            }
+            let n_words = self.bitmap_lens[k].load(Relaxed);
+            let word_off = self.order_word_offsets[k].load(Relaxed);
+            let sum_off = self.summary_word_offsets[k].load(Relaxed);
+            for wi in 0..n_words {
+                let l1 = unsafe { &*base.add(word_off + wi) }.load(Relaxed);
+                let s = unsafe { &*base.add(sum_off + wi / bpw) }.load(Relaxed);
+                let bit = (s >> (wi % bpw)) & 1;
+                if l1 != 0 && bit == 0 {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Test-only exact summary check for sequential/quiescent tests. Concurrent
+    /// operation only guarantees [`Self::debug_summary_consistent`].
+    #[cfg(test)]
+    pub(crate) fn debug_summary_exact(&self) -> bool {
         let base = self.bitmap.load(Relaxed) as *const AtomicUsize;
         if base.is_null() {
             return false;
