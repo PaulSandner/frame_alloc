@@ -1,0 +1,309 @@
+   Compiling frame-alloc v0.1.0 (/home/paul-thesis/frame_alloc)
+    Finished `release` profile [optimized] target(s) in 1.07s
+     Running unittests src/lib.rs (target/release/deps/frame_alloc-7938a92116675f28)
+
+running 1 test
+intrinsic spurious OOM: 5 allocatable frames, 1 threads, 10000 allocs/thread, 20 reps/cell
+-- max_retries = 0 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 1 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 2 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 3 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 4 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 6 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 8 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 16 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+intrinsic spurious OOM: 6 allocatable frames, 2 threads, 10000 allocs/thread, 20 reps/cell
+-- max_retries = 0 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 1 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 2 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 3 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 4 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 6 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 8 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 16 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+intrinsic spurious OOM: 8 allocatable frames, 4 threads, 10000 allocs/thread, 20 reps/cell
+-- max_retries = 0 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=   38 max=   120 mean=   42.0
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 1 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    5 max=    21 mean=    6.5
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 2 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    0 max=     6 mean=    0.8
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 3 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    0 max=     4 mean=    0.8
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 4 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    0 max=     1 mean=    0.1
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 6 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    0 max=  1634 mean=   82.0
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 8 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 16 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+intrinsic spurious OOM: 12 allocatable frames, 8 threads, 10000 allocs/thread, 20 reps/cell
+-- max_retries = 0 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=   98 median=  338 max=   941 mean=  368.9
+  bitmap_buddy: min=  400 median=  777 max=   941 mean=  733.4
+  summary_buddy: min= 1677 median= 2289 max=  2972 mean= 2274.3
+-- max_retries = 1 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    2 median=   41 max=   479 mean=   73.2
+  bitmap_buddy: min=    3 median=   10 max=    26 mean=   12.6
+  summary_buddy: min=  114 median=  168 max=   259 mean=  173.2
+-- max_retries = 2 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    5 median=   29 max=    71 mean=   29.8
+  bitmap_buddy: min=    0 median=    2 max=    10 mean=    2.3
+  summary_buddy: min=    8 median=   20 max=    35 mean=   20.1
+-- max_retries = 3 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    3 median=   21 max=    62 mean=   24.0
+  bitmap_buddy: min=    0 median=    0 max=     2 mean=    0.5
+  summary_buddy: min=    0 median=    6 max=    11 mean=    5.7
+-- max_retries = 4 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    2 median=    9 max=   283 mean=   24.9
+  bitmap_buddy: min=    0 median=    1 max=     3 mean=    0.9
+  summary_buddy: min=    0 median=    2 max=     9 mean=    3.1
+-- max_retries = 6 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    9 max=    82 mean=   12.7
+  bitmap_buddy: min=    0 median=    0 max=     2 mean=    0.4
+  summary_buddy: min=    0 median=    0 max=     3 mean=    0.7
+-- max_retries = 8 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    5 max=    33 mean=    8.2
+  bitmap_buddy: min=    0 median=    0 max=     1 mean=    0.1
+  summary_buddy: min=    0 median=    0 max=    11 mean=    0.8
+-- max_retries = 16 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    0 median=    2 max=     9 mean=    2.0
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     1 mean=    0.1
+intrinsic spurious OOM: 20 allocatable frames, 16 threads, 10000 allocs/thread, 20 reps/cell
+-- max_retries = 0 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min= 1664 median= 2862 max=  4058 mean= 2709.1
+  bitmap_buddy: min= 2220 median= 2313 max=  2430 mean= 2328.7
+  summary_buddy: min= 7856 median= 8105 max=  8199 mean= 8055.4
+-- max_retries = 1 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=  277 median=  497 max=   858 mean=  526.8
+  bitmap_buddy: min=    6 median=   18 max=    30 mean=   18.6
+  summary_buddy: min=  606 median=  673 max=   738 mean=  668.1
+-- max_retries = 2 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=  137 median=  303 max=   539 mean=  324.4
+  bitmap_buddy: min=    0 median=    0 max=     2 mean=    0.6
+  summary_buddy: min=   43 median=   59 max=    74 mean=   58.4
+-- max_retries = 3 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=  128 median=  208 max=   316 mean=  217.2
+  bitmap_buddy: min=    0 median=    0 max=     1 mean=    0.1
+  summary_buddy: min=    1 median=    6 max=    22 mean=    6.5
+-- max_retries = 4 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=   85 median=  156 max=   204 mean=  154.2
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    1 max=     7 mean=    1.6
+-- max_retries = 6 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=   43 median=  101 max=   183 mean=  104.3
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     2 mean=    0.1
+-- max_retries = 8 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=   43 median=   83 max=   115 mean=   78.8
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     1 mean=    0.1
+-- max_retries = 16 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    9 median=   30 max=    65 mean=   29.9
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+intrinsic spurious OOM: 28 allocatable frames, 24 threads, 10000 allocs/thread, 20 reps/cell
+-- max_retries = 0 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min= 1475 median= 2387 max=  3251 mean= 2322.9
+  bitmap_buddy: min= 2549 median= 2895 max=  3154 mean= 2874.0
+  summary_buddy: min=10493 median=10777 max= 11102 mean=10760.3
+-- max_retries = 1 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=  182 median=  469 max=   703 mean=  439.1
+  bitmap_buddy: min=   33 median=   44 max=    64 mean=   45.0
+  summary_buddy: min=  761 median=  830 max=   934 mean=  830.6
+-- max_retries = 2 --
+test tests::spurious_oom::spurious_oom_retry_sweep has been running for over 60 seconds
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=  144 median=  243 max=   339 mean=  239.1
+  bitmap_buddy: min=    0 median=    1 max=     3 mean=    0.8
+  summary_buddy: min=   58 median=   73 max=    97 mean=   73.5
+-- max_retries = 3 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=   83 median=  195 max=   286 mean=  183.8
+  bitmap_buddy: min=    0 median=    0 max=     1 mean=    0.1
+  summary_buddy: min=    3 median=    7 max=    16 mean=    7.8
+-- max_retries = 4 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=   74 median=  126 max=   256 mean=  143.4
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    1 max=     8 mean=    1.3
+-- max_retries = 6 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=   18 median=   83 max=   115 mean=   72.2
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     6 mean=    0.3
+-- max_retries = 8 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=   20 median=   66 max=   101 mean=   63.3
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 16 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    8 median=   20 max=    47 mean=   20.3
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+intrinsic spurious OOM: 36 allocatable frames, 32 threads, 10000 allocs/thread, 20 reps/cell
+-- max_retries = 0 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=  685 median= 1431 max=  2085 mean= 1388.7
+  bitmap_buddy: min= 7436 median= 8025 max= 10983 mean= 8827.8
+  summary_buddy: min=16889 median=17453 max= 17789 mean=17396.7
+-- max_retries = 1 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=  113 median=  278 max=   486 mean=  280.4
+  bitmap_buddy: min=   88 median=  181 max=   212 mean=  174.1
+  summary_buddy: min= 1130 median= 1243 max=  1346 mean= 1239.2
+-- max_retries = 2 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=   76 median=  148 max=   253 mean=  147.8
+  bitmap_buddy: min=    0 median=    2 max=     5 mean=    1.9
+  summary_buddy: min=   84 median=   97 max=   113 mean=   97.5
+-- max_retries = 3 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=   55 median=   91 max=   172 mean=   95.1
+  bitmap_buddy: min=    0 median=    0 max=     1 mean=    0.2
+  summary_buddy: min=    2 median=   10 max=    14 mean=    9.5
+-- max_retries = 4 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=   28 median=   76 max=   131 mean=   72.6
+  bitmap_buddy: min=    0 median=    0 max=     1 mean=    0.1
+  summary_buddy: min=    0 median=    1 max=     3 mean=    1.1
+-- max_retries = 6 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=   13 median=   53 max=    76 mean=   48.9
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 8 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=   10 median=   37 max=    72 mean=   36.0
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+-- max_retries = 16 --
+  free_list: min=    0 median=    0 max=     0 mean=    0.0
+  list_buddy: min=    2 median=    7 max=    15 mean=    7.5
+  bitmap_buddy: min=    0 median=    0 max=     0 mean=    0.0
+  summary_buddy: min=    0 median=    0 max=     0 mean=    0.0
+test tests::spurious_oom::spurious_oom_retry_sweep ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 183 filtered out; finished in 181.89s
+
+     Running tests/conformance.rs (target/release/deps/conformance-7efcaafdb6b6fd9b)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/property.rs (target/release/deps/property-7e2bc714b2bc4845)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.00s
+
