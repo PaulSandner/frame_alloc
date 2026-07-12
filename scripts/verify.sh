@@ -78,8 +78,7 @@ run_miri_concurrent() {
 
 run_audit() {
     echo "== audit — per-op structural invariant check (sequential tests) =="
-    RUSTFLAGS="--cfg audit" cargo test --features stats -- --skip concurrent \
-        --skip cursor_active_drain_refill --skip summary_multiword_scan
+    RUSTFLAGS="--cfg audit" cargo test --features stats
 }
 
 case "${1:-all}" in

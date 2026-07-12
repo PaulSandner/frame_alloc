@@ -8,13 +8,24 @@ use crate::{
     PhysicalAllocator, RegionInit, SummaryBuddyAllocator,
 };
 use alloc::sync::Arc;
-use std::{collections::HashSet, thread};
+use std::{
+    collections::HashSet,
+    env,
+    fs::File,
+    io::{BufWriter, Write},
+    thread,
+};
 
 const SPURIOUS_OOM_RETRIES: usize = 4;
 const BASE: PageSize = PageSize::from_log2(6);
 const ORDERS: usize = 3;
 const SLACK: usize = 4;
-const ITER: usize = if cfg!(miri) { 8 } else { 10_000 };
+const DEFAULT_REPS: usize = 20;
+const DEFAULT_RETRIES: [usize; 8] = [0, 1, 2, 3, 4, 6, 8, 16];
+
+fn default_iter() -> usize {
+    if cfg!(miri) { 8 } else { 10_000 }
+}
 
 fn max_block() -> usize {
     BASE.bytes() << (ORDERS - 1)
@@ -138,12 +149,53 @@ const ALLOCATORS: [(&str, Ctor); 4] = [
     ("summary_buddy", make_summary_buddy),
 ];
 
+fn env_usize(name: &str, default: usize) -> usize {
+    match env::var(name) {
+        Ok(v) if !v.trim().is_empty() => v
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("{name} must be a positive integer")),
+        _ => default,
+    }
+}
+
+fn env_usize_list(name: &str, default: &[usize]) -> std::vec::Vec<usize> {
+    match env::var(name) {
+        Ok(v) if !v.trim().is_empty() => v
+            .split(',')
+            .map(|s| {
+                s.trim()
+                    .parse()
+                    .unwrap_or_else(|_| panic!("{name} must be a comma-separated usize list"))
+            })
+            .collect(),
+        _ => default.to_vec(),
+    }
+}
+
+fn env_slacks() -> std::vec::Vec<usize> {
+    if env::var("OOM_SLACKS").is_ok() {
+        env_usize_list("OOM_SLACKS", &[SLACK])
+    } else {
+        env_usize_list("OOM_SLACK", &[SLACK])
+    }
+}
+
 /// One tight-pool churn run; returns total provably-spurious OOM across threads.
-fn churn(probe: &Arc<dyn SpuriousProbe>, n_alloc: usize, max_retries: usize) -> usize {
+fn churn(
+    probe: &Arc<dyn SpuriousProbe>,
+    n_alloc: usize,
+    n_threads: usize,
+    max_retries: usize,
+    iter: usize,
+) -> usize {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    assert!(n_alloc > SLACK, "pool too small to leave SLACK headroom");
-    let n_threads = n_alloc - SLACK;
+    assert!(n_threads > 0, "thread count must be positive");
+    assert!(
+        n_alloc > n_threads,
+        "pool must leave at least one slack frame"
+    );
     let spurious = Arc::new(AtomicUsize::new(0));
 
     let handles: std::vec::Vec<_> = (0..n_threads)
@@ -152,7 +204,7 @@ fn churn(probe: &Arc<dyn SpuriousProbe>, n_alloc: usize, max_retries: usize) -> 
             let s = Arc::clone(&spurious);
             thread::spawn(move || {
                 let mut misses = 0usize;
-                for _ in 0..ITER {
+                for _ in 0..iter {
                     let mut r = p.alloc0();
                     let mut tries = 0;
                     while r.is_err() && tries < max_retries {
@@ -198,11 +250,18 @@ fn churn(probe: &Arc<dyn SpuriousProbe>, n_alloc: usize, max_retries: usize) -> 
 #[test]
 fn concurrent_cross_allocator_churn_no_loss() {
     const N_ALLOC: usize = if cfg!(miri) { 8 } else { 28 };
+    let n_threads = N_ALLOC - SLACK;
     for (name, ctor) in ALLOCATORS {
         let (probe, n_alloc, _region) = ctor(N_ALLOC);
         assert_eq!(n_alloc, N_ALLOC, "{name}: could not size pool to target");
-        churn(&probe, n_alloc, 0);
-        churn(&probe, n_alloc, SPURIOUS_OOM_RETRIES);
+        churn(&probe, n_alloc, n_threads, 0, default_iter());
+        churn(
+            &probe,
+            n_alloc,
+            n_threads,
+            SPURIOUS_OOM_RETRIES,
+            default_iter(),
+        );
     }
 }
 
@@ -212,35 +271,78 @@ fn concurrent_cross_allocator_churn_no_loss() {
 ///
 /// ```text
 /// cargo test --release spurious_oom_retry_sweep -- --ignored --nocapture
+/// ./scripts/spurious_oom/run.sh bench
 /// ```
 #[test]
 #[ignore = "measurement, not a pass/fail check; run with --ignored --nocapture"]
 fn spurious_oom_retry_sweep() {
-    const N_ALLOC: usize = 28;
-    const REPS: usize = 20;
+    let reps = env_usize("OOM_REPS", DEFAULT_REPS);
+    assert!(reps > 0, "OOM_REPS must be positive");
+    let iter = env_usize("OOM_ITER", default_iter());
+    assert!(iter > 0, "OOM_ITER must be positive");
+    let threads = env_usize_list("OOM_THREADS", &[28 - SLACK]);
+    let slacks = env_slacks();
+    let retry_counts = env_usize_list("OOM_RETRIES", &DEFAULT_RETRIES);
+    let machine = env::var("OOM_MACHINE")
+        .or_else(|_| env::var("MACHINE"))
+        .unwrap_or_else(|_| std::string::String::from("unknown"));
 
-    std::eprintln!(
-        "intrinsic spurious OOM: {N_ALLOC} allocatable frames, {} threads, {ITER} allocs/thread, {REPS} reps/cell",
-        N_ALLOC - SLACK,
-    );
-    for retries in [0usize, 1, 2, 3, 4, 6, 8, 16] {
-        std::eprintln!("-- max_retries = {retries} --");
-        for (name, ctor) in ALLOCATORS {
-            let mut s: std::vec::Vec<usize> = (0..REPS)
-                .map(|_| {
-                    let (probe, n_alloc, _region) = ctor(N_ALLOC);
-                    churn(&probe, n_alloc, retries)
-                })
-                .collect();
-            s.sort_unstable();
-            let sum: usize = s.iter().sum();
+    let csv_requested = matches!(env::var("OOM_FORMAT").as_deref(), Ok("csv"));
+    let mut csv = match env::var("OOM_OUT") {
+        Ok(path) if !path.trim().is_empty() => {
+            let file = File::create(path).expect("create OOM_OUT");
+            Some(BufWriter::new(file))
+        }
+        _ if csv_requested => panic!("OOM_FORMAT=csv requires OOM_OUT"),
+        _ => None,
+    };
+    if let Some(out) = csv.as_mut() {
+        writeln!(
+            out,
+            "machine,allocator,threads,slack,n_alloc,retries,rep,iter,spurious_oom"
+        )
+        .expect("write CSV header");
+    }
+
+    for &slack in &slacks {
+        assert!(slack > 0, "slack must be positive");
+        for &n_threads in &threads {
+            assert!(n_threads > 0, "thread count must be positive");
+            let n_alloc = n_threads + slack;
             std::eprintln!(
-                "  {name}: min={:>5} median={:>5} max={:>6} mean={:>7.1}",
-                s[0],
-                s[REPS / 2],
-                s[REPS - 1],
-                sum as f64 / REPS as f64,
+                "intrinsic spurious OOM: {n_alloc} allocatable frames, {n_threads} threads, {iter} allocs/thread, {reps} reps/cell",
             );
+            for &retries in &retry_counts {
+                std::eprintln!("-- max_retries = {retries} --");
+                for (name, ctor) in ALLOCATORS {
+                    let mut s = std::vec::Vec::with_capacity(reps);
+                    for rep in 0..reps {
+                        let (probe, sized_n_alloc, _region) = ctor(n_alloc);
+                        assert_eq!(
+                            sized_n_alloc, n_alloc,
+                            "{name}: could not size pool to target"
+                        );
+                        let misses = churn(&probe, n_alloc, n_threads, retries, iter);
+                        if let Some(out) = csv.as_mut() {
+                            writeln!(
+                                out,
+                                "{machine},{name},{n_threads},{slack},{n_alloc},{retries},{rep},{iter},{misses}"
+                            )
+                            .expect("write CSV row");
+                        }
+                        s.push(misses);
+                    }
+                    s.sort_unstable();
+                    let sum: usize = s.iter().sum();
+                    std::eprintln!(
+                        "  {name}: min={:>5} median={:>5} max={:>6} mean={:>7.1}",
+                        s[0],
+                        s[reps / 2],
+                        s[reps - 1],
+                        sum as f64 / reps as f64,
+                    );
+                }
+            }
         }
     }
 }

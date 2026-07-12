@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+"""Render spurious-OOM retry sweep figures from raw per-repetition CSV rows.
+
+Reads either a single CSV or a directory of per-machine CSVs. The CSV is emitted
+by the ignored `spurious_oom_retry_sweep` cargo test via
+`scripts/spurious_oom/run.sh`.
+
+    python3 scripts/spurious_oom/plot.py benches/data/spurious_oom/ figures/spurious_oom/
+
+Figures:
+  * retry_rate_all      all allocators, mean rate with min/max error bars
+  * retry_rate_focus    bitmap/summary only
+  * retries4_scaling    bitmap/summary residual rate at max_retries=4
+"""
+import csv
+import os
+import statistics
+import sys
+from collections import defaultdict
+from math import ceil
+from pathlib import Path
+
+os.environ.setdefault(
+    "MPLCONFIGDIR",
+    str(Path(os.environ.get("TMPDIR", "/tmp")) / "matplotlib"),
+)
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+NUM = ("threads", "slack", "n_alloc", "retries", "rep", "iter", "spurious_oom")
+ALLOC_ORDER = ("free_list", "list_buddy", "bitmap_buddy", "summary_buddy")
+ALLOC_COLOR = {
+    "free_list": "#7f7f7f",
+    "list_buddy": "#ff7f0e",
+    "bitmap_buddy": "#1f77b4",
+    "summary_buddy": "#2ca02c",
+}
+ALLOC_MARKER = {
+    "free_list": "D",
+    "list_buddy": "^",
+    "bitmap_buddy": "o",
+    "summary_buddy": "s",
+}
+STYLES = ["-", "--", ":", "-."]
+
+
+def load(path):
+    path = Path(path)
+    files = sorted(path.glob("*.csv")) if path.is_dir() else [path]
+    files = [fp for fp in files if fp.name != "summary.csv"]
+    if not files:
+        sys.exit(f"no CSV found at {path}")
+    rows = []
+    for fp in files:
+        with open(fp, newline="") as f:
+            for r in csv.DictReader(f):
+                for k in NUM:
+                    r[k] = int(r[k])
+                if not r.get("machine"):
+                    r["machine"] = fp.stem
+                rows.append(r)
+    return rows
+
+
+def distinct(rows, key, order=None):
+    vals = {r[key] for r in rows if r.get(key) not in (None, "")}
+    if order is not None:
+        return [v for v in order if v in vals]
+    return sorted(vals)
+
+
+def median(vals):
+    return statistics.median(vals)
+
+
+def aggregate(rows):
+    groups = defaultdict(list)
+    for r in rows:
+        key = (
+            r["machine"],
+            r["allocator"],
+            r["threads"],
+            r["slack"],
+            r["n_alloc"],
+            r["retries"],
+            r["iter"],
+        )
+        groups[key].append(r["spurious_oom"])
+
+    out = []
+    for (machine, alloc, threads, slack, n_alloc, retries, iters), vals in groups.items():
+        vals = sorted(vals)
+        attempts = threads * iters
+        scale = 1_000_000.0 / attempts if attempts else 0.0
+        out.append({
+            "machine": machine,
+            "allocator": alloc,
+            "threads": threads,
+            "slack": slack,
+            "n_alloc": n_alloc,
+            "retries": retries,
+            "iter": iters,
+            "reps": len(vals),
+            "min": vals[0],
+            "median": median(vals),
+            "mean": statistics.mean(vals),
+            "max": vals[-1],
+            "min_rate": vals[0] * scale,
+            "median_rate": median(vals) * scale,
+            "mean_rate": statistics.mean(vals) * scale,
+            "max_rate": vals[-1] * scale,
+        })
+    return out
+
+
+def finish(fig, out):
+    fig.tight_layout()
+    for ext in ("svg", "pdf"):
+        fig.savefig(f"{out}.{ext}", bbox_inches="tight")
+    plt.close(fig)
+    print(f"wrote {out}.svg / .pdf")
+
+
+def grid_shape(n):
+    cols = min(3, n)
+    rows = ceil(n / cols)
+    return rows, cols
+
+
+def retry_cells(rows):
+    cells = sorted({(r["slack"], r["threads"]) for r in rows})
+    return cells
+
+
+def plot_retry_rate(stats, out, allocs, title):
+    cells = retry_cells(stats)
+    machines = distinct(stats, "machine")
+    style = {m: STYLES[i % len(STYLES)] for i, m in enumerate(machines)}
+    nrows, ncols = grid_shape(len(cells))
+    fig, axes = plt.subplots(
+        nrows,
+        ncols,
+        figsize=(3.6 * ncols, 3.0 * nrows),
+        squeeze=False,
+        sharex=True,
+        sharey=True,
+    )
+    for idx, (slack, threads) in enumerate(cells):
+        ax = axes[idx // ncols][idx % ncols]
+        for machine in machines:
+            for alloc in allocs:
+                pts = sorted(
+                    (
+                        r for r in stats
+                        if r["machine"] == machine
+                        and r["allocator"] == alloc
+                        and r["threads"] == threads
+                        and r["slack"] == slack
+                    ),
+                    key=lambda r: r["retries"],
+                )
+                if not pts:
+                    continue
+                xs = [r["retries"] for r in pts]
+                ys = [r["mean_rate"] for r in pts]
+                lo = [max(0.0, r["mean_rate"] - r["min_rate"]) for r in pts]
+                hi = [max(0.0, r["max_rate"] - r["mean_rate"]) for r in pts]
+                label = alloc + (f" · {machine}" if len(machines) > 1 else "")
+                ax.errorbar(
+                    xs,
+                    ys,
+                    yerr=[lo, hi],
+                    marker=ALLOC_MARKER.get(alloc, "o"),
+                    ms=4,
+                    lw=1.2,
+                    capsize=2,
+                    color=ALLOC_COLOR.get(alloc),
+                    ls=style[machine],
+                    label=label,
+                )
+        ax.axvline(4, color="0.45", lw=0.9, ls=":")
+        ax.set_yscale("symlog", linthresh=0.1)
+        ax.grid(True, which="both", ls=":", lw=0.5, alpha=0.6)
+        ax.set_title(f"{threads} threads, slack {slack}", fontsize=9)
+        if idx // ncols == nrows - 1:
+            ax.set_xlabel("max_retries")
+        if idx % ncols == 0:
+            ax.set_ylabel("spurious OOM / M attempts\nmean, min..max")
+
+    for idx in range(len(cells), nrows * ncols):
+        axes[idx // ncols][idx % ncols].axis("off")
+
+    axes[0][0].legend(fontsize=7, frameon=False)
+    fig.suptitle(title, fontsize=11)
+    finish(fig, out)
+
+
+def plot_retries4_scaling(stats, out):
+    rows = [
+        r for r in stats
+        if r["retries"] == 4 and r["allocator"] in ("bitmap_buddy", "summary_buddy")
+    ]
+    if not rows:
+        print(f"skip {out} — no max_retries=4 rows")
+        return
+    machines = distinct(rows, "machine")
+    slacks = distinct(rows, "slack")
+    style = {m: STYLES[i % len(STYLES)] for i, m in enumerate(machines)}
+    fig, axes = plt.subplots(
+        1,
+        len(slacks),
+        figsize=(3.8 * len(slacks), 3.0),
+        squeeze=False,
+        sharey=True,
+    )
+    for ci, slack in enumerate(slacks):
+        ax = axes[0][ci]
+        for machine in machines:
+            for alloc in ("bitmap_buddy", "summary_buddy"):
+                pts = sorted(
+                    (
+                        r for r in rows
+                        if r["machine"] == machine
+                        and r["allocator"] == alloc
+                        and r["slack"] == slack
+                    ),
+                    key=lambda r: r["threads"],
+                )
+                if not pts:
+                    continue
+                label = alloc + (f" · {machine}" if len(machines) > 1 else "")
+                ax.plot(
+                    [r["threads"] for r in pts],
+                    [r["max_rate"] for r in pts],
+                    marker=ALLOC_MARKER[alloc],
+                    ms=4,
+                    color=ALLOC_COLOR[alloc],
+                    ls=style[machine],
+                    label=label,
+                )
+        ax.set_xscale("log", base=2)
+        ax.set_yscale("symlog", linthresh=0.1)
+        ax.grid(True, which="both", ls=":", lw=0.5, alpha=0.6)
+        ax.set_title(f"slack {slack}", fontsize=9)
+        ax.set_xlabel("threads")
+        if ci == 0:
+            ax.set_ylabel("worst rep at max_retries=4\nspurious OOM / M attempts")
+    axes[0][0].legend(fontsize=7, frameon=False)
+    fig.suptitle("Residual spurious OOM at the production retry bound", fontsize=11)
+    finish(fig, out)
+
+
+def write_summary(stats, out):
+    fields = (
+        "machine", "allocator", "threads", "slack", "n_alloc", "retries", "iter",
+        "reps", "min", "median", "max", "mean", "min_rate", "median_rate",
+        "mean_rate", "max_rate",
+    )
+    with open(out, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=fields)
+        w.writeheader()
+        for r in sorted(stats, key=lambda r: (
+            r["machine"], r["slack"], r["threads"],
+            ALLOC_ORDER.index(r["allocator"]) if r["allocator"] in ALLOC_ORDER else 99,
+            r["retries"],
+        )):
+            w.writerow({k: r[k] for k in fields})
+    print(f"wrote {out}")
+
+
+def main():
+    src = sys.argv[1] if len(sys.argv) > 1 else "benches/data/spurious_oom"
+    outdir = Path(sys.argv[2] if len(sys.argv) > 2 else "figures/spurious_oom")
+    outdir.mkdir(parents=True, exist_ok=True)
+    raw = load(src)
+    stats = aggregate(raw)
+    write_summary(stats, outdir / "summary.csv")
+
+    plot_retry_rate(
+        stats,
+        outdir / "retry_rate_all",
+        distinct(stats, "allocator", ALLOC_ORDER),
+        "Spurious OOM retry sweep (error bars: min..max over repetitions)",
+    )
+    plot_retry_rate(
+        stats,
+        outdir / "retry_rate_focus",
+        [a for a in ("bitmap_buddy", "summary_buddy")
+         if any(r["allocator"] == a for r in stats)],
+        "Bitmap vs summary buddy retry sweep",
+    )
+    plot_retries4_scaling(stats, outdir / "retries4_scaling")
+
+
+if __name__ == "__main__":
+    main()

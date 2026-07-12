@@ -100,6 +100,8 @@ def main():
     ap.add_argument("--instant-floor-ns", type=int, default=None,
                     help="measured per-sample Instant() floor (ns) this run's bench "
                          "scraped from its `instant_floor_ns=` stderr line")
+    ap.add_argument("--profile", default="release (cargo bench)",
+                    help="human-readable build/run profile stored in toolchain.bench_profile")
     args = ap.parse_args()
 
     cpu = lscpu()
@@ -128,7 +130,7 @@ def main():
         "toolchain": {
             "rustc": run("rustc", "--version"),
             "cargo": run("cargo", "--version"),
-            "bench_profile": "release (cargo bench)",
+            "bench_profile": args.profile,
         },
         "os": {
             "uname": run("uname", "-srmo"),
