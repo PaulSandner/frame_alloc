@@ -17,7 +17,6 @@ import os
 import statistics
 import sys
 from collections import defaultdict
-from math import ceil
 from pathlib import Path
 
 os.environ.setdefault(
@@ -124,88 +123,89 @@ def finish(fig, out):
     print(f"wrote {out}.svg / .pdf")
 
 
-def grid_shape(n):
-    cols = min(3, n)
-    rows = ceil(n / cols)
-    return rows, cols
-
-
-def retry_cells(rows):
-    cells = sorted({(r["slack"], r["threads"]) for r in rows})
-    return cells
-
-
 def plot_retry_rate(stats, out, allocs, title):
-    cells = retry_cells(stats)
     machines = distinct(stats, "machine")
+    slacks = distinct(stats, "slack")
+    threads = distinct(stats, "threads")
     style = {m: STYLES[i % len(STYLES)] for i, m in enumerate(machines)}
-    nrows, ncols = grid_shape(len(cells))
     fig, axes = plt.subplots(
-        nrows,
-        ncols,
-        figsize=(3.6 * ncols, 3.0 * nrows),
+        len(slacks),
+        len(threads),
+        figsize=(2.9 * len(threads) + 0.4, 2.65 * len(slacks) + 0.4),
         squeeze=False,
         sharex=True,
         sharey=True,
     )
-    for idx, (slack, threads) in enumerate(cells):
-        ax = axes[idx // ncols][idx % ncols]
-        for machine in machines:
-            for alloc in allocs:
-                pts = sorted(
-                    (
-                        r for r in stats
-                        if r["machine"] == machine
-                        and r["allocator"] == alloc
-                        and r["threads"] == threads
-                        and r["slack"] == slack
-                    ),
-                    key=lambda r: r["retries"],
+    for ri, slack in enumerate(slacks):
+        for ci, n_threads in enumerate(threads):
+            ax = axes[ri][ci]
+            any_points = False
+            for machine in machines:
+                for alloc in allocs:
+                    pts = sorted(
+                        (
+                            r for r in stats
+                            if r["machine"] == machine
+                            and r["allocator"] == alloc
+                            and r["threads"] == n_threads
+                            and r["slack"] == slack
+                        ),
+                        key=lambda r: r["retries"],
+                    )
+                    if not pts:
+                        continue
+                    any_points = True
+                    xs = [r["retries"] for r in pts]
+                    ys = [r["mean_rate"] for r in pts]
+                    med = [r["median_rate"] for r in pts]
+                    lo = [max(0.0, r["mean_rate"] - r["min_rate"]) for r in pts]
+                    hi = [max(0.0, r["max_rate"] - r["mean_rate"]) for r in pts]
+                    label = alloc + (f" · {machine}" if len(machines) > 1 else "")
+                    ax.errorbar(
+                        xs,
+                        ys,
+                        yerr=[lo, hi],
+                        marker=ALLOC_MARKER.get(alloc, "o"),
+                        ms=3.5,
+                        lw=1.1,
+                        capsize=2,
+                        color=ALLOC_COLOR.get(alloc),
+                        ls=style[machine],
+                        label=label,
+                    )
+                    ax.plot(
+                        xs,
+                        med,
+                        marker=ALLOC_MARKER.get(alloc, "o"),
+                        ms=4.5,
+                        markerfacecolor="white",
+                        markeredgecolor=ALLOC_COLOR.get(alloc),
+                        ls="none",
+                        alpha=0.9,
+                    )
+            ax.axvline(4, color="0.45", lw=0.9, ls=":")
+            ax.set_yscale("symlog", linthresh=0.1)
+            ax.grid(True, which="both", ls=":", lw=0.5, alpha=0.6)
+            if ri == 0:
+                ax.set_title(f"{n_threads} threads", fontsize=8.5)
+            if ri == len(slacks) - 1:
+                ax.set_xlabel("max_retries", fontsize=8)
+            if ci == 0:
+                ax.set_ylabel(f"slack {slack}\nOOM / 1M", fontsize=8)
+            if not any_points:
+                ax.text(
+                    0.5,
+                    0.5,
+                    "no data",
+                    transform=ax.transAxes,
+                    ha="center",
+                    va="center",
+                    fontsize=8,
+                    color="0.45",
                 )
-                if not pts:
-                    continue
-                xs = [r["retries"] for r in pts]
-                ys = [r["mean_rate"] for r in pts]
-                med = [r["median_rate"] for r in pts]
-                lo = [max(0.0, r["mean_rate"] - r["min_rate"]) for r in pts]
-                hi = [max(0.0, r["max_rate"] - r["mean_rate"]) for r in pts]
-                label = alloc + (f" · {machine}" if len(machines) > 1 else "")
-                ax.errorbar(
-                    xs,
-                    ys,
-                    yerr=[lo, hi],
-                    marker=ALLOC_MARKER.get(alloc, "o"),
-                    ms=4,
-                    lw=1.2,
-                    capsize=2,
-                    color=ALLOC_COLOR.get(alloc),
-                    ls=style[machine],
-                    label=label,
-                )
-                ax.plot(
-                    xs,
-                    med,
-                    marker=ALLOC_MARKER.get(alloc, "o"),
-                    ms=5,
-                    markerfacecolor="white",
-                    markeredgecolor=ALLOC_COLOR.get(alloc),
-                    ls="none",
-                    alpha=0.9,
-                )
-        ax.axvline(4, color="0.45", lw=0.9, ls=":")
-        ax.set_yscale("symlog", linthresh=0.1)
-        ax.grid(True, which="both", ls=":", lw=0.5, alpha=0.6)
-        ax.set_title(f"{threads} threads, slack {slack}", fontsize=9)
-        if idx // ncols == nrows - 1:
-            ax.set_xlabel("max_retries")
-        if idx % ncols == 0:
-            ax.set_ylabel("spurious OOM / M attempts\nmean line, hollow median, min..max tail")
 
-    for idx in range(len(cells), nrows * ncols):
-        axes[idx // ncols][idx % ncols].axis("off")
-
-    axes[0][0].legend(fontsize=7, frameon=False)
-    fig.suptitle(f"{title}: mean/median are primary; max is a tail indicator", fontsize=11)
+    axes[0][0].legend(fontsize=6.5, frameon=False)
+    fig.suptitle(f"{title}: mean line, hollow median, min..max tail", fontsize=10)
     finish(fig, out)
 
 
@@ -221,14 +221,15 @@ def plot_retries4_scaling(stats, out):
     slacks = distinct(rows, "slack")
     style = {m: STYLES[i % len(STYLES)] for i, m in enumerate(machines)}
     fig, axes = plt.subplots(
-        1,
         len(slacks),
-        figsize=(3.8 * len(slacks), 3.0),
+        1,
+        figsize=(5.8, 2.55 * len(slacks) + 0.4),
         squeeze=False,
+        sharex=True,
         sharey=True,
     )
-    for ci, slack in enumerate(slacks):
-        ax = axes[0][ci]
+    for ri, slack in enumerate(slacks):
+        ax = axes[ri][0]
         for machine in machines:
             for alloc in ("bitmap_buddy", "summary_buddy"):
                 pts = sorted(
@@ -273,12 +274,11 @@ def plot_retries4_scaling(stats, out):
         ax.set_xscale("log", base=2)
         ax.set_yscale("symlog", linthresh=0.1)
         ax.grid(True, which="both", ls=":", lw=0.5, alpha=0.6)
-        ax.set_title(f"slack {slack}", fontsize=9)
-        ax.set_xlabel("threads")
-        if ci == 0:
-            ax.set_ylabel("spurious OOM / M attempts at max_retries=4\nmean line, hollow median, min..max tail")
-    axes[0][0].legend(fontsize=7, frameon=False)
-    fig.suptitle("Residual spurious OOM at the production retry bound", fontsize=11)
+        ax.set_ylabel(f"slack {slack}\nOOM / 1M", fontsize=8)
+        if ri == len(slacks) - 1:
+            ax.set_xlabel("threads", fontsize=8)
+    axes[0][0].legend(fontsize=6.5, frameon=False)
+    fig.suptitle("Residual spurious OOM at max_retries=4", fontsize=10)
     finish(fig, out)
 
 

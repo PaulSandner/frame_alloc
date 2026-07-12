@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicPtr, AtomicUsize};
 
 /// Number of times the allocator [`SummaryBuddyAllocator`] retries an
 /// allocation that failed with a *spurious* `OutOfMemory` before giving up.
-const SPURIOUS_OOM_RETRIES: usize = 4;
+const SPURIOUS_OOM_RETRIES: usize = 6;
 
 /// Compile-time tuning of the two summary-scan gates.
 ///
