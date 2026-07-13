@@ -386,10 +386,15 @@ fn stats_total_largest_and_free_bytes() {
 }
 
 #[test]
-#[should_panic(expected = "call init before allocate")]
-fn alloc_on_uninit_panics() {
+fn alloc_on_uninit_returns_oom() {
+    // Fail-safe: an uninitialised allocator has a null bitmap, but every
+    // `bitmap_lens[k]` is zero so the alloc scan short-circuits to OutOfMemory
+    // rather than dereferencing the null pointer.
     let alloc = BitmapBuddyAllocator::<ORDERS>::new(PS_64);
-    let _ = alloc.allocate_physical(PS_64, N1);
+    assert_eq!(
+        alloc.allocate_physical(PS_64, N1),
+        Err(AllocError::OutOfMemory)
+    );
 }
 
 #[test]

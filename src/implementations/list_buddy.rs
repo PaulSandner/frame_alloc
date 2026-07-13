@@ -272,7 +272,7 @@ impl<const ORDERS: usize, P: Provenance, I: InterruptControl> ListBuddyAllocator
     /// `deallocate_physical` call (which must use the same `ps` and `count`).
     #[inline]
     fn alloc(&self, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError> {
-        let order = Self::order_for(self.base.bytes(), ps, count)?;
+        let order = Self::order_for(self.base, ps, count)?;
         if order >= ORDERS {
             return Err(AllocError::RequestTooLarge);
         }
@@ -290,7 +290,7 @@ impl<const ORDERS: usize, P: Provenance, I: InterruptControl> ListBuddyAllocator
     /// `order`, and must not be used after this call.
     #[inline]
     unsafe fn dealloc(&self, ps: PageSize, count: NonZeroUsize, phys: usize) {
-        let order = Self::order_for(self.base.bytes(), ps, count);
+        let order = Self::order_for(self.base, ps, count);
         debug_assert!(
             order.is_ok(),
             "deallocate_physical: invalid page size or count"
@@ -388,19 +388,17 @@ impl<const ORDERS: usize, P: Provenance, I: InterruptControl> ListBuddyAllocator
     /// by construction because [`PageSize`] only represents powers of two and the
     /// caller rejects `ps < base_bytes` below.
     #[inline]
-    fn order_for(
-        base_bytes: usize,
-        ps: PageSize,
-        count: NonZeroUsize,
-    ) -> Result<usize, AllocError> {
-        if ps.bytes() < base_bytes {
+    fn order_for(base: PageSize, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError> {
+        if ps.bytes() < base.bytes() {
             return Err(AllocError::InvalidPageSize);
         }
         let total = ps
             .bytes()
             .checked_mul(count.get())
             .ok_or(AllocError::RequestTooLarge)?;
-        let frames = total.div_ceil(base_bytes);
+        // `total >= ps.bytes() >= base.bytes() >= 1`, so `total - 1` never
+        // underflows.
+        let frames = ((total - 1) >> base.log2()) + 1;
         Ok(frames.next_power_of_two().trailing_zeros() as usize)
     }
 

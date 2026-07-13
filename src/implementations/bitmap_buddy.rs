@@ -319,7 +319,7 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
     /// `deallocate_physical` call (which must use the same `ps` and `count`).
     #[inline]
     fn alloc(&self, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError> {
-        let order = Self::order_for(self.base_frame.bytes(), self.max_page, ps, count)?;
+        let order = Self::order_for(self.base_frame, self.max_page, ps, count)?;
         if order >= ORDERS {
             return Err(AllocError::RequestTooLarge);
         }
@@ -343,7 +343,7 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
     /// `order`, and must not be used after this call.
     #[inline]
     unsafe fn dealloc(&self, ps: PageSize, count: NonZeroUsize, phys: usize) {
-        let order = Self::order_for(self.base_frame.bytes(), self.max_page, ps, count);
+        let order = Self::order_for(self.base_frame, self.max_page, ps, count);
         debug_assert!(
             order.is_ok(),
             "deallocate_physical: invalid page size or count"
@@ -481,19 +481,21 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
     /// caller rejects `ps < base_bytes` below.
     #[inline]
     fn order_for(
-        base_bytes: usize,
+        base: PageSize,
         max_page: PageSize,
         ps: PageSize,
         count: NonZeroUsize,
     ) -> Result<usize, AllocError> {
-        if ps.bytes() < base_bytes || ps.bytes() > max_page.bytes() {
+        if ps.bytes() < base.bytes() || ps.bytes() > max_page.bytes() {
             return Err(AllocError::InvalidPageSize);
         }
         let total = ps
             .bytes()
             .checked_mul(count.get())
             .ok_or(AllocError::RequestTooLarge)?;
-        let frames = total.div_ceil(base_bytes);
+        // `total >= ps.bytes() >= base.bytes() >= 1`, so `total - 1` never
+        // underflows.
+        let frames = ((total - 1) >> base.log2()) + 1;
         let blocks = frames
             .checked_next_power_of_two()
             .ok_or(AllocError::RequestTooLarge)?;
@@ -694,7 +696,7 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
         ps: PageSize,
         count: NonZeroUsize,
     ) -> Result<usize, AllocError> {
-        let order = Self::order_for(self.base_frame.bytes(), self.max_page, ps, count)?;
+        let order = Self::order_for(self.base_frame, self.max_page, ps, count)?;
         if order >= ORDERS {
             return Err(AllocError::RequestTooLarge);
         }
