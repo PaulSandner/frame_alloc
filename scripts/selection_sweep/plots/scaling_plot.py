@@ -28,7 +28,8 @@ from pathlib import Path
 # renders the primary sweep already builds; they live in common so this script
 # only owns the scaling-specific figure.
 from common import (
-    candidates, candidate_color, candidate_label, candidate_line, cat_axis,
+    CANDIDATE_GROUPS, candidates, candidate_color, candidate_label,
+    candidate_line, cat_axis,
     cellval, distinct, fig_candidate_comparison, fig_winner_map,
     fig_workload_health, finish, fmt_num, grade_proxies, graded_cell,
     load, nan, op_pools, op_threads, operating_points, plot_graded, plt,
@@ -154,8 +155,10 @@ def main():
     for machine in machines:
         for mix, cross, util in operating_points(rows, machine):
             tag = tag_for(rows, machines, machine, mix, cross, util)
-            fig_candidate_comparison(rows, machine, mix, cross, util,
-                                     out["performance"] / tag)
+            for group in CANDIDATE_GROUPS:
+                fig_candidate_comparison(rows, machine, mix, cross, util,
+                                         out["performance"] / f"{tag}_{group}",
+                                         group=group)
             fig_scalability(rows, machine, mix, cross, util,
                             out["scalability"] / tag)
             fig_winner_map(rows, machine, mix, cross, util,

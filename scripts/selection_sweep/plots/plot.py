@@ -10,8 +10,13 @@ per machine, mix, cross_cpu, and util_peak_pct operating point.
         benches/data/selection_sweep/ figures/selection_sweep/
 
 Figures:
-  performance/<mix>[_cX_uY]_<machine>
-      Absolute latency/throughput curves by allocator candidate.
+  performance/<mix>[_cX_uY]_<machine>_{depot,native}
+      Absolute latency/throughput curves by allocator candidate, split by
+      wrapper regime: `depot` over the depot-wrapped backends, `native` over
+      the bare in-crate backends plus the lf/lk anchors.
+  performance/<mix>[_cX_uY]_<machine>_{depot,native}_tail
+      Same grid restricted to the finalist backends, with each latency panel's
+      p50..p999 spread shaded behind the p99 line (exposes the tail p99 hides).
   winner_map/<mix>[_cX_uY]_<machine>
       Which candidate wins each pool x thread cell for headline metrics.
   workload_health/<mix>[_cX_uY]_<machine>
@@ -21,8 +26,8 @@ import sys
 from pathlib import Path
 
 from common import (
-    distinct, fig_candidate_comparison, fig_winner_map, fig_workload_health,
-    load, operating_points, prepare_output_dir, tag_for,
+    CANDIDATE_GROUPS, distinct, fig_candidate_comparison, fig_winner_map,
+    fig_workload_health, load, operating_points, prepare_output_dir, tag_for,
 )
 
 
@@ -44,8 +49,14 @@ def main():
     for machine in machines:
         for mix, cross, util in operating_points(rows, machine):
             tag = tag_for(rows, machines, machine, mix, cross, util)
-            fig_candidate_comparison(rows, machine, mix, cross, util,
-                                     out["performance"] / tag)
+            for group in CANDIDATE_GROUPS:
+                fig_candidate_comparison(rows, machine, mix, cross, util,
+                                         out["performance"] / f"{tag}_{group}",
+                                         group=group)
+                fig_candidate_comparison(
+                    rows, machine, mix, cross, util,
+                    out["performance"] / f"{tag}_{group}_tail",
+                    group=group, stat="tail")
             fig_winner_map(rows, machine, mix, cross, util,
                            out["winner_map"] / tag)
             fig_workload_health(rows, machine, mix, cross, util,

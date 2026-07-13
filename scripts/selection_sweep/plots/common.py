@@ -286,6 +286,24 @@ def candidates(rows, machine, mix, cross, util=None):
     return sorted(cs, key=candidate_sort_key)
 
 
+# The primary performance figure is split by wrapper regime: one figure over the
+# depot-wrapped backends (same tier, vary the backend) and one over the native
+# forms (in-crate backends bare, plus the lf/lk anchors). `winner_map` and
+# `workload_health` stay combined so the cross-family comparison is kept intact.
+CANDIDATE_GROUPS = ("depot", "native")
+GROUP_DESC = {"depot": "depot backends", "native": "bare / native anchors"}
+
+# The latency-tail figure (stat="tail") shades each candidate's p50..p999 spread
+# behind its p99 line. It is restricted to the finalist backends so the three
+# overlapping bands stay legible; everything else keeps to the p99 grid.
+TAIL_ALLOCS = ("bitmap", "summary", "llfree")
+
+
+def candidate_group(candidate):
+    _, wrapper = candidate
+    return "depot" if wrapper.startswith("depot-") else "native"
+
+
 def wrapper_desc(wrapper):
     if wrapper == "bare":
         return "bare"
@@ -673,33 +691,58 @@ def render_winner_map(rows, cs, ys, threads, out, *, pin_fn, y_ticklabels,
     finish(fig, out)
 
 
-def fig_candidate_comparison(rows, machine, mix, cross, util, out):
-    """Absolute performance curves over the primary pool x thread grid."""
+def fig_candidate_comparison(rows, machine, mix, cross, util, out, *,
+                             group=None, stat="p99"):
+    """Absolute performance curves over the primary pool x thread grid.
+
+    When `group` is set ("depot" or "native"), only that wrapper regime's
+    candidates are drawn, so the figure declutters into a same-tier backend
+    comparison (depot) or the native landscape (bare + lf/lk anchors).
+
+    With `stat="tail"` each latency panel additionally shades the p50..p999
+    spread behind the p99 line, exposing the depot bimodality (p50 floor) and
+    the deep refill/scan tail (p999) that p99 alone hides. It is restricted to
+    the `TAIL_ALLOCS` finalists so the overlapping bands stay readable.
+    """
+    tail = stat == "tail"
     pools = op_pools(rows, machine, mix, cross, util)
     threads = op_threads(rows, machine, mix, cross, util)
     cs = candidates(rows, machine, mix, cross, util)
+    if group is not None:
+        cs = [c for c in cs if candidate_group(c) == group]
+    if tail:
+        cs = [c for c in cs if c[0] in TAIL_ALLOCS]
+    if not cs:
+        return
     fig, axes = plt.subplots(len(PERF_METRICS), len(pools),
                              figsize=(3.25 * len(pools) + 1.0,
                                       2.45 * len(PERF_METRICS) + 0.7),
                              squeeze=False, sharex=True)
     xs = range(len(threads))
     for ri, (label, cls, metric, unit, _, logy) in enumerate(PERF_METRICS):
+        band = tail and unit == "ns"
         for ci, pool in enumerate(pools):
             ax = axes[ri][ci]
             had_positive = False
             for cand in cs:
                 alloc, wrapper = cand
-                cells = [
-                    graded_cell(rows, metric, alloc=alloc, wrapper=wrapper,
-                                pool_frames=pool, threads=t, machine=machine,
-                                mix=mix, cross_cpu=cross, util_peak_pct=util,
-                                **{"class": cls})
-                    for t in threads
-                ]
+                eq = dict(alloc=alloc, wrapper=wrapper, pool_frames=pool,
+                          machine=machine, mix=mix, cross_cpu=cross,
+                          util_peak_pct=util, **{"class": cls})
+                cells = [graded_cell(rows, metric, threads=t, **eq)
+                         for t in threads]
                 had_positive |= any(c[1] == c[1] and c[1] > 0 for c in cells)
+                if band:
+                    lo = [graded_cell(rows, "p50_ns", threads=t, **eq)[1]
+                          for t in threads]
+                    hi = [graded_cell(rows, "p999_ns", threads=t, **eq)[1]
+                          for t in threads]
+                    ax.fill_between(list(xs), lo, hi,
+                                    color=candidate_color(cand), alpha=0.13,
+                                    lw=0, zorder=1)
                 plot_graded(ax, xs, cells, candidate_color(cand),
                             ls=candidate_line(cand),
-                            label=candidate_label(cand), show_spread=True)
+                            label=candidate_label(cand), show_spread=not band)
             if logy and had_positive:
                 ax.set_yscale("log")
             cat_axis(ax, [int(t) for t in threads])
@@ -711,13 +754,23 @@ def fig_candidate_comparison(rows, machine, mix, cross, util, out):
                 unit_note = f"{unit}, log" if logy else unit
                 ax.set_ylabel(f"{label}\n{unit_note}", fontsize=8)
     handles, _ = axes[0][0].get_legend_handles_labels()
-    axes[0][0].legend(handles=handles + grade_proxies(), fontsize=5.7,
+    extra = grade_proxies()
+    if tail:
+        extra = [plt.Rectangle((0, 0), 1, 1, facecolor="#888", alpha=0.3,
+                               edgecolor="none", label="p50–p999 spread")]
+    axes[0][0].legend(handles=handles + extra, fontsize=5.7,
                       frameon=False, ncol=2)
-    fig.suptitle(
-        f"Allocator selection performance ({machine}, mix={mix}, "
-        f"cross={fmt_num(cross)}%, target fill={fmt_num(util)}%). "
+    scope = f" — {GROUP_DESC[group]}" if group is not None else ""
+    legend_note = (
+        "Line = p99; shaded band = p50 (typical) to p999 (deep tail)."
+        if tail else
         "Solid = comparison-grade; dashed/open = low-confidence; "
-        "x = saturated; triangle = measured but unavailable metric.",
+        "x = saturated; triangle = measured but unavailable metric."
+    )
+    fig.suptitle(
+        f"Allocator selection performance{scope} ({machine}, mix={mix}, "
+        f"cross={fmt_num(cross)}%, target fill={fmt_num(util)}%). "
+        + legend_note,
         fontsize=10,
     )
     finish(fig, out)
