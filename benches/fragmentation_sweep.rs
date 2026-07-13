@@ -13,7 +13,9 @@
 //! `FRAG_SWEEP_MIX`, `FRAG_SWEEP_REPS`, `FRAG_SWEEP_OPS_PER_FRAME`,
 //! `FRAG_SWEEP_MAX_OPS`, `FRAG_SWEEP_DEATH`,
 //! `FRAG_SWEEP_MULTI_ORDERS`, `FRAG_SWEEP_REQUESTS`,
-//! `FRAG_SWEEP_INCLUDE_DEPOT`. Requires `--features stats`.
+//! `FRAG_SWEEP_ALLOCS`, `FRAG_SWEEP_INCLUDE_DEPOT`,
+//! `FRAG_SWEEP_INCLUDE_REGIONED`, `FRAG_SWEEP_REGIONS`,
+//! `FRAG_SWEEP_LAYOUT`. Requires `--features stats`.
 
 #[path = "common/harness.rs"]
 mod harness;
@@ -26,11 +28,12 @@ mod workload;
 
 #[cfg(feature = "stats")]
 mod imp {
-    use crate::harness::{BenchCpuId, CPU, IdentityProv, n};
+    use crate::harness::{BenchCpuId, CPU, IdentityProv, Region, n, prefault};
     use crate::stats::env_usize;
     use crate::sweep::{
-        BASE_SEED, CAP, DEFAULT_RAM_CAP_FRAMES, DEPOT_CAP, SLOTS, SLOW_POOL_CAP, build_in_pool,
-        cell_budget, deterministic_shuffle, order_seed, parse_list, snap_in, splitmix64,
+        BASE_SEED, CAP, DEFAULT_RAM_CAP_FRAMES, DEPOT_CAP, SLOTS, SLOW_POOL_CAP,
+        bitmap_prefault_bytes, build_in_pool, cell_budget, deterministic_shuffle, mk_region,
+        order_seed, parse_list, snap_in, splitmix64,
     };
     use crate::workload::{
         BASE, BASE_BYTES, FragSnapshot, HUGE_FRAMES, HUGE_ORDER, Knobs, LARGE, MeasureKind, ORDERS,
@@ -38,8 +41,8 @@ mod imp {
     };
     use frame_alloc::{
         AllocatorStats, BitmapBuddyAllocator, DepotAllocator, FreeListAllocator,
-        ListBuddyAllocator, NoInterruptControl, PhysicalAllocator, RegionInit,
-        SummaryBuddyAllocator,
+        ListBuddyAllocator, NoInterruptControl, PhysRange, PhysicalAllocator, RegionInit,
+        RegionedAllocator, SummaryBuddyAllocator,
     };
     use std::cell::Cell;
     use std::time::Duration;
@@ -49,6 +52,7 @@ mod imp {
     type List = ListBuddyAllocator<ORDERS, IdentityProv, NoInterruptControl>;
     type Flist = FreeListAllocator<IdentityProv, NoInterruptControl>;
     type Depot<A> = DepotAllocator<A, BenchCpuId, SLOTS, CAP, DEPOT_CAP>;
+    type Regioned<const R: usize, A> = RegionedAllocator<R, A, BenchCpuId>;
 
     const THREADS: usize = 1;
     const CROSS_CPU: usize = 0;
@@ -57,6 +61,8 @@ mod imp {
     const DEFAULT_OPS_PER_FRAME: usize = 3;
     const DEFAULT_MAX_OPS: usize = 3_145_728;
     const DEFAULT_DEATH: usize = 30;
+    const MAX_BLOCK: usize = 1 << (ORDERS - 1);
+    const SUPPORTED_REGIONS: [usize; 5] = [1, 2, 4, 8, 16];
 
     const CSV_HEADER: &str = "alloc,wrapper,pool_frames,threads,mix,util_peak_pct,\
                               request_kind,request_frames,rep,seed,status,\
@@ -125,6 +131,21 @@ mod imp {
         name: &'static str,
         multi_per_mille: usize,
         huge_per_mille: usize,
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Layout {
+        Equal,
+        Asym,
+    }
+
+    impl Layout {
+        fn tag(self) -> &'static str {
+            match self {
+                Self::Equal => "equal",
+                Self::Asym => "asym",
+            }
+        }
     }
 
     #[derive(Clone, Copy)]
@@ -306,6 +327,53 @@ mod imp {
         out
     }
 
+    fn parse_allocs() -> Vec<&'static str> {
+        let spec = std::env::var("FRAG_SWEEP_ALLOCS")
+            .unwrap_or_else(|_| "bitmap,summary,list,freelist".into());
+        if spec.trim() == "all" {
+            return vec!["bitmap", "summary", "list", "freelist"];
+        }
+        let mut out = Vec::new();
+        for token in spec.split(',') {
+            let token = token.trim();
+            let alloc = match token {
+                "bitmap" => "bitmap",
+                "summary" => "summary",
+                "list" => "list",
+                "freelist" => "freelist",
+                "all" => panic!("FRAG_SWEEP_ALLOCS=all must be used by itself"),
+                _ => panic!("FRAG_SWEEP_ALLOCS contains unsupported value {token:?}"),
+            };
+            assert!(
+                !out.contains(&alloc),
+                "FRAG_SWEEP_ALLOCS contains duplicate value {token}"
+            );
+            out.push(alloc);
+        }
+        assert!(!out.is_empty(), "FRAG_SWEEP_ALLOCS must not be empty");
+        out
+    }
+
+    fn parse_layouts() -> Vec<Layout> {
+        let spec = std::env::var("FRAG_SWEEP_LAYOUT").unwrap_or_else(|_| "equal".into());
+        let mut out = Vec::new();
+        for token in spec.split(',') {
+            let token = token.trim();
+            let layout = match token {
+                "equal" => Layout::Equal,
+                "asym" => Layout::Asym,
+                _ => panic!("FRAG_SWEEP_LAYOUT contains unsupported value {token:?}"),
+            };
+            assert!(
+                !out.contains(&layout),
+                "FRAG_SWEEP_LAYOUT contains duplicate value {token}"
+            );
+            out.push(layout);
+        }
+        assert!(!out.is_empty(), "FRAG_SWEEP_LAYOUT must not be empty");
+        out
+    }
+
     fn env_flag(key: &str, default: bool) -> bool {
         match std::env::var(key).as_deref() {
             Ok("0") => false,
@@ -319,11 +387,85 @@ mod imp {
         100.0 * frames as f64 / pool as f64
     }
 
+    fn alloc_active(allocs: &[&str], name: &str) -> bool {
+        allocs.contains(&name)
+    }
+
+    /// Carve `pool` frames into max-block-aligned region spans while keeping total
+    /// usable capacity fixed across region counts.
+    fn region_spans(pool: usize, r: usize, layout: Layout) -> Vec<usize> {
+        assert_eq!(
+            pool % MAX_BLOCK,
+            0,
+            "FRAG_SWEEP_POOLS value {pool} must be a multiple of the 2 MiB max block ({MAX_BLOCK} frames)"
+        );
+        let blocks = pool / MAX_BLOCK;
+        assert!(
+            blocks >= r,
+            "pool {pool} too small: need at least one 2 MiB block per region (regions={r})"
+        );
+        let blocks_per_region = if r == 1 {
+            vec![blocks]
+        } else {
+            match layout {
+                Layout::Equal => {
+                    let base = blocks / r;
+                    let rem = blocks % r;
+                    (0..r).map(|i| base + usize::from(i >= r - rem)).collect()
+                }
+                Layout::Asym => {
+                    let small = (blocks / r / 2).max(1).min(blocks - (r - 1));
+                    let rest = blocks - small;
+                    let base = rest / (r - 1);
+                    let rem = rest % (r - 1);
+                    let mut v = vec![small];
+                    v.extend((0..r - 1).map(|i| base + usize::from(i >= (r - 1) - rem)));
+                    v
+                }
+            }
+        };
+        debug_assert_eq!(blocks_per_region.iter().sum::<usize>(), blocks);
+        debug_assert_eq!(blocks_per_region.len(), r);
+        blocks_per_region.iter().map(|b| b * MAX_BLOCK).collect()
+    }
+
+    fn build_regioned<const R: usize, A: RegionInit>(
+        region_bytes: usize,
+        committed: bool,
+        spans: &[usize],
+        make: impl Fn() -> A,
+    ) -> (Regioned<R, A>, Region) {
+        assert_eq!(spans.len(), R);
+        let r = mk_region(region_bytes, committed);
+        let a: Regioned<R, A> = RegionedAllocator::new(BASE, std::array::from_fn(|_| make()));
+        let mut off_frames = 0usize;
+        for (i, &span) in spans.iter().enumerate() {
+            let off_bytes = off_frames * BASE_BYTES;
+            let span_bytes = span * BASE_BYTES;
+            let phys = r.addr() + off_bytes;
+            // SAFETY: sub-spans are disjoint max-block-aligned partitions of the
+            // owned backing region.
+            let virt = unsafe { r.ptr().add(off_bytes) };
+            let usable = [PhysRange {
+                base: phys,
+                len: span_bytes,
+            }];
+            // SAFETY: the sub-span is exclusively owned and exactly matches the
+            // single usable range handed to the inner allocator.
+            unsafe { a.init_at(i, phys, virt, span_bytes, &usable) };
+            if !committed {
+                prefault(virt, bitmap_prefault_bytes(span, span_bytes));
+            }
+            off_frames += span;
+        }
+        (a, r)
+    }
+
     fn capacity_probe<A>(a: &A, live: usize, request: Request) -> ProbeResult
     where
         A: PhysicalAllocator + AllocatorStats,
     {
-        CPU.with(|cpu| cpu.set(0));
+        CPU.set(0);
         let snap = snap_in(a, live).expect("stats-gated allocator snapshot missing");
         let mut held = Vec::new();
         while let Ok(addr) = request.allocate(a) {
@@ -356,8 +498,8 @@ mod imp {
         request: Request,
         build: Build,
     ) where
-        A: PhysicalAllocator + RegionInit + AllocatorStats + Sync,
-        Build: FnOnce() -> (A, crate::harness::Region),
+        A: PhysicalAllocator + AllocatorStats + Sync,
+        Build: FnOnce() -> (A, Region),
     {
         let (a, region) = build();
         let result = Cell::new(None);
@@ -438,17 +580,81 @@ mod imp {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn run_regioned_candidates<const R: usize>(
+        csv: bool,
+        pool: usize,
+        mix: &Mix,
+        util_peak: usize,
+        rep: usize,
+        seed: u64,
+        k: Knobs,
+        request: Request,
+        region_bytes: usize,
+        committed: bool,
+        layout: Layout,
+        include_depot: bool,
+    ) {
+        let spans = region_spans(pool, R, layout);
+        let summary_wrap = format!("regioned-r{R}-{}", layout.tag());
+        run_candidate::<Regioned<R, Summary>, _>(
+            csv,
+            "summary",
+            &summary_wrap,
+            pool,
+            mix,
+            util_peak,
+            rep,
+            seed,
+            k,
+            request,
+            || build_regioned::<R, Summary>(region_bytes, committed, &spans, || Summary::new(BASE)),
+        );
+        if include_depot {
+            let depot_wrap = format!("regioned-r{R}-{}+depot", layout.tag());
+            run_candidate::<Regioned<R, Depot<Summary>>, _>(
+                csv,
+                "summary",
+                &depot_wrap,
+                pool,
+                mix,
+                util_peak,
+                rep,
+                seed,
+                k,
+                request,
+                || {
+                    build_regioned::<R, Depot<Summary>>(region_bytes, committed, &spans, || {
+                        DepotAllocator::new(BASE, Summary::new(BASE))
+                    })
+                },
+            );
+        }
+    }
+
     pub fn run(csv: bool) {
         let mut pools = parse_list("FRAG_SWEEP_POOLS", &DEFAULT_POOLS, false);
         let mut util_peaks = parse_list("FRAG_SWEEP_UTIL_PEAK", &DEFAULT_UTIL_PEAKS, false);
         let mut mixes = parse_mixes();
         let mut requests = parse_requests();
+        let allocs = parse_allocs();
         let reps = env_usize("FRAG_SWEEP_REPS", 7);
         let ops_per_frame = env_usize("FRAG_SWEEP_OPS_PER_FRAME", DEFAULT_OPS_PER_FRAME);
         let max_ops = env_usize("FRAG_SWEEP_MAX_OPS", DEFAULT_MAX_OPS);
         let death = env_usize("FRAG_SWEEP_DEATH", DEFAULT_DEATH);
         let (multi_min_order, multi_max_order) = parse_multi_orders();
         let include_depot = env_flag("FRAG_SWEEP_INCLUDE_DEPOT", true);
+        let include_regioned = env_flag("FRAG_SWEEP_INCLUDE_REGIONED", false);
+        let mut region_counts = if include_regioned {
+            parse_list("FRAG_SWEEP_REGIONS", &[4, 8], false)
+        } else {
+            Vec::new()
+        };
+        let mut layouts = if include_regioned {
+            parse_layouts()
+        } else {
+            Vec::new()
+        };
         let depot_wrapper = format!("depot-lazy-c{CAP}-d{DEPOT_CAP}");
 
         assert!(reps > 0, "FRAG_SWEEP_REPS must be > 0");
@@ -459,19 +665,37 @@ mod imp {
             util_peaks.iter().all(|&v| v <= 100),
             "FRAG_SWEEP_UTIL_PEAK values must be <= 100"
         );
+        if include_regioned {
+            assert!(
+                alloc_active(&allocs, "summary"),
+                "FRAG_SWEEP_INCLUDE_REGIONED=1 requires FRAG_SWEEP_ALLOCS to include summary"
+            );
+            assert!(
+                region_counts.iter().all(|v| SUPPORTED_REGIONS.contains(v)),
+                "FRAG_SWEEP_REGIONS values must be a subset of {SUPPORTED_REGIONS:?}"
+            );
+            assert!(
+                pools.iter().all(|&p| p.is_multiple_of(MAX_BLOCK)),
+                "FRAG_SWEEP_POOLS values must be multiples of the 2 MiB max block ({MAX_BLOCK} frames)"
+            );
+        }
 
         let schedule_seed = order_seed();
         deterministic_shuffle(&mut pools, schedule_seed ^ 0x31);
         deterministic_shuffle(&mut util_peaks, schedule_seed ^ 0x32);
         deterministic_shuffle(&mut mixes, schedule_seed ^ 0x33);
         deterministic_shuffle(&mut requests, schedule_seed ^ 0x34);
+        deterministic_shuffle(&mut region_counts, schedule_seed ^ 0x35);
+        deterministic_shuffle(&mut layouts, schedule_seed ^ 0x36);
 
         eprintln!(
             "fragmentation sweep - pools={pools:?} threads={THREADS} cross={CROSS_CPU} \
              mixes={mix_names:?} util={util_peaks:?} requests={requests:?} \
              reps={reps} ops/frame={ops_per_frame} max_ops={max_ops} death={death} \
-             orders={multi_min_order}-{multi_max_order} depot={include_depot}",
+             orders={multi_min_order}-{multi_max_order} allocs={allocs:?} depot={include_depot} \
+             regioned={include_regioned} regions={region_counts:?} layouts={layout_names:?}",
             mix_names = mixes.iter().map(|m| m.name).collect::<Vec<_>>(),
+            layout_names = layouts.iter().map(|l| l.tag()).collect::<Vec<_>>(),
         );
         if csv {
             println!("{CSV_HEADER}");
@@ -515,7 +739,7 @@ mod imp {
 
                             macro_rules! candidate {
                                 ($alloc:literal, $ty:ty, $buddy:literal, $run:expr) => {{
-                                    if $run {
+                                    if $run && alloc_active(&allocs, $alloc) {
                                         run_candidate::<$ty, _>(
                                             csv,
                                             $alloc,
@@ -573,6 +797,42 @@ mod imp {
                             candidate!("summary", Summary, true, true);
                             candidate!("list", List, false, slow_ok);
                             candidate!("freelist", Flist, false, slow_ok);
+
+                            if include_regioned {
+                                for &regions in &region_counts {
+                                    for &layout in &layouts {
+                                        if regions == 1 && layout == Layout::Asym {
+                                            continue;
+                                        }
+                                        macro_rules! go {
+                                            ($r:literal) => {
+                                                run_regioned_candidates::<$r>(
+                                                    csv,
+                                                    pool,
+                                                    mix,
+                                                    util_peak,
+                                                    rep,
+                                                    seed,
+                                                    k,
+                                                    request,
+                                                    region_bytes,
+                                                    committed,
+                                                    layout,
+                                                    include_depot,
+                                                )
+                                            };
+                                        }
+                                        match regions {
+                                            1 => go!(1),
+                                            2 => go!(2),
+                                            4 => go!(4),
+                                            8 => go!(8),
+                                            16 => go!(16),
+                                            _ => unreachable!(),
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
