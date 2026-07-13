@@ -282,6 +282,19 @@ def status_legend_handles(statuses):
     ]
 
 
+def set_capacity_ylim(axes, metric, values):
+    values = [v for v in values if v is not None]
+    if not values:
+        return
+    ymax = max(values)
+    if metric == "usable_pct_free":
+        top = max(105.0, ymax + max(2.0, ymax * 0.05))
+    else:
+        top = ymax + max(1.0, ymax * 0.08)
+    for ax in axes.flat:
+        ax.set_ylim(0, top)
+
+
 def finish(fig, out):
     fig.tight_layout()
     for ext in ("svg", "pdf"):
@@ -325,6 +338,7 @@ def capacity_by_regions(rows, request, metric, util, out):
     handles = []
     labels = []
     seen_statuses = set()
+    y_values = []
     for ri, mix in enumerate(mixes):
         for ci, pool in enumerate(pools):
             ax = axes[ri][ci]
@@ -338,6 +352,7 @@ def capacity_by_regions(rows, request, metric, util, out):
                 )
                 if q50 is None:
                     continue
+                y_values.extend([q25, q50, q75])
                 label, color, ls = BASELINE_STYLE[family]
                 if q25 is not None and q75 is not None and q75 > q25:
                     ax.axhspan(q25, q75, color=color, alpha=0.08, lw=0)
@@ -384,6 +399,7 @@ def capacity_by_regions(rows, request, metric, util, out):
                         )
                         if q50 is None:
                             continue
+                        y_values.extend([q25, q50, q75])
                         xs.append(regions)
                         ys.append(q50)
                         yerr_low.append(0.0 if q25 is None else q50 - q25)
@@ -427,7 +443,8 @@ def capacity_by_regions(rows, request, metric, util, out):
                 ax.set_ylabel(f"{mix} mix\n{metric_label(metric)}")
             if ri == 0:
                 ax.set_title(f"pool {int(pool)} frames", fontsize=9)
-            ax.set_ylim(bottom=0)
+
+    set_capacity_ylim(axes, metric, y_values)
 
     if handles:
         fig.legend(
