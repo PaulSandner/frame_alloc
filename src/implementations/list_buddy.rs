@@ -396,8 +396,7 @@ impl<const ORDERS: usize, P: Provenance, I: InterruptControl> ListBuddyAllocator
             .bytes()
             .checked_mul(count.get())
             .ok_or(AllocError::RequestTooLarge)?;
-        // `total >= ps.bytes() >= base.bytes() >= 1`, so `total - 1` never
-        // underflows.
+        // `total >= 1`, so `total - 1` never underflows.
         let frames = ((total - 1) >> base.log2()) + 1;
         Ok(frames.next_power_of_two().trailing_zeros() as usize)
     }

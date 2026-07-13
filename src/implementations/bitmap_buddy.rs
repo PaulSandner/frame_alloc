@@ -493,8 +493,7 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
             .bytes()
             .checked_mul(count.get())
             .ok_or(AllocError::RequestTooLarge)?;
-        // `total >= ps.bytes() >= base.bytes() >= 1`, so `total - 1` never
-        // underflows.
+        // `total  >= 1`, so `total - 1` never underflows.
         let frames = ((total - 1) >> base.log2()) + 1;
         let blocks = frames
             .checked_next_power_of_two()
