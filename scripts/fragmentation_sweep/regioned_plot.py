@@ -20,6 +20,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
 
 NUM = (
     "pool_frames", "threads", "util_peak_pct", "request_frames", "rep", "seed",
@@ -29,7 +30,7 @@ NUM = (
     "usable_pct_free", "usable_pct_pool", "base_alloc_attempts",
     "base_alloc_successes", "multi_alloc_attempts", "multi_alloc_successes",
     "huge_alloc_attempts", "huge_alloc_successes", "hp_success_pct",
-    "alloc_fail",
+    "alloc_fail", "operation_success_pct", "fill_error_pp",
 )
 
 MIX_ORDER = ["base", "kernel", "huge"]
@@ -41,11 +42,28 @@ BASELINE_STYLE = {
     "depot": ("depot", "#2ca02c", "--"),
 }
 REGIONED_STYLE = {
-    (False, "equal"): ("regioned equal", "#1f77b4", "o", "-"),
-    (False, "asym"): ("regioned asym", "#1f77b4", "s", ":"),
-    (True, "equal"): ("regioned+depot equal", "#ff7f0e", "o", "-"),
-    (True, "asym"): ("regioned+depot asym", "#ff7f0e", "s", ":"),
+    (False, "equal"): ("regioned equal", "#1f77b4", "-"),
+    (False, "asym"): ("regioned asym", "#1f77b4", ":"),
+    (True, "equal"): ("regioned+depot equal", "#ff7f0e", "-"),
+    (True, "asym"): ("regioned+depot asym", "#ff7f0e", ":"),
 }
+STATUS_ORDER = {
+    "ok": 0,
+    "fill-drift": 1,
+    "saturated": 2,
+    "prefill-failed": 3,
+    "fragmentation-timeout": 4,
+}
+STATUS_MARKER = {
+    "ok": "o",
+    "fill-drift": "^",
+    "saturated": "X",
+    "prefill-failed": "v",
+    "fragmentation-timeout": "P",
+    "unknown": "?",
+}
+MAX_FINAL_FILL_ERROR_PP = 3.0
+MIN_OPERATION_SUCCESS_PCT = 95.0
 
 
 def load(path):
@@ -61,9 +79,69 @@ def load(path):
                     value = row.get(key)
                     row[key] = float(value) if value not in (None, "") else None
                 row.setdefault("machine", fp.stem)
+                derive_diagnostics(row)
+                row["_plot_status"] = effective_status(row)
                 row.update(parse_wrapper(row.get("wrapper", "")))
                 rows.append(row)
     return rows
+
+
+def derive_diagnostics(row):
+    class_pcts = []
+    for attempt_key, success_key in (
+        ("base_alloc_attempts", "base_alloc_successes"),
+        ("multi_alloc_attempts", "multi_alloc_successes"),
+        ("huge_alloc_attempts", "huge_alloc_successes"),
+    ):
+        attempts = row.get(attempt_key) or 0
+        successes = row.get(success_key) or 0
+        if attempts:
+            class_pcts.append(100.0 * successes / attempts)
+    row["_min_alloc_success_pct"] = min(class_pcts) if class_pcts else None
+    if row.get("fill_error_pp") is None:
+        final_fill = row.get("final_fill_pct")
+        target = row.get("util_peak_pct")
+        row["fill_error_pp"] = (
+            final_fill - target
+            if final_fill is not None and target is not None else None
+        )
+    if row.get("operation_success_pct") is None:
+        attempts = sum(row.get(k) or 0 for k in (
+            "base_alloc_attempts",
+            "multi_alloc_attempts",
+            "huge_alloc_attempts",
+        ))
+        successes = sum(row.get(k) or 0 for k in (
+            "base_alloc_successes",
+            "multi_alloc_successes",
+            "huge_alloc_successes",
+        ))
+        row["operation_success_pct"] = (
+            100.0 * successes / attempts if attempts else None
+        )
+
+
+def effective_status(row):
+    status = row.get("status") or "unknown"
+    if status == "fragmentation-timeout":
+        return status
+    prefill = row.get("prefill_fill_pct")
+    target = row.get("util_peak_pct")
+    if prefill is not None and target is not None and prefill + 1.0 < target:
+        return "prefill-failed"
+    op_success = row.get("operation_success_pct")
+    if op_success is not None and op_success < MIN_OPERATION_SUCCESS_PCT:
+        return "saturated"
+    min_alloc_success = row.get("_min_alloc_success_pct")
+    if (
+        min_alloc_success is not None
+        and min_alloc_success < MIN_OPERATION_SUCCESS_PCT
+    ):
+        return "saturated"
+    fill_error = row.get("fill_error_pp")
+    if fill_error is not None and abs(fill_error) > MAX_FINAL_FILL_ERROR_PP:
+        return "fill-drift"
+    return status
 
 
 def parse_wrapper(wrapper):
@@ -159,15 +237,49 @@ def quantile(values, q):
 
 def distribution(rows, field, **eq):
     vals = []
+    statuses = []
     for row in rows:
-        if row.get("status") != "ok" or row.get(field) is None:
+        if row.get(field) is None:
             continue
         if all(row.get(k) == v for k, v in eq.items()):
             vals.append(row[field])
+            statuses.append(row.get("_plot_status") or "unknown")
     q25 = quantile(vals, 0.25)
     q50 = quantile(vals, 0.50)
     q75 = quantile(vals, 0.75)
-    return vals, q25, q50, q75
+    return vals, q25, q50, q75, worst_status(statuses)
+
+
+def worst_status(statuses):
+    if not statuses:
+        return None
+    return max(statuses, key=lambda s: STATUS_ORDER.get(s, 99))
+
+
+def status_marker(status):
+    return STATUS_MARKER.get(status or "unknown", STATUS_MARKER["unknown"])
+
+
+def status_legend_handles(statuses):
+    statuses = {s for s in statuses if s}
+    ordered = [
+        s for s in STATUS_ORDER
+        if s in statuses
+    ]
+    ordered.extend(sorted(s for s in statuses if s not in set(ordered)))
+    return [
+        Line2D(
+            [0],
+            [0],
+            marker=status_marker(status),
+            color="black",
+            linestyle="none",
+            markerfacecolor="white",
+            markersize=6,
+            label=status,
+        )
+        for status in ordered
+    ]
 
 
 def finish(fig, out):
@@ -212,11 +324,12 @@ def capacity_by_regions(rows, request, metric, util, out):
     )
     handles = []
     labels = []
+    seen_statuses = set()
     for ri, mix in enumerate(mixes):
         for ci, pool in enumerate(pools):
             ax = axes[ri][ci]
             for family in ("bare", "depot"):
-                vals, q25, q50, q75 = distribution(
+                vals, q25, q50, q75, status = distribution(
                     subset,
                     metric,
                     _family=family,
@@ -236,6 +349,17 @@ def capacity_by_regions(rows, request, metric, util, out):
                     alpha=0.85,
                     label=label,
                 )
+                seen_statuses.add(status)
+                ax.scatter(
+                    region_values,
+                    [q50] * len(region_values),
+                    marker=status_marker(status),
+                    s=24,
+                    facecolors="white",
+                    edgecolors=color,
+                    linewidths=1.0,
+                    zorder=4,
+                )
                 if ri == 0 and ci == 0:
                     handles.append(line)
                     labels.append(label)
@@ -246,8 +370,9 @@ def capacity_by_regions(rows, request, metric, util, out):
                     ys = []
                     yerr_low = []
                     yerr_high = []
+                    statuses = []
                     for regions in region_values:
-                        vals, q25, q50, q75 = distribution(
+                        vals, q25, q50, q75, status = distribution(
                             subset,
                             metric,
                             _family="regioned",
@@ -263,15 +388,16 @@ def capacity_by_regions(rows, request, metric, util, out):
                         ys.append(q50)
                         yerr_low.append(0.0 if q25 is None else q50 - q25)
                         yerr_high.append(0.0 if q75 is None else q75 - q50)
+                        statuses.append(status)
+                        seen_statuses.add(status)
                     if not xs:
                         continue
-                    label, color, marker, ls = REGIONED_STYLE[(has_depot, layout)]
+                    label, color, ls = REGIONED_STYLE[(has_depot, layout)]
                     line = ax.errorbar(
                         xs,
                         ys,
                         yerr=[yerr_low, yerr_high],
-                        marker=marker,
-                        ms=4,
+                        marker=None,
                         lw=1.3,
                         capsize=2,
                         color=color,
@@ -282,6 +408,17 @@ def capacity_by_regions(rows, request, metric, util, out):
                     if ri == 0 and ci == 0:
                         handles.append(line)
                         labels.append(label)
+                    for x, y, status in zip(xs, ys, statuses):
+                        ax.scatter(
+                            [x],
+                            [y],
+                            marker=status_marker(status),
+                            s=28,
+                            facecolors="white",
+                            edgecolors=color,
+                            linewidths=1.1,
+                            zorder=5,
+                        )
 
             ax.grid(True, axis="y", ls=":", lw=0.5, alpha=0.6)
             ax.set_xticks(region_values)
@@ -301,6 +438,16 @@ def capacity_by_regions(rows, request, metric, util, out):
             fontsize=8,
             frameon=False,
             bbox_to_anchor=(0.5, 1.02),
+        )
+    status_handles = status_legend_handles(s for s in seen_statuses if s)
+    if status_handles:
+        fig.legend(
+            status_handles,
+            [h.get_label() for h in status_handles],
+            loc="upper right",
+            fontsize=7,
+            frameon=False,
+            bbox_to_anchor=(1.0, 1.02),
         )
     fig.suptitle(
         f"{request_title(request)}, target fill {util:g}% - median with p25-p75 bars",
@@ -349,12 +496,14 @@ def health_overview(rows, request, util, out):
     wrappers = wrapper_order(subset)
     xs = list(range(len(wrappers)))
     labels = [short_wrapper(w) for w in wrappers]
+    seen_statuses = set()
     for mi, (metric, ylabel) in enumerate(metrics):
         for ci, (mix, pool) in enumerate(columns):
             ax = axes[mi][ci]
             ys = []
+            statuses = []
             for wrapper in wrappers:
-                vals, _q25, q50, _q75 = distribution(
+                vals, _q25, q50, _q75, status = distribution(
                     subset,
                     metric,
                     wrapper=wrapper,
@@ -364,10 +513,26 @@ def health_overview(rows, request, util, out):
                 if metric == "int_frag_ratio" and q50 is not None:
                     q50 *= 100.0
                 ys.append(q50)
+                statuses.append(status)
+                if status:
+                    seen_statuses.add(status)
             valid = [(x, y) for x, y in zip(xs, ys) if y is not None]
             if valid:
                 vx, vy = zip(*valid)
-                ax.plot(vx, vy, marker="o", ms=3, lw=1.0, color="#4c78a8")
+                ax.plot(vx, vy, lw=1.0, color="#4c78a8", alpha=0.7)
+                for x, y, status in zip(xs, ys, statuses):
+                    if y is None:
+                        continue
+                    ax.scatter(
+                        [x],
+                        [y],
+                        marker=status_marker(status),
+                        s=24,
+                        facecolors="white",
+                        edgecolors="#4c78a8",
+                        linewidths=1.0,
+                        zorder=4,
+                    )
             else:
                 ax.text(0.5, 0.5, "no data", ha="center", va="center",
                         transform=ax.transAxes)
@@ -383,6 +548,15 @@ def health_overview(rows, request, util, out):
         f"Run health, {request_title(request)}, target fill {util:g}%",
         fontsize=11,
     )
+    status_handles = status_legend_handles(seen_statuses)
+    if status_handles:
+        fig.legend(
+            status_handles,
+            [h.get_label() for h in status_handles],
+            loc="upper right",
+            fontsize=7,
+            frameon=False,
+        )
     finish(fig, out)
 
 

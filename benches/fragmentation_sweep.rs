@@ -61,6 +61,8 @@ mod imp {
     const DEFAULT_OPS_PER_FRAME: usize = 3;
     const DEFAULT_MAX_OPS: usize = 3_145_728;
     const DEFAULT_DEATH: usize = 30;
+    const MAX_FINAL_FILL_ERROR_PP: f64 = 3.0;
+    const MIN_OPERATION_SUCCESS_PCT: f64 = 95.0;
     const MAX_BLOCK: usize = 1 << (ORDERS - 1);
     const SUPPORTED_REGIONS: [usize; 5] = [1, 2, 4, 8, 16];
 
@@ -73,7 +75,7 @@ mod imp {
                               base_alloc_attempts,base_alloc_successes,\
                               multi_alloc_attempts,multi_alloc_successes,\
                               huge_alloc_attempts,huge_alloc_successes,\
-                              hp_success_pct,alloc_fail";
+                              hp_success_pct,alloc_fail,operation_success_pct,fill_error_pp";
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     enum RequestKind {
@@ -176,6 +178,8 @@ mod imp {
         alloc_successes: [u64; 3],
         hp_success_pct: String,
         alloc_fail: u64,
+        operation_success_pct: f64,
+        fill_error_pp: f64,
     }
 
     impl Row<'_> {
@@ -200,7 +204,7 @@ mod imp {
                  {peak_fill:.1},{final_fill:.1},\
                  {free_frames},{live_frames},{int_frag},{int_frag_ratio:.4},\
                  {probe_successes},{usable_frames},{usable_pct_free},{usable_pct_pool:.1},\
-                 {ba},{bs},{ma},{ms},{ha},{hs},{hp},{alloc_fail}",
+                 {ba},{bs},{ma},{ms},{ha},{hs},{hp},{alloc_fail},{op_success:.1},{fill_error:.1}",
                 alloc = self.alloc,
                 wrapper = self.wrapper,
                 pool = self.pool,
@@ -234,6 +238,8 @@ mod imp {
                 hs = self.alloc_successes[2],
                 hp = self.hp_success_pct.as_str(),
                 alloc_fail = self.alloc_fail,
+                op_success = self.operation_success_pct,
+                fill_error = self.fill_error_pp,
             );
         }
     }
@@ -387,6 +393,14 @@ mod imp {
         100.0 * frames as f64 / pool as f64
     }
 
+    fn success_pct(successes: u64, attempts: u64) -> Option<f64> {
+        if attempts == 0 {
+            None
+        } else {
+            Some(100.0 * successes as f64 / attempts as f64)
+        }
+    }
+
     fn alloc_active(allocs: &[&str], name: &str) -> bool {
         allocs.contains(&name)
     }
@@ -527,21 +541,37 @@ mod imp {
             .expect("final fragmentation snapshot closure did not run");
         let prefill_fill = fill_pct(prefill_frames, pool);
         let prefill_ok = prefill_fill + 1.0 >= util_peak as f64;
+        let final_fill = fill_pct(fill.final_frames, pool);
+        let fill_error_pp = final_fill - util_peak as f64;
+        let fill_ok = fill_error_pp.abs() <= MAX_FINAL_FILL_ERROR_PP;
+        let attempted_ops = samples.attempted_ops();
+        let operation_success_pct =
+            success_pct(samples.successful_ops(), attempted_ops).unwrap_or(100.0);
+        let alloc_classes_ok = samples
+            .alloc_attempts
+            .iter()
+            .zip(samples.alloc_successes)
+            .all(|(&attempts, successes)| {
+                success_pct(successes, attempts).is_none_or(|pct| pct >= MIN_OPERATION_SUCCESS_PCT)
+            });
+        let progress_ok = operation_success_pct >= MIN_OPERATION_SUCCESS_PCT && alloc_classes_ok;
         let status = if aborted {
             "fragmentation-timeout"
-        } else if prefill_ok {
-            "ok"
-        } else {
+        } else if !prefill_ok {
             "prefill-failed"
-        };
-        let hp_success_pct = if samples.alloc_attempts[2] > 0 {
-            format!(
-                "{:.1}",
-                100.0 * samples.alloc_successes[2] as f64 / samples.alloc_attempts[2] as f64
-            )
+        } else if !progress_ok {
+            "saturated"
+        } else if !fill_ok {
+            "fill-drift"
         } else {
-            String::new()
+            "ok"
         };
+        let hp_success_pct =
+            if let Some(pct) = success_pct(samples.alloc_successes[2], samples.alloc_attempts[2]) {
+                format!("{pct:.1}")
+            } else {
+                String::new()
+            };
 
         if csv {
             Row {
@@ -559,12 +589,14 @@ mod imp {
                 p50_fill: fill_pct(fill.p50_frames, pool),
                 p95_fill: fill_pct(fill.p95_frames, pool),
                 peak_fill: fill_pct(fill.max_frames, pool),
-                final_fill: fill_pct(fill.final_frames, pool),
+                final_fill,
                 result,
                 alloc_attempts: samples.alloc_attempts,
                 alloc_successes: samples.alloc_successes,
                 hp_success_pct,
                 alloc_fail: samples.non_huge_alloc_failures(),
+                operation_success_pct,
+                fill_error_pp,
             }
             .write();
         } else {

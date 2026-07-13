@@ -86,8 +86,7 @@ fn tier_hit(c: &mut Criterion) {
     {
         let a = Mag::new(BASE, Backend::new(BASE));
         let _r = build(&a);
-        // One miss+free preloads the magazine to BATCH; every op thereafter
-        // is a pop+push that restores it.
+        // One miss+free preloads the magazine..
         round_trip(&a);
         bench_batched(&mut g, "mag", CAP, || round_trip(&a));
     }

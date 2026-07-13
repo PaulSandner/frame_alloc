@@ -7,28 +7,23 @@
 //!   `W`-word pool" figure across **all four bases** (bitmap, summary, list,
 //!   freelist). State: [`leave_one_free_at`] - one free order-0 frame at a
 //!   controlled depth (`start`/`mid`/`end`), buddy held, so the round trip is
-//!   net-zero. Bitmap/summary scan `O(W)`; the intrusive bases are `O(1)`
-//!   pops regardless of `W` (their points verify flatness). Cold flushes the
-//!   traversed metadata.
+//!   net-zero. Cold flushes the traversed metadata.
 //! * **`split_depth[_cold]`** - buddy split+merge machinery cost vs. depth.
 //!   State: everything held except one max-order (order 9 = 2 MiB) block; an
 //!   order-`k` alloc splits `9-k` levels and the free merges them back -
 //!   exactly state-restoring, so warm points are batched (no floor). Bases:
 //!   bitmap, summary, list. per-level bit-op vs. pointer push/pop cost.
-//! * **`merge_scan[_cold]`** - the list buddy's hidden `O(n)`:
-//!   `remove_buddy_locked` linearly scans the order list on merge. State: `L`
-//!   free order-0 blocks (buddies held) with the victim's buddy at a
-//!   controlled list position (`start`/`mid`/`end` = head/mid/tail); the op
-//!   frees the victim, forcing a scan of `position` nodes. The op mutates the
-//!   list order, so every point is per-op with a full untimed rebuild.
-//!   The bitmap runs the same states as the `O(1)`-merge baseline (its
-//!   "position" is vacuous - the three placements should coincide).
+//! * **`merge_scan[_cold]`** State: `L` free order-0 blocks (buddies held) with
+//!   the victim's buddy at a  controlled list position (`start`/`mid`/`end` =
+//!   head/mid/tail); the op frees the victim, measuring the merge cost vs. position
+//!   of the buddy in the list. The op mutates the list order, so every point is
+//!   per-op with a full untimed rebuild.
 //!
 //! ## Reading the numbers
 //!
-//! Warm batched points are best-case µarch (trained branch predictor, one hot
-//! address) - honest for crossovers, since every base gets the same flattery;
-//! quote absolute latencies from the cold points. Per-op points (all of
+//! Warm batched points are best-case (trained branch predictor, one hot
+//! address) - fine for crossovers, since every base gets the same flattery;
+//! for absolute latencies see the cold points. Per-op points (all of
 //! `merge_scan`, everything cold) sit on the `Instant` floor announced as
 //! `instant_floor_ns=<n>` on stderr. `clflush` cold is x86-64 only.
 //!
@@ -97,10 +92,7 @@ fn init_over<A: RegionInit>(a: &A, r: &Region) {
     unsafe { a.init_region(r.addr(), r.ptr(), r.len()) };
 }
 
-/// L1-word widths for the bitmap-based bases (order-0 words, as in
-/// `summary_gate`) and the smaller committed widths for the intrusive bases,
-/// whose curve is flat in `W` (control points only - their pools commit every
-/// frame, so large `W` would just burn RAM).
+/// L1-word widths for the bitmap-based bases.
 const SCAN_WIDTHS_DENSE: [usize; 6] = [1, 8, 64, 512, 4096, 32768];
 const SCAN_WIDTHS_INTRUSIVE: [usize; 3] = [1, 64, 512];
 
