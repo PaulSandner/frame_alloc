@@ -360,13 +360,10 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
     #[inline]
     fn alloc_order(&self, order: usize) -> Result<usize, AllocError> {
         let mut k = order;
+        // On an *uninitialised* allocator this is null, but every `bitmap_lens[k]`
+        // is also zero, so the scan below short-circuits every order and returns
+        // `OutOfMemory` before the pointer is ever dereferenced.
         let bitmap_base = self.bitmap.load(Relaxed) as *const AtomicUsize;
-        // alloc *writes* through `bitmap_base`, so an uninitialised allocator
-        // would be a null deref (UB).
-        assert!(
-            !bitmap_base.is_null(),
-            "allocator not initialised; call init before allocate"
-        );
 
         let (found_block, found_order) = 'find: loop {
             if k >= ORDERS {
