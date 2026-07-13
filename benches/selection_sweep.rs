@@ -101,17 +101,27 @@ type Depot<A> = DepotAllocator<A, BenchCpuId, SLOTS, CAP, DEPOT_CAP>;
 
 /// TLSF anchor at a compile-time `FLLEN` (first-level depth) sized for the cell's
 /// pool. Always committed (it is capped at `SLOW_POOL_CAP`).
+///
+/// TLSF is given a region **twice** the logical `pool` size. It is a byte-granular
+/// heap, not a frame allocator: each request pays a `GRANULARITY/2` header plus up
+/// to `BASE_BYTES - GRANULARITY/2` of leading padding to meet the frame-alignment
+/// contract, so a single-base-frame allocation costs ~2 base frames of pool (see
+/// `common/extern_tlsf.rs`). Doubling the region lets TLSF reach the same *logical*
+/// fill as the frame allocators, so its throughput/latency is comparable; the
+/// `pool_frames` denominator stays the logical `pool`, so the ~2× space cost is
+/// inherent to the candidate and not hidden.
 fn run_tlsf<const FLLEN: usize>(cell: &Cell) {
     let pool = cell.pool;
+    let region_frames = 2 * pool;
     measure(
         cell,
         "tlsf",
         "lk",
         || {
-            let bytes = pool * BASE_BYTES;
+            let bytes = region_frames * BASE_BYTES;
             let r = mk_region(bytes, true);
             let a = LockedExternTlsf::<FLLEN>::new(r.addr(), BASE);
-            a.add_frames(pool, BASE);
+            a.add_frames(region_frames, BASE);
             (a, r)
         },
         snap_none,
