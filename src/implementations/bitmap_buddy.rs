@@ -715,7 +715,9 @@ unsafe impl<const ORDERS: usize, P: Provenance> RegionInit for BitmapBuddyAlloca
     }
 }
 
-unsafe impl<const ORDERS: usize, P: Provenance> PhysicalAllocator for BitmapBuddyAllocator<ORDERS, P> {
+unsafe impl<const ORDERS: usize, P: Provenance> PhysicalAllocator
+    for BitmapBuddyAllocator<ORDERS, P>
+{
     #[inline]
     fn allocate_physical(&self, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError> {
         self.alloc(ps, count)

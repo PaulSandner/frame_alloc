@@ -19,7 +19,8 @@ const PS_256: PageSize = PageSize::from_log2(8);
 const ORDERS: usize = 3;
 
 // `new` must be `const fn`.
-static _STATIC_SUMMARY: SummaryBuddyAllocator<ORDERS, TestProvenance> = SummaryBuddyAllocator::new(PS_64);
+static _STATIC_SUMMARY: SummaryBuddyAllocator<ORDERS, TestProvenance> =
+    SummaryBuddyAllocator::new(PS_64);
 
 /// Build a fully-usable `frames`-frame pool aligned to the max block, returning
 /// the allocator and its backing region (which must outlive the allocator — the
@@ -27,12 +28,7 @@ static _STATIC_SUMMARY: SummaryBuddyAllocator<ORDERS, TestProvenance> = SummaryB
 fn pool(frames: usize) -> (SummaryBuddyAllocator<ORDERS, TestProvenance>, OwnedRegion) {
     let region = OwnedRegion::new(frames * PS_64.bytes(), PS_256.bytes());
     let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
-    unsafe {
-        alloc.init_region(
-            region.addr(),
-            frames * PS_64.bytes(),
-        )
-    };
+    unsafe { alloc.init_region(region.addr(), frames * PS_64.bytes()) };
     (alloc, region)
 }
 
@@ -259,7 +255,10 @@ fn zero_orders_panics() {
 fn max_page_above_top_block_panics() {
     // max_page log2 = 9 == base.log2()(6) + ORDERS(3); the guard requires it to be
     // strictly less, so this is out of range.
-    let _ = SummaryBuddyAllocator::<ORDERS, TestProvenance>::with_max_page(PS_64, PageSize::from_log2(9));
+    let _ = SummaryBuddyAllocator::<ORDERS, TestProvenance>::with_max_page(
+        PS_64,
+        PageSize::from_log2(9),
+    );
 }
 
 #[test]
@@ -453,13 +452,7 @@ fn empty_usable_metadata_wont_fit() {
     let region = OwnedRegion::new(16 * PS_64.bytes(), PS_256.bytes());
     let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
     // No usable range at all — there is nowhere to carve the bitmap from.
-    let e = unsafe {
-        alloc.try_init(
-            region.addr(),
-            16 * PS_64.bytes(),
-            &[],
-        )
-    };
+    let e = unsafe { alloc.try_init(region.addr(), 16 * PS_64.bytes(), &[]) };
     match e {
         Err(InitError::MetadataWontFit { required_bytes }) => {
             // The bitmap needs at least one frame; a plausible, non-zero figure.

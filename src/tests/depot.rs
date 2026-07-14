@@ -55,7 +55,10 @@ fn pool_full(total_frames: usize) -> (DepFull, OwnedRegion) {
     let total_bytes = total_frames * BASE.bytes();
     let max_block = BASE.bytes() << (ORDERS - 1);
     let region = OwnedRegion::new(total_bytes, max_block);
-    let alloc: DepFull = DepotAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE));
+    let alloc: DepFull = DepotAllocator::new(
+        BASE,
+        BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+    );
     unsafe {
         alloc.init_region(region.addr(), total_bytes);
     }
@@ -76,7 +79,10 @@ fn pool_lazy(total_frames: usize) -> (DepLazy, OwnedRegion) {
     let total_bytes = total_frames * BASE.bytes();
     let max_block = BASE.bytes() << (ORDERS - 1);
     let region = OwnedRegion::new(total_bytes, max_block);
-    let alloc: DepLazy = DepotAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE));
+    let alloc: DepLazy = DepotAllocator::new(
+        BASE,
+        BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+    );
     unsafe {
         alloc.init_region(region.addr(), total_bytes);
     }
@@ -96,8 +102,10 @@ fn fill_depot<A: PhysicalAllocator>(a: &A) {
 }
 
 // `new` must be `const fn`.
-static _STATIC_DEPOT: DepLazy =
-    DepotAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE));
+static _STATIC_DEPOT: DepLazy = DepotAllocator::new(
+    BASE,
+    BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+);
 
 #[test]
 fn alloc_dealloc_single_is_lifo_and_cached() {
@@ -409,10 +417,12 @@ fn try_init_forwards_backend_error() {
     let total_bytes = 16 * BASE.bytes();
     let max_block = BASE.bytes() << (ORDERS - 1);
     let region = OwnedRegion::new(total_bytes, max_block);
-    let alloc: DepFull = DepotAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE));
+    let alloc: DepFull = DepotAllocator::new(
+        BASE,
+        BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+    );
     // phys_base + 1 is not base-frame aligned — a backend `Misaligned`.
-    let e =
-        unsafe { alloc.try_init_region(region.addr() + 1, total_bytes) };
+    let e = unsafe { alloc.try_init_region(region.addr() + 1, total_bytes) };
     assert_eq!(
         e,
         Err(InitError::Misaligned {
@@ -428,7 +438,13 @@ fn try_init_forwards_backend_error() {
 #[test]
 #[should_panic(expected = "SLOTS must be > 0")]
 fn zero_slots_panics() {
-    let _ = DepotAllocator::<BitmapBuddyAllocator<ORDERS, TestProvenance>, TestCpuId, 0, CAP, DEPOT_CAP>::new(
+    let _ = DepotAllocator::<
+        BitmapBuddyAllocator<ORDERS, TestProvenance>,
+        TestCpuId,
+        0,
+        CAP,
+        DEPOT_CAP,
+    >::new(
         BASE,
         BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
     );
@@ -437,7 +453,13 @@ fn zero_slots_panics() {
 #[test]
 #[should_panic(expected = "CAP must be >= 2")]
 fn cap_below_two_panics() {
-    let _ = DepotAllocator::<BitmapBuddyAllocator<ORDERS, TestProvenance>, TestCpuId, SLOTS, 1, DEPOT_CAP>::new(
+    let _ = DepotAllocator::<
+        BitmapBuddyAllocator<ORDERS, TestProvenance>,
+        TestCpuId,
+        SLOTS,
+        1,
+        DEPOT_CAP,
+    >::new(
         BASE,
         BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
     );

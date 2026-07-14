@@ -269,12 +269,7 @@ mod imp {
         // gap between them; each usable range covers its whole region span.
         unsafe {
             a.init_at(0, r.addr(), left * BASE_BYTES, &first_usable);
-            a.init_at(
-                1,
-                second,
-                right * BASE_BYTES,
-                &second_usable,
-            );
+            a.init_at(1, second, right * BASE_BYTES, &second_usable);
         }
         let managed = a.total_bytes();
         let in_pool = (pool * BASE_BYTES).saturating_sub(managed);

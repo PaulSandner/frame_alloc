@@ -52,7 +52,8 @@ impl CpuId for TestCpuId {
     }
 }
 
-type Comp = RegionedMagazine<REGIONS, BitmapBuddyAllocator<ORDERS, TestProvenance>, TestCpuId, SLOTS, CAP>;
+type Comp =
+    RegionedMagazine<REGIONS, BitmapBuddyAllocator<ORDERS, TestProvenance>, TestCpuId, SLOTS, CAP>;
 
 /// Two-region allocator, each region a magazine-cached buddy over its own
 /// disjoint span of `frames` frames. Returns the wrapper plus the two backing
@@ -63,8 +64,12 @@ fn pool(frames: usize) -> (Comp, OwnedRegion, OwnedRegion) {
     let r1 = OwnedRegion::new(bytes, max_block());
     let alloc: Comp = RegionedAllocator::new(
         BASE,
-        [const { MagazineAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE)) };
-            REGIONS],
+        [const {
+            MagazineAllocator::new(
+                BASE,
+                BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+            )
+        }; REGIONS],
     );
     unsafe {
         alloc.init_at(
@@ -97,7 +102,12 @@ fn bounds(r: &OwnedRegion, frames: usize) -> (usize, usize) {
 // `new` must stay `const fn`.
 static _STATIC_COMP: Comp = RegionedAllocator::new(
     BASE,
-    [const { MagazineAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE)) }; REGIONS],
+    [const {
+        MagazineAllocator::new(
+            BASE,
+            BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+        )
+    }; REGIONS],
 );
 
 #[test]

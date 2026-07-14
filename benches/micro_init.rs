@@ -356,26 +356,8 @@ fn init_ranges_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, u: usize) 
             &usable,
             &noop,
         ),
-        Base::List => init_point(
-            g,
-            label,
-            u,
-            || List::new(BASE),
-            phys,
-            span,
-            &usable,
-            &noop,
-        ),
-        Base::Flist => init_point(
-            g,
-            label,
-            u,
-            || Flist::new(BASE),
-            phys,
-            span,
-            &usable,
-            &noop,
-        ),
+        Base::List => init_point(g, label, u, || List::new(BASE), phys, span, &usable, &noop),
+        Base::Flist => init_point(g, label, u, || Flist::new(BASE), phys, span, &usable, &noop),
     }
 }
 

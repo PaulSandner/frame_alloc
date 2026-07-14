@@ -53,10 +53,11 @@ fn pool_with<S>(
     let bytes = frames * BASE.bytes();
     let r0 = OwnedRegion::new(bytes, max_block());
     let r1 = OwnedRegion::new(bytes, max_block());
-    let alloc: RegionedAllocator<REGIONS, BitmapBuddyAllocator<ORDERS, TestProvenance>, S> = RegionedAllocator::new(
-        BASE,
-        [const { BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE) }; REGIONS],
-    );
+    let alloc: RegionedAllocator<REGIONS, BitmapBuddyAllocator<ORDERS, TestProvenance>, S> =
+        RegionedAllocator::new(
+            BASE,
+            [const { BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE) }; REGIONS],
+        );
     unsafe {
         alloc.init_at(
             0,
@@ -447,7 +448,10 @@ fn init_at_overlapping_spans_errors() {
 #[test]
 #[should_panic(expected = "REGIONS must be > 0")]
 fn zero_regions_panics() {
-    let _ = RegionedAllocator::<0, BitmapBuddyAllocator<ORDERS, TestProvenance>, TestCpuId>::new(BASE, []);
+    let _ = RegionedAllocator::<0, BitmapBuddyAllocator<ORDERS, TestProvenance>, TestCpuId>::new(
+        BASE,
+        [],
+    );
 }
 
 #[test]

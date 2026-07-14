@@ -483,8 +483,12 @@ fn regioned_mag_pool<const REGIONS: usize>(
         core::array::from_fn(|_| OwnedRegion::new(bytes, max_block()));
     let a: RegionedMag<REGIONS> = RegionedAllocator::new(
         BASE,
-        [const { MagazineAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE)) };
-            REGIONS],
+        [const {
+            MagazineAllocator::new(
+                BASE,
+                BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+            )
+        }; REGIONS],
     );
     let mut usable = Vec::new();
     for (i, r) in regions.iter().enumerate() {
@@ -518,8 +522,12 @@ fn regioned_over_magazine_matches_occupancy_oracle() {
 /// the pool by allocating until OOM, and `alloc_one` only ever refills from the
 /// current slot (it never steals from a sibling magazine), so a multi-slot
 /// selector could strand cached frames in an idle slot and trip a false leak.
-fn magazine_pool() -> MagazineAllocator<BitmapBuddyAllocator<ORDERS, TestProvenance>, NoCpuId, 4, 8> {
-    MagazineAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE))
+fn magazine_pool() -> MagazineAllocator<BitmapBuddyAllocator<ORDERS, TestProvenance>, NoCpuId, 4, 8>
+{
+    MagazineAllocator::new(
+        BASE,
+        BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+    )
 }
 
 #[test]
@@ -552,7 +560,10 @@ fn magazine_matches_occupancy_oracle_holed() {
 /// internal contiguous-drain path; both policies satisfy the identical occupancy
 /// contract, so the oracle exercises just the default (`LazyFlush`).
 fn depot_pool() -> DepotAllocator<BitmapBuddyAllocator<ORDERS, TestProvenance>, NoCpuId, 4, 8, 16> {
-    DepotAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE))
+    DepotAllocator::new(
+        BASE,
+        BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+    )
 }
 
 #[test]

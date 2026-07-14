@@ -45,7 +45,10 @@ fn pool(total_frames: usize) -> (Mag, OwnedRegion) {
     let total_bytes = total_frames * BASE.bytes();
     let max_block = BASE.bytes() << (ORDERS - 1);
     let region = OwnedRegion::new(total_bytes, max_block);
-    let alloc: Mag = MagazineAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE));
+    let alloc: Mag = MagazineAllocator::new(
+        BASE,
+        BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+    );
     unsafe {
         alloc.init_region(region.addr(), total_bytes);
     }
@@ -53,8 +56,10 @@ fn pool(total_frames: usize) -> (Mag, OwnedRegion) {
 }
 
 // `new` must be `const fn`.
-static _STATIC_MAGAZINE: Mag =
-    MagazineAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE));
+static _STATIC_MAGAZINE: Mag = MagazineAllocator::new(
+    BASE,
+    BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+);
 
 #[test]
 fn alloc_dealloc_single_is_lifo_and_cached() {
@@ -201,10 +206,12 @@ fn try_init_forwards_backend_error() {
     let total_bytes = 16 * BASE.bytes();
     let max_block = BASE.bytes() << (ORDERS - 1);
     let region = OwnedRegion::new(total_bytes, max_block);
-    let alloc: Mag = MagazineAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE));
+    let alloc: Mag = MagazineAllocator::new(
+        BASE,
+        BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+    );
     // phys_base + 1 is not base-frame aligned — a backend `Misaligned`.
-    let e =
-        unsafe { alloc.try_init_region(region.addr() + 1, total_bytes) };
+    let e = unsafe { alloc.try_init_region(region.addr() + 1, total_bytes) };
     assert_eq!(
         e,
         Err(InitError::Misaligned {
@@ -220,17 +227,19 @@ fn try_init_forwards_backend_error() {
 #[test]
 #[should_panic(expected = "SLOTS must be > 0")]
 fn zero_slots_panics() {
-    let _ = MagazineAllocator::<BitmapBuddyAllocator<ORDERS, TestProvenance>, TestCpuId, 0, CAP>::new(
-        BASE,
-        BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
-    );
+    let _ =
+        MagazineAllocator::<BitmapBuddyAllocator<ORDERS, TestProvenance>, TestCpuId, 0, CAP>::new(
+            BASE,
+            BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+        );
 }
 
 #[test]
 #[should_panic(expected = "CAP must be >= 2")]
 fn cap_below_two_panics() {
-    let _ = MagazineAllocator::<BitmapBuddyAllocator<ORDERS, TestProvenance>, TestCpuId, SLOTS, 1>::new(
-        BASE,
-        BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
-    );
+    let _ =
+        MagazineAllocator::<BitmapBuddyAllocator<ORDERS, TestProvenance>, TestCpuId, SLOTS, 1>::new(
+            BASE,
+            BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+        );
 }

@@ -89,7 +89,9 @@ impl GateConfig for CursorOff {
 
 /// Build an allocator over a `total_frames` pool and `init` it. The pool is a
 /// `MAP_NORESERVE` mapping with **no prefault**.
-fn build<G: GateConfig>(total_frames: usize) -> (Region, SummaryBuddyAllocator<ORDERS, IdentityProv, G>) {
+fn build<G: GateConfig>(
+    total_frames: usize,
+) -> (Region, SummaryBuddyAllocator<ORDERS, IdentityProv, G>) {
     let bytes = total_frames * BASE_BYTES;
     let align = BASE_BYTES << (ORDERS - 1); // max-block alignment
     let region = Region::new_sparse(bytes, align);

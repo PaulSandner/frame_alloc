@@ -140,17 +140,14 @@ macro_rules! conformance_suite {
                 let a = ($make)(PS_64);
 
                 // phys_base + 1 is not base-frame aligned — a checkable failure.
-                let bad = unsafe {
-                    a.try_init_region(region.addr() + 1, fs * frames)
-                };
+                let bad = unsafe { a.try_init_region(region.addr() + 1, fs * frames) };
                 assert!(
                     matches!(bad, Err(InitError::Misaligned { .. })),
                     "expected Misaligned, got {bad:?}"
                 );
 
                 // Untouched: the once was not consumed, so a corrected retry works.
-                let ok =
-                    unsafe { a.try_init_region(region.addr(), fs * frames) };
+                let ok = unsafe { a.try_init_region(region.addr(), fs * frames) };
                 assert_eq!(ok, Ok(()));
                 let p = a.allocate_physical(PS_64, N1).expect("alloc after retry");
                 unsafe { a.deallocate_physical(PS_64, N1, p) };
@@ -362,20 +359,32 @@ conformance_suite!(regioned, |ps: PageSize| {
     Regioned1::new(ps, BitmapBuddyAllocator::<3, TestProvenance>::new(ps))
 });
 conformance_suite!(magazine, |ps: PageSize| {
-    MagazineAllocator::<_, NoCpuId, 4, 8>::new(ps, BitmapBuddyAllocator::<3, TestProvenance>::new(ps))
+    MagazineAllocator::<_, NoCpuId, 4, 8>::new(
+        ps,
+        BitmapBuddyAllocator::<3, TestProvenance>::new(ps),
+    )
 });
 conformance_suite!(depot, |ps: PageSize| {
-    DepotAllocator::<_, NoCpuId, 4, 8, 16>::new(ps, BitmapBuddyAllocator::<3, TestProvenance>::new(ps))
+    DepotAllocator::<_, NoCpuId, 4, 8, 16>::new(
+        ps,
+        BitmapBuddyAllocator::<3, TestProvenance>::new(ps),
+    )
 });
 conformance_suite!(regioned_over_magazine, |ps: PageSize| {
     Regioned1::new(
         ps,
-        MagazineAllocator::<_, NoCpuId, 4, 8>::new(ps, BitmapBuddyAllocator::<3, TestProvenance>::new(ps)),
+        MagazineAllocator::<_, NoCpuId, 4, 8>::new(
+            ps,
+            BitmapBuddyAllocator::<3, TestProvenance>::new(ps),
+        ),
     )
 });
 conformance_suite!(regioned_over_depot, |ps: PageSize| {
     Regioned1::new(
         ps,
-        DepotAllocator::<_, NoCpuId, 4, 8, 16>::new(ps, BitmapBuddyAllocator::<3, TestProvenance>::new(ps)),
+        DepotAllocator::<_, NoCpuId, 4, 8, 16>::new(
+            ps,
+            BitmapBuddyAllocator::<3, TestProvenance>::new(ps),
+        ),
     )
 });

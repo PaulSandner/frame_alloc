@@ -102,10 +102,7 @@ fn make_bitmap_buddy(n_alloc: usize) -> (Arc<dyn SpuriousProbe>, usize, OwnedReg
         let region = OwnedRegion::new(total * BASE.bytes(), max_block());
         let alloc = BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE);
         unsafe {
-            alloc.init_region(
-                region.addr(),
-                total * BASE.bytes(),
-            );
+            alloc.init_region(region.addr(), total * BASE.bytes());
         }
         if total - alloc.reserved_frames() == n_alloc {
             return (Arc::new(alloc), n_alloc, region);
@@ -124,10 +121,7 @@ fn make_summary_buddy(n_alloc: usize) -> (Arc<dyn SpuriousProbe>, usize, OwnedRe
         let region = OwnedRegion::new(total * BASE.bytes(), max_block());
         let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(BASE);
         unsafe {
-            alloc.init_region(
-                region.addr(),
-                total * BASE.bytes(),
-            );
+            alloc.init_region(region.addr(), total * BASE.bytes());
         }
         if total - alloc.reserved_frames() == n_alloc {
             return (Arc::new(alloc), n_alloc, region);
