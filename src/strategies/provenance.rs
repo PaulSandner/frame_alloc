@@ -8,7 +8,11 @@ use core::ptr::NonNull;
 ///
 /// # Safety
 ///
-/// * `create` must return a pointer whose provenance covers the entire frame.
+/// * `create` must return a pointer whose provenance covers the entire
+///   contiguous mapping starting at `phys` - not merely the first frame. A
+///   caller may access `[phys, phys + len)` through it for any `len` that stays
+///   within one physically-contiguous, exclusively-owned run (e.g. a
+///   multi-frame metadata bitmap carved from one usable range).
 /// * `destroy` must be called exactly once per pointer returned by `create`,
 ///   after which the pointer must not be used.
 pub unsafe trait Provenance {
@@ -24,7 +28,9 @@ pub unsafe trait Provenance {
     /// # Safety
     ///
     /// `phys` must be a physical address whose memory is exclusively owned and
-    /// accessible through the virtual address this function returns.
+    /// accessible through the virtual address this function returns. The returned
+    /// pointer carries provenance over the whole contiguous run starting at
+    /// `phys`, so a caller may read/write any prefix of that run through it.
     unsafe fn create(phys: usize) -> NonNull<u8>;
 
     /// Strip provenance from a frame pointer and return the raw physical

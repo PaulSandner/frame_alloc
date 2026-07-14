@@ -59,7 +59,7 @@ mod micro;
 #[path = "common/stats.rs"]
 mod stats;
 
-use harness::{BenchCpuId, CPU, Region, n};
+use harness::{BenchCpuId, CPU, IdentityProv, Region, n};
 use micro::{BASE, BASE_BYTES, Placement, announce, bench_batched, bench_per_op, round_trip};
 
 /// Orders for the per-region backend: order 9 = 512 base frames = one 2 MiB
@@ -70,7 +70,7 @@ const MAX_BLOCK: usize = 1 << (ORDERS - 1);
 /// One 2 MiB huge page - the backend's largest request (`= max_page`).
 const HUGE: PageSize = PageSize::from_log2(12 + (ORDERS as u8) - 1);
 
-type Summary = SummaryBuddyAllocator<ORDERS>;
+type Summary = SummaryBuddyAllocator<ORDERS, IdentityProv>;
 type Regioned<const R: usize> = RegionedAllocator<R, Summary, BenchCpuId>;
 
 /// Frames per region for the routing/fallback groups: enough order-0 frames to
@@ -99,7 +99,7 @@ fn build_over<const R: usize>(mem: &[Region], usable_frames: &[usize; R]) -> Reg
         }];
         // SAFETY: identity-mapped, exclusively-owned, max-block-aligned disjoint
         // span; the single usable range lies within it.
-        unsafe { a.init_at(i, r.addr(), r.ptr(), r.len(), &usable) };
+        unsafe { a.init_at(i, r.addr(), r.len(), &usable) };
     }
     a
 }
@@ -138,7 +138,7 @@ fn local_hit(c: &mut Criterion) {
         let mem = region_mem(FRAMES);
         let a = Summary::new(BASE);
         // SAFETY: identity-mapped, exclusively-owned, max-block-aligned pool.
-        unsafe { a.init_region(mem.addr(), mem.ptr(), mem.len()) };
+        unsafe { a.init_region(mem.addr(), mem.len()) };
         bench_batched(&mut g, "bare", 1, || round_trip(&a));
     }
     local_hit_point::<1>(&mut g);

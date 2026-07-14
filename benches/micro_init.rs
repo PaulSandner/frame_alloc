@@ -89,8 +89,8 @@ const HUGE: PageSize = PageSize::from_log2(12 + (ORDERS as u8) - 1);
 /// Summary base's L1-word gate, for its bitmap-size accounting.
 const GATE: usize = DefaultGates::SUMMARY_MIN_L1_WORDS;
 
-type Bitmap = BitmapBuddyAllocator<ORDERS>;
-type Summary = SummaryBuddyAllocator<ORDERS>;
+type Bitmap = BitmapBuddyAllocator<ORDERS, IdentityProv>;
+type Summary = SummaryBuddyAllocator<ORDERS, IdentityProv>;
 type List = ListBuddyAllocator<ORDERS, IdentityProv>;
 type Flist = FreeListAllocator<IdentityProv>;
 
@@ -175,7 +175,6 @@ fn init_point<A: RegionInit>(
     id: usize,
     mk: impl Fn() -> A,
     phys: usize,
-    virt: *mut u8,
     span_len: usize,
     usable: &[PhysRange],
     flush: &dyn Fn(),
@@ -190,10 +189,10 @@ fn init_point<A: RegionInit>(
             flush();
         },
         || {
-            // SAFETY: `phys`/`virt` describe an identity-mapped, exclusively-owned,
+            // SAFETY: `phys` describes an identity-mapped, exclusively-owned,
             // max-block-aligned span; the `usable` ranges lie within it. `prep`
             // installs a fresh allocator each op, so the one-time init guard passes.
-            let res = unsafe { cell.borrow().try_init(phys, virt, span_len, usable) };
+            let res = unsafe { cell.borrow().try_init(phys, span_len, usable) };
             black_box(res).expect("init failed");
         },
     );
@@ -244,7 +243,7 @@ fn init_span_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, frames: usiz
     } else {
         &noop
     };
-    let (phys, virt, span) = (r.addr(), r.ptr(), r.len());
+    let (phys, span) = (r.addr(), r.len());
     let label = base.tag();
     match base {
         Base::Bitmap => init_point(
@@ -253,7 +252,6 @@ fn init_span_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, frames: usiz
             frames,
             || Bitmap::new(BASE),
             phys,
-            virt,
             span,
             &usable,
             flush,
@@ -264,7 +262,6 @@ fn init_span_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, frames: usiz
             frames,
             || Summary::new(BASE),
             phys,
-            virt,
             span,
             &usable,
             flush,
@@ -275,7 +272,6 @@ fn init_span_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, frames: usiz
             frames,
             || List::new(BASE),
             phys,
-            virt,
             span,
             &usable,
             flush,
@@ -286,7 +282,6 @@ fn init_span_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, frames: usiz
             frames,
             || Flist::new(BASE),
             phys,
-            virt,
             span,
             &usable,
             flush,
@@ -337,7 +332,7 @@ fn init_ranges_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, u: usize) 
     let sizes = range_sizes(u);
     let r = region_for(islands_span(&sizes), base.sparse());
     let (usable, _span) = build_islands(r.addr(), &sizes);
-    let (phys, virt, span) = (r.addr(), r.ptr(), r.len());
+    let (phys, span) = (r.addr(), r.len());
     let noop = || {};
     let label = base.tag();
     match base {
@@ -347,7 +342,6 @@ fn init_ranges_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, u: usize) 
             u,
             || Bitmap::new(BASE),
             phys,
-            virt,
             span,
             &usable,
             &noop,
@@ -358,7 +352,6 @@ fn init_ranges_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, u: usize) 
             u,
             || Summary::new(BASE),
             phys,
-            virt,
             span,
             &usable,
             &noop,
@@ -369,7 +362,6 @@ fn init_ranges_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, u: usize) 
             u,
             || List::new(BASE),
             phys,
-            virt,
             span,
             &usable,
             &noop,
@@ -380,7 +372,6 @@ fn init_ranges_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, u: usize) 
             u,
             || Flist::new(BASE),
             phys,
-            virt,
             span,
             &usable,
             &noop,
@@ -417,7 +408,7 @@ fn init_host_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, u: usize, pl
     let sizes = host_sizes(u, host_idx);
     let r = region_for(islands_span(&sizes), base.sparse());
     let (usable, _span) = build_islands(r.addr(), &sizes);
-    let (phys, virt, span) = (r.addr(), r.ptr(), r.len());
+    let (phys, span) = (r.addr(), r.len());
     let noop = || {};
     let label = format!("{}_{}", base.tag(), place.tag());
     match base {
@@ -427,7 +418,6 @@ fn init_host_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, u: usize, pl
             u,
             || Bitmap::new(BASE),
             phys,
-            virt,
             span,
             &usable,
             &noop,
@@ -438,7 +428,6 @@ fn init_host_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, u: usize, pl
             u,
             || Summary::new(BASE),
             phys,
-            virt,
             span,
             &usable,
             &noop,
@@ -506,7 +495,7 @@ fn seed_ranges(base: Base, phys: usize, frames: usize) -> Vec<PhysRange> {
 /// the search is O(1) (see [`seed_ranges`]); the timed cost is the cold-touch.
 fn first_alloc_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, frames: usize) {
     let r = region_for(frames, base.sparse());
-    let (phys, virt, span) = (r.addr(), r.ptr(), r.len());
+    let (phys, span) = (r.addr(), r.len());
     let usable = seed_ranges(base, phys, frames);
 
     // Build+init an allocator into `cell`; used by the per-op prep to reset cold
@@ -518,7 +507,7 @@ fn first_alloc_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, frames: us
                 let a = $mk();
                 // SAFETY: identity-mapped, exclusively-owned, max-block-aligned span;
                 // the seed ranges are disjoint and in-span. Fresh allocator each op.
-                unsafe { a.try_init(phys, virt, span, &usable).expect("init") };
+                unsafe { a.try_init(phys, span, &usable).expect("init") };
                 *cell.borrow_mut() = a;
             };
             for (tag, ps) in [("base", BASE), ("huge", HUGE)] {
@@ -535,7 +524,7 @@ fn first_alloc_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, frames: us
             // Warm baseline: one initialised allocator, batched net-zero round trip.
             let warm = $mk();
             // SAFETY: as `reset` above; a single init before the timed batch.
-            unsafe { warm.try_init(phys, virt, span, &usable).expect("init") };
+            unsafe { warm.try_init(phys, span, &usable).expect("init") };
             bench_batched(g, &format!("{}_warm", base.tag()), frames, || {
                 round_trip(&warm)
             });
@@ -581,7 +570,7 @@ const SCAN_SPAN: usize = 1 << 18;
 /// metadata host, then time the first order-0 `allocate_physical`.
 fn alloc_scan_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, k: usize) {
     let r = region_for(SCAN_SPAN, base.sparse());
-    let (phys, virt, span) = (r.addr(), r.ptr(), r.len());
+    let (phys, span) = (r.addr(), r.len());
     // Metadata host, then one order-k block at the first 2^k boundary past it.
     let host = reserved_frames(base, SCAN_SPAN);
     let off = host.div_ceil(1 << k) << k;
@@ -603,7 +592,7 @@ fn alloc_scan_base(g: &mut BenchmarkGroup<'_, WallTime>, base: Base, k: usize) {
                 let a = $mk();
                 // SAFETY: identity-mapped, exclusively-owned, max-block-aligned span;
                 // the host and seed ranges are disjoint and in-span. Fresh each op.
-                unsafe { a.try_init(phys, virt, span, &usable).expect("init") };
+                unsafe { a.try_init(phys, span, &usable).expect("init") };
                 *cell.borrow_mut() = a;
             };
             bench_per_op(g, base.tag(), k, &reset, || {
@@ -638,7 +627,7 @@ const DONATE_SIZES: [(&str, usize); 3] = [("f1", 1), ("m2", MAX_BLOCK), ("big", 
 /// Occupancy percentages for the live-donation group.
 const OCCUPANCY: [usize; 3] = [0, 50, 90];
 
-/// Build a fresh allocator over `[phys,virt,span]` whose top `hole_frames` are
+/// Build a fresh allocator over `[phys,span]` whose top `hole_frames` are
 /// left reserved (usable = the bottom range only), optionally draining `occ_pct`
 /// % of the usable frames to model a live, partly-full allocator. Returns the
 /// hole `(base, len)`.
@@ -648,7 +637,6 @@ const OCCUPANCY: [usize; 3] = [0, 50, 90];
 fn donate_reset<A: PhysicalAllocator + RegionInit>(
     a: &A,
     phys: usize,
-    virt: *mut u8,
     span: usize,
     hole_frames: usize,
     occ_pct: usize,
@@ -660,7 +648,7 @@ fn donate_reset<A: PhysicalAllocator + RegionInit>(
     }];
     // SAFETY: identity-mapped, exclusively-owned, max-block-aligned span; the
     // bottom usable range lies within it and hosts the metadata. Fresh each op.
-    unsafe { a.try_init(phys, virt, span, &usable).expect("init") };
+    unsafe { a.try_init(phys, span, &usable).expect("init") };
     if occ_pct > 0 {
         // Deterministic churn: hold `occ_pct`% of the bottom's order-0 frames.
         let want = bottom_frames * occ_pct / 100;
@@ -685,7 +673,7 @@ fn donate_base(
     occ_pct: usize,
 ) {
     let r = region_for(DONATE_FRAMES, base.sparse());
-    let (phys, virt, span) = (r.addr(), r.ptr(), r.len());
+    let (phys, span) = (r.addr(), r.len());
     macro_rules! donate_for {
         ($mk:expr) => {{
             let cell = RefCell::new($mk());
@@ -696,7 +684,7 @@ fn donate_base(
                 id,
                 || {
                     let a = $mk();
-                    let h = donate_reset(&a, phys, virt, span, hole_frames, occ_pct);
+                    let h = donate_reset(&a, phys, span, hole_frames, occ_pct);
                     hole.set(h);
                     *cell.borrow_mut() = a;
                 },
@@ -777,7 +765,7 @@ fn regioned_init_point<const R: usize>(g: &mut BenchmarkGroup<'_, WallTime>, spa
                 // SAFETY: each region's span is identity-mapped, exclusively owned,
                 // max-block aligned and disjoint; the single usable range covers it.
                 // Fresh allocator each op, so every region's one-time init passes.
-                unsafe { a.init_at(i, r.addr(), r.ptr(), r.len(), &usable) };
+                unsafe { a.init_at(i, r.addr(), r.len(), &usable) };
             }
         },
     );

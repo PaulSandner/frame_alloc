@@ -14,7 +14,7 @@
 
 extern crate std;
 
-use crate::tests::common::{N1, OwnedRegion};
+use crate::tests::common::{N1, OwnedRegion, TestProvenance};
 use crate::{
     AllocError, BitmapBuddyAllocator, CpuId, MagazineAllocator, PageSize, PhysRange,
     PhysicalAllocator, RegionedAllocator, RegionedMagazine,
@@ -52,7 +52,7 @@ impl CpuId for TestCpuId {
     }
 }
 
-type Comp = RegionedMagazine<REGIONS, BitmapBuddyAllocator<ORDERS>, TestCpuId, SLOTS, CAP>;
+type Comp = RegionedMagazine<REGIONS, BitmapBuddyAllocator<ORDERS, TestProvenance>, TestCpuId, SLOTS, CAP>;
 
 /// Two-region allocator, each region a magazine-cached buddy over its own
 /// disjoint span of `frames` frames. Returns the wrapper plus the two backing
@@ -63,14 +63,13 @@ fn pool(frames: usize) -> (Comp, OwnedRegion, OwnedRegion) {
     let r1 = OwnedRegion::new(bytes, max_block());
     let alloc: Comp = RegionedAllocator::new(
         BASE,
-        [const { MagazineAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS>::new(BASE)) };
+        [const { MagazineAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE)) };
             REGIONS],
     );
     unsafe {
         alloc.init_at(
             0,
             r0.addr(),
-            r0.addr() as *mut u8,
             bytes,
             &[PhysRange {
                 base: r0.addr(),
@@ -80,7 +79,6 @@ fn pool(frames: usize) -> (Comp, OwnedRegion, OwnedRegion) {
         alloc.init_at(
             1,
             r1.addr(),
-            r1.addr() as *mut u8,
             bytes,
             &[PhysRange {
                 base: r1.addr(),
@@ -99,7 +97,7 @@ fn bounds(r: &OwnedRegion, frames: usize) -> (usize, usize) {
 // `new` must stay `const fn`.
 static _STATIC_COMP: Comp = RegionedAllocator::new(
     BASE,
-    [const { MagazineAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS>::new(BASE)) }; REGIONS],
+    [const { MagazineAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE)) }; REGIONS],
 );
 
 #[test]

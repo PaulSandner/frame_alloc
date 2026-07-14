@@ -47,8 +47,8 @@ mod imp {
     use std::cell::Cell;
     use std::time::Duration;
 
-    type Summary = SummaryBuddyAllocator<ORDERS>;
-    type Bitmap = BitmapBuddyAllocator<ORDERS>;
+    type Summary = SummaryBuddyAllocator<ORDERS, IdentityProv>;
+    type Bitmap = BitmapBuddyAllocator<ORDERS, IdentityProv>;
     type List = ListBuddyAllocator<ORDERS, IdentityProv, NoInterruptControl>;
     type Flist = FreeListAllocator<IdentityProv, NoInterruptControl>;
     type Depot<A> = DepotAllocator<A, BenchCpuId, SLOTS, CAP, DEPOT_CAP>;
@@ -466,7 +466,7 @@ mod imp {
             }];
             // SAFETY: the sub-span is exclusively owned and exactly matches the
             // single usable range handed to the inner allocator.
-            unsafe { a.init_at(i, phys, virt, span_bytes, &usable) };
+            unsafe { a.init_at(i, phys, span_bytes, &usable) };
             if !committed {
                 prefault(virt, bitmap_prefault_bytes(span, span_bytes));
             }

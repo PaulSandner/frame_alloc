@@ -39,11 +39,6 @@ impl OwnedRegion {
         self.ptr.as_ptr().expose_provenance()
     }
 
-    /// Raw virtual pointer to the backing memory (what `init` needs as `virt_base`).
-    pub fn as_mut_ptr(&self) -> *mut u8 {
-        self.ptr.as_ptr()
-    }
-
     /// Physical address for HHDM-offset provenance (`HhdmProvenance`).
     pub fn phys_addr(&self) -> usize {
         self.addr() - HHDM_OFFSET
@@ -118,16 +113,12 @@ mod regioned {
         unsafe fn try_init(
             &self,
             phys_base: usize,
-            virt_base: *mut u8,
             span_len: usize,
             usable: &[PhysRange],
         ) -> Result<(), InitError> {
             // SAFETY: forwarded verbatim under the caller's `RegionInit` guarantees;
             // the lone region owns the whole span.
-            unsafe {
-                self.0
-                    .try_init_at(0, phys_base, virt_base, span_len, usable)
-            }
+            unsafe { self.0.try_init_at(0, phys_base, span_len, usable) }
         }
 
         unsafe fn add_usable(&self, base: usize, len: usize) {

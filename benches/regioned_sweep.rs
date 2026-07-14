@@ -70,7 +70,7 @@ mod sweep;
 #[path = "common/workload.rs"]
 mod workload;
 
-use harness::{BenchCpuId, Region, prefault};
+use harness::{BenchCpuId, IdentityProv, Region, prefault};
 use stats::env_usize;
 use sweep::{
     Agg, CAP, Cell, DEFAULT_RAM_CAP_FRAMES, DEPOT_CAP, MAX_OPS_TOTAL, SLOTS, bitmap_prefault_bytes,
@@ -79,7 +79,7 @@ use sweep::{
 };
 use workload::{BASE, BASE_BYTES, CLASS_NAMES, Knobs, ORDERS};
 
-type Summary = SummaryBuddyAllocator<ORDERS>;
+type Summary = SummaryBuddyAllocator<ORDERS, IdentityProv>;
 type Depot<A> = DepotAllocator<A, BenchCpuId, SLOTS, CAP, DEPOT_CAP>;
 type Regioned<const R: usize, A> = RegionedAllocator<R, A, BenchCpuId>;
 
@@ -251,7 +251,7 @@ fn build_regioned<const R: usize, A: RegionInit>(
         }];
         // SAFETY: identity-mapped, exclusively-owned, max-block-aligned disjoint
         // span (offset and length are multiples of MAX_BLOCK); usable == the span.
-        unsafe { a.init_at(i, phys, virt, span_bytes, &usable) };
+        unsafe { a.init_at(i, phys, span_bytes, &usable) };
         if !committed {
             prefault(virt, bitmap_prefault_bytes(span, span_bytes));
         }

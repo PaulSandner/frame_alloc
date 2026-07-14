@@ -1,5 +1,6 @@
 use crate::allocator::PhysRange;
-use crate::{AllocError, InitError, PageSize, PhysicalAllocator, RegionInit};
+use crate::{AllocError, InitError, PageSize, PhysicalAllocator, Provenance, RegionInit};
+use core::marker::PhantomData;
 use core::num::NonZeroUsize;
 use core::ptr;
 use core::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
@@ -7,7 +8,7 @@ use core::sync::atomic::{AtomicPtr, AtomicUsize};
 
 /// Number of times the allocator [`BitmapBuddyAllocator`] retries an
 /// allocation that failed with a *spurious* `OutOfMemory` before giving up.
-const SPURIOUS_OOM_RETRIES: usize = 4;
+const SPURIOUS_OOM_RETRIES: usize = 8;
 
 /// `ceil(total_frames / 2^k)` — number of blocks at order `k`. Overflow-safe.
 #[inline(always)]
@@ -40,10 +41,15 @@ const fn alloc_bitmap_words_for(total_frames: usize, orders: usize) -> usize {
 /// `ORDERS` is the number of size classes: order `0` corresponds to the base
 /// frame size (`base.bytes()`), order `ORDERS - 1` to the largest block
 /// (`base.bytes() << (ORDERS - 1)`).
-pub struct BitmapBuddyAllocator<const ORDERS: usize> {
+///
+/// `P` is the [`Provenance`] strategy. This allocator only touches the managed
+/// memory at init - to mint a pointer to the carved bitmap - and never reaches
+/// into the frames it hands out; so `P::create` is called exactly once, for the
+/// bitmap, and `P::destroy` is never needed (the bitmap is permanent).
+pub struct BitmapBuddyAllocator<const ORDERS: usize, P: Provenance> {
     base_frame: PageSize,
-    /// Largest page size a caller may request. Caps both the allocation size
-    /// and, equivalently, the `phys_base` alignment `init` requires.
+    /// Largest page size a caller may request. Caps the allocation size and,
+    /// equivalently, the boundary `init` rounds `phys_base` down to.
     max_page: PageSize,
     /// Physical base of the entire managed region (including bitmap frames).
     base_phys: AtomicUsize,
@@ -60,16 +66,17 @@ pub struct BitmapBuddyAllocator<const ORDERS: usize> {
     /// Written single-threaded at init; read for diagnostics. Stats-only.
     #[cfg(any(feature = "stats", test))]
     capacity_frames: AtomicUsize,
+    _provenance: PhantomData<fn() -> P>,
 }
 
-impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
+impl<const ORDERS: usize, P: Provenance> BitmapBuddyAllocator<ORDERS, P> {
     /// Create a new, empty allocator with the given base frame size.
     ///
     /// All runtime state is zeroed. Call `init` / `init_region` to finish
     /// initialisation before allocating. `max_page` defaults to the max block
     /// (`base_frame << (ORDERS-1)`), the most conservative choice; use
-    /// [`with_max_page`](Self::with_max_page) to relax the `phys_base` alignment
-    /// `init` requires.
+    /// [`with_max_page`](Self::with_max_page) to shrink the boundary `init` rounds
+    /// `phys_base` down to (a smaller `max_page` shrinks the phantom prefix).
     pub const fn new(base_frame: PageSize) -> Self {
         let max_block = PageSize::from_log2(base_frame.log2() + (ORDERS as u8) - 1);
         Self::with_max_page(base_frame, max_block)
@@ -77,8 +84,8 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
 
     /// Like [`new`](Self::new) but pins `max_page`, the largest page a caller may
     /// request. It caps allocations (`ps > max_page` -> `InvalidPageSize`) and,
-    /// equivalently, the `phys_base` alignment `init` requires — the two are the
-    /// same bound. Must lie in `base_frame ..= base_frame << (ORDERS-1)`.
+    /// equivalently, sets the boundary `init` rounds `phys_base` down to — the two
+    /// are the same bound. Must lie in `base_frame ..= base_frame << (ORDERS-1)`.
     pub const fn with_max_page(base_frame: PageSize, max_page: PageSize) -> Self {
         assert!(ORDERS > 0, "ORDERS must be > 0");
         assert!(
@@ -108,20 +115,8 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
             bitmap_lens: [const { AtomicUsize::new(0) }; ORDERS],
             #[cfg(any(feature = "stats", test))]
             capacity_frames: AtomicUsize::new(0),
+            _provenance: PhantomData,
         }
-    }
-
-    /// Coordinate origin and span for real RAM whose base isn't `max_page`-aligned.
-    ///
-    /// Rounds the origin **down** to a `max_page` boundary so `init`'s alignment
-    /// holds; the gap `[phys_base, real_base)` is a phantom prefix — left out of
-    /// `usable`, never handed out (cost: bitmap only, `< max_page`). Returns
-    /// `(phys_base, span_len)`; pass `[PhysRange { base: real_base, len: real_len }]`
-    /// as `usable` and a `virt_base` for `phys_base` (not `real_base`). Empty
-    /// prefix when `real_base` is already `max_page`-aligned.
-    pub const fn phantom_origin(&self, real_base: usize, real_len: usize) -> (usize, usize) {
-        let phys_base = self.max_page.align_down(real_base);
-        (phys_base, real_base - phys_base + real_len)
     }
 
     /// Internal function behind [`RegionInit::try_init`](RegionInit::try_init). The
@@ -132,8 +127,10 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
     /// Every argument is validated before the first mutation (the bitmap zeroing),
     /// so on `Err` the allocator is untouched and the call may be retried.
     ///
-    /// `phys_base` is a pure coordinate origin: it must be max-block-aligned but
-    /// need not itself be usable RAM (a phantom prefix is never freed).
+    /// `phys_base` is a pure coordinate origin and need not itself be usable RAM;
+    /// it must be base-frame aligned but need **not** be `max_page`-aligned — init
+    /// rounds it down to a `max_page` boundary internally and reserves the
+    /// sub-`max_page` phantom prefix, which costs only bitmap bits.
     ///
     /// # Errors
     ///
@@ -141,14 +138,12 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
     ///
     /// # Safety
     ///
-    /// See [`RegionInit::try_init`](RegionInit::try_init). `virt_base` must carry
-    /// valid provenance over the span and point to ≥ `total_frames * frame_bytes`
-    /// exclusively-owned bytes; call once, single-threaded, before any concurrent
-    /// allocation.
+    /// See [`RegionInit::try_init`](RegionInit::try_init). The bitmap host range
+    /// must be exclusively owned and reachable through `P::create`; call once,
+    /// single-threaded, before any concurrent allocation.
     unsafe fn init_impl(
         &self,
         phys_base: usize,
-        virt_base: *mut u8,
         span_len: usize,
         usable: &[PhysRange],
     ) -> Result<(), InitError> {
@@ -161,28 +156,25 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
         if span_len == 0 || !span_len.is_multiple_of(frame_bytes) {
             return Err(InitError::InvalidSpan);
         }
-        let total_frames = span_len / frame_bytes;
 
         if !phys_base.is_multiple_of(frame_bytes) {
             return Err(InitError::Misaligned {
                 required: frame_bytes,
             });
         }
-        // `phys_base` aligned to max_page so a returned page (≤ max_page) is
-        // naturally aligned per the PhysicalAllocator contract.
-        if !phys_base.is_multiple_of(self.max_page.bytes()) {
-            return Err(InitError::Misaligned {
-                required: self.max_page.bytes(),
-            });
-        }
-        if virt_base.align_offset(align_of::<AtomicUsize>()) != 0 {
-            return Err(InitError::Misaligned {
-                required: align_of::<AtomicUsize>(),
-            });
-        }
 
+        // Round the coordinate origin down to a `max_page` boundary so a returned
+        // page (≤ max_page) is naturally aligned per the PhysicalAllocator
+        // contract. The gap `[base_phys, phys_base)` is a phantom prefix: never
+        // registered as usable, so it stays reserved and only enlarges the bitmap.
+        let base_phys = self.max_page.align_down(phys_base);
+        let prefix_frames = (phys_base - base_phys) / frame_bytes;
+        let total_frames = prefix_frames + span_len / frame_bytes;
+
+        // Usable ranges live at or above the real `phys_base`; the phantom prefix
+        // below it is never usable.
         let span_end = phys_base
-            .checked_add(total_frames * frame_bytes)
+            .checked_add(span_len)
             .ok_or(InitError::InvalidSpan)?;
         let mut prev_end = phys_base;
         for (index, r) in usable.iter().enumerate() {
@@ -214,11 +206,16 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
             .position(|r| r.len >= required_bytes)
             .ok_or(InitError::MetadataWontFit { required_bytes })?;
         let bitmap_phys = usable[host_idx].base;
-        // SAFETY: `bitmap_phys` is in-span, so the offset is within the mapping.
-        let bitmap_virt = unsafe { virt_base.add(bitmap_phys - phys_base) };
+        // Mint provenance for the carved bitmap ourselves rather than trusting a
+        // caller-supplied span pointer: the bitmap is a contiguous, exclusively-
+        // owned run of `reserved` frames, exactly what `P::create` covers.
+        // SAFETY: `bitmap_phys` is the base of the validated host range, which the
+        // caller guarantees is exclusively owned and reachable through `P::create`.
+        let bitmap_virt = unsafe { P::create(bitmap_phys) }.as_ptr();
 
         // Zero the bitmap:
-        // SAFETY: the host range holds ≥ `reserved` frames within virt_base's mapping.
+        // SAFETY: `bitmap_virt` carries provenance over the whole host run, which
+        // holds ≥ `reserved` frames.
         unsafe { ptr::write_bytes(bitmap_virt, 0, reserved * frame_bytes) };
 
         // Initialise lookup metadata.
@@ -231,7 +228,7 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
         }
         debug_assert_eq!(off, bitmap_words, "bitmap layout size mismatch");
 
-        self.base_phys.store(phys_base, Relaxed);
+        self.base_phys.store(base_phys, Relaxed);
         self.total_frames.store(total_frames, Relaxed);
         self.bitmap.store(bitmap_virt, Relaxed);
 
@@ -703,15 +700,14 @@ impl<const ORDERS: usize> BitmapBuddyAllocator<ORDERS> {
     }
 }
 
-unsafe impl<const ORDERS: usize> RegionInit for BitmapBuddyAllocator<ORDERS> {
+unsafe impl<const ORDERS: usize, P: Provenance> RegionInit for BitmapBuddyAllocator<ORDERS, P> {
     unsafe fn try_init(
         &self,
         phys_base: usize,
-        virt_base: *mut u8,
         span_len: usize,
         usable: &[PhysRange],
     ) -> Result<(), InitError> {
-        unsafe { self.init_impl(phys_base, virt_base, span_len, usable) }
+        unsafe { self.init_impl(phys_base, span_len, usable) }
     }
 
     unsafe fn add_usable(&self, base: usize, len: usize) {
@@ -719,7 +715,7 @@ unsafe impl<const ORDERS: usize> RegionInit for BitmapBuddyAllocator<ORDERS> {
     }
 }
 
-unsafe impl<const ORDERS: usize> PhysicalAllocator for BitmapBuddyAllocator<ORDERS> {
+unsafe impl<const ORDERS: usize, P: Provenance> PhysicalAllocator for BitmapBuddyAllocator<ORDERS, P> {
     #[inline]
     fn allocate_physical(&self, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError> {
         self.alloc(ps, count)
@@ -732,7 +728,7 @@ unsafe impl<const ORDERS: usize> PhysicalAllocator for BitmapBuddyAllocator<ORDE
 }
 
 #[cfg(any(feature = "stats", test))]
-impl<const ORDERS: usize> crate::AllocatorStats for BitmapBuddyAllocator<ORDERS> {
+impl<const ORDERS: usize, P: Provenance> crate::AllocatorStats for BitmapBuddyAllocator<ORDERS, P> {
     fn total_bytes(&self) -> usize {
         self.capacity_frames.load(Relaxed) * self.base_frame.bytes()
     }

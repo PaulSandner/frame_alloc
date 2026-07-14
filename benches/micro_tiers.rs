@@ -39,7 +39,7 @@ mod micro;
 #[path = "common/stats.rs"]
 mod stats;
 
-use harness::{BenchCpuId, Region, n};
+use harness::{BenchCpuId, IdentityProv, Region, n};
 use micro::{
     BASE, BASE_BYTES, Placement, announce, bench_batched, bench_per_op, leave_one_free_at,
     round_trip,
@@ -52,7 +52,7 @@ const DEPOT_CAP: usize = 512;
 const SLOTS: usize = 1;
 const POOL_FRAMES: usize = 4096;
 
-type Backend = SummaryBuddyAllocator<ORDERS>;
+type Backend = SummaryBuddyAllocator<ORDERS, IdentityProv>;
 type Mag = MagazineAllocator<Backend, BenchCpuId, SLOTS, CAP>;
 type Dep = DepotAllocator<Backend, BenchCpuId, SLOTS, CAP, DEPOT_CAP>;
 
@@ -64,7 +64,7 @@ fn build<A: RegionInit>(a: &A) -> Region {
     );
     r.prefault_all();
     // SAFETY: identity-mapped, exclusively-owned, max-block-aligned pool.
-    unsafe { a.init_region(r.addr(), r.ptr(), r.len()) };
+    unsafe { a.init_region(r.addr(), r.len()) };
     r
 }
 

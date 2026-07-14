@@ -6,7 +6,7 @@
 //! * a concurrency-safe `static SummaryBuddyAllocator`,
 //! * allocation, freeing, and `DepotAllocator` composition,
 //! * the `InterruptControl` arch-hook (x86 `pushfq`/`cli`) wired into the
-//!   magazine's lock.
+//!   depot's lock.
 //!
 //! Output goes to COM1; `cargo run` pipes that to your terminal. See `README.md`
 //! for prerequisites and the run command.
@@ -15,12 +15,14 @@
 
 use core::fmt::{self, Write};
 use core::num::NonZeroUsize;
+use core::ptr::NonNull;
+use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use bootloader::bootinfo::MemoryRegionType;
 use bootloader::{BootInfo, entry_point};
 use frame_alloc::{
     AllocatorStats, CpuId, DepotAllocator, InterruptControl, PageSize, PhysRange,
-    PhysicalAllocator, RegionInit, SummaryBuddyAllocator,
+    PhysicalAllocator, Provenance, RegionInit, SummaryBuddyAllocator,
 };
 
 // COM1 serial + `kprintln!` macro:
@@ -90,7 +92,7 @@ const MAX_BLOCK: usize = BASE.bytes() << (ORDERS - 1);
 /// The one boot-time `static`: no runtime initialiser, nothing on a heap.
 /// `init` runs once in `kmain`; thereafter it is shared, lock-free on the fast
 /// path, across every CPU.
-static PHYS: SummaryBuddyAllocator<ORDERS> = SummaryBuddyAllocator::new(BASE);
+static PHYS: SummaryBuddyAllocator<ORDERS, HhdmProv> = SummaryBuddyAllocator::new(BASE);
 
 /// Uniprocessor selector for the depot wrapper: every CPU maps to slot 0. A
 /// real SMP kernel returns an APIC id / `TPIDR_EL1` here.
@@ -161,17 +163,20 @@ unsafe impl InterruptControl for X86Irq {
 
 // Provenance over the direct map:
 //
-// `SummaryBuddyAllocator` and `DepotAllocator` keep their metadata *inside* the
-// managed pool and write it through the `virt_base` pointer passed to `init` - so
-// they need no `Provenance` impl here. What they *do* require (see `RegionInit`'s
-// safety docs) is that `virt_base` carry valid compiler provenance over the whole span:
-// a bare `addr as *mut u8` is unsound, because a physical frame was never the
-// subject of a Rust allocation. We establish that provenance once, for the whole
-// direct-mapped span, and derive every frame pointer from it by offset.
+// Every backend reaches physical memory through a `Provenance` strategy that
+// mints a pointer from a bare physical address. `SummaryBuddyAllocator` calls it
+// exactly once, at `init`, to reach the bitmap it carves from the pool; the
+// intrusive free-list backends would call it per frame in `create`/`destroy`.
+// A bare `addr as *mut u8` is unsound — a physical frame was never the subject of
+// a Rust allocation — so `create` forges fresh compiler provenance over the
+// direct-mapped virtual address instead.
 //
-// (The free-list allocators thread frames through their own intrusive pointers
-//  and therefore take a `P: Provenance` generic instead; that impl would do this
-//  same forging per frame in `create`/`destroy`.)
+// The HHDM offset is a boot-time runtime value, so we stash it in a global set
+// once in `kmain` before the first `create` call.
+
+/// Bootloader's `map_physical_memory` offset (`phys -> virt`). Set once in
+/// `kmain` before any allocator init; read by [`HhdmProv`].
+static HHDM_OFFSET: AtomicUsize = AtomicUsize::new(0);
 
 /// Launder a direct-map virtual address into a pointer the compiler treats as a
 /// freshly created allocation, rather than a provenance-free integer cast.
@@ -185,6 +190,25 @@ fn forge_provenance(virt: usize) -> *mut u8 {
     p
 }
 
+/// Higher-half direct-map provenance: `phys` maps to `phys + HHDM_OFFSET`, with
+/// freshly forged provenance over the contiguous direct map.
+struct HhdmProv;
+
+// SAFETY: the bootloader's `map_physical_memory` maps all RAM contiguously at
+// `HHDM_OFFSET`, so the forged pointer is valid over the whole run at `phys`;
+// `destroy` reverses the offset exactly.
+unsafe impl Provenance for HhdmProv {
+    unsafe fn create(phys: usize) -> NonNull<u8> {
+        let virt = phys + HHDM_OFFSET.load(Relaxed);
+        // SAFETY: `virt` is a live direct-map address, hence non-null.
+        unsafe { NonNull::new_unchecked(forge_provenance(virt)) }
+    }
+
+    unsafe fn destroy<T>(ptr: NonNull<T>) -> usize {
+        (ptr.as_ptr() as usize) - HHDM_OFFSET.load(Relaxed)
+    }
+}
+
 // Entry point:
 
 entry_point!(kmain);
@@ -194,7 +218,9 @@ fn kmain(boot_info: &'static BootInfo) -> ! {
     kprintln!("\n=== frame-alloc toy kernel ===");
 
     // The bootloader's `map_physical_memory` feature maps all RAM at this offset.
+    // Publish it before any allocator init so `HhdmProv::create` can read it.
     let hhdm = boot_info.physical_memory_offset as usize;
+    HHDM_OFFSET.store(hhdm, Relaxed);
     kprintln!("HHDM (direct map) offset: {:#x}", hhdm);
 
     // Translate the boot memory map into [PhysRange]:
@@ -230,10 +256,6 @@ fn kmain(boot_info: &'static BootInfo) -> ! {
     let top = usable[n - 1].base + usable[n - 1].len;
     let span_len = top - phys_base;
 
-    // Forge provenance once over the entire direct-mapped span. Every frame
-    // pointer below is derived from this by offset, so they all share one origin.
-    let span_ptr = forge_provenance(phys_base + hhdm);
-
     kprintln!(
         "managing [{:#x} .. {:#x})  ({} MiB span, {} usable region(s))",
         phys_base,
@@ -243,10 +265,10 @@ fn kmain(boot_info: &'static BootInfo) -> ! {
     );
 
     // SAFETY: called once, single-threaded, before any allocation. `phys_base` is
-    // MAX_BLOCK-aligned; `span_ptr` points at `phys_base` through the bootloader's
-    // complete, provenance-carrying physical-memory mapping and spans `span_len`
-    // bytes; the usable ranges are sorted, non-overlapping, frame-aligned, in-span.
-    unsafe { PHYS.init(phys_base, span_ptr, span_len, usable) };
+    // MAX_BLOCK-aligned; the usable ranges are sorted, non-overlapping,
+    // frame-aligned, and in-span; the bitmap host range is exclusively owned and
+    // reachable through `HhdmProv::create` (HHDM_OFFSET is published above).
+    unsafe { PHYS.init(phys_base, span_len, usable) };
     report("after init", &PHYS);
 
     // Allocate / free against the static buddy:
@@ -267,10 +289,10 @@ fn kmain(boot_info: &'static BootInfo) -> ! {
 
     // Prove the frame is actually backed: write a pattern through the direct map
     // and read it back. This is the real test that mapping + provenance are sound.
-    // SAFETY: `single` is a live, exclusively-owned frame within the span, so the
-    // derived pointer is in-bounds of `span_ptr`'s provenance and uniquely ours.
+    // SAFETY: `single` is a live, exclusively-owned frame, so a freshly forged
+    // direct-map pointer to it is uniquely ours for the round-trip.
     unsafe {
-        let p = span_ptr.add(single - phys_base).cast::<u64>();
+        let p = HhdmProv::create(single).cast::<u64>().as_ptr();
         p.write_volatile(0xDEAD_BEEF_CAFE_F00D);
         assert_eq!(p.read_volatile(), 0xDEAD_BEEF_CAFE_F00D);
     }
@@ -295,25 +317,31 @@ fn kmain(boot_info: &'static BootInfo) -> ! {
     // The trailing `X86Irq` selects the interrupt-safe lock: every acquire now does
     // a real `pushfq; cli`. (Default would be `NoInterruptControl` — a plain
     // spinlock. See the `X86Irq` note for what this does and does not prove here.)
-    let mag: DepotAllocator<SummaryBuddyAllocator<ORDERS>, OneCpu, SLOTS, CAP, DEPOT_CAP, X86Irq> =
-        DepotAllocator::new(BASE, SummaryBuddyAllocator::new(BASE));
-    let mag_base = (phys_base + span_len / 2) & !(MAX_BLOCK - 1);
-    let mag_len = top - mag_base;
-    if mag_len >= MAX_BLOCK {
+    let dep: DepotAllocator<
+        SummaryBuddyAllocator<ORDERS, HhdmProv>,
+        OneCpu,
+        SLOTS,
+        CAP,
+        DEPOT_CAP,
+        X86Irq,
+    > = DepotAllocator::new(BASE, SummaryBuddyAllocator::new(BASE));
+    let dep_base = (phys_base + span_len / 2) & !(MAX_BLOCK - 1);
+    let dep_len = top - dep_base;
+    if dep_len >= MAX_BLOCK {
         // SAFETY: disjoint sub-window from PHYS's live allocations; single-threaded
-        // init; `mag_base` MAX_BLOCK-aligned; pointer derived from `span_ptr`.
-        let mag_ptr = unsafe { span_ptr.add(mag_base - phys_base) };
-        unsafe { mag.init_region(mag_base, mag_ptr, mag_len) };
+        // init; `dep_base` MAX_BLOCK-aligned; the backend reaches its bitmap through
+        // `HhdmProv::create`.
+        unsafe { dep.init_region(dep_base, dep_len) };
         kprintln!("\n── DepotAllocator<SummaryBuddyAllocator, …, X86Irq> ──");
-        let a = mag.allocate_physical(BASE, nz(1)).expect("depot alloc");
-        // SAFETY: `a` came from `mag`; freed once, not reused by us.
-        unsafe { mag.deallocate_physical(BASE, nz(1), a) };
-        let b = mag.allocate_physical(BASE, nz(1)).expect("depot re-alloc");
+        let a = dep.allocate_physical(BASE, nz(1)).expect("depot alloc");
+        // SAFETY: `a` came from `dep`; freed once, not reused by us.
+        unsafe { dep.deallocate_physical(BASE, nz(1), a) };
+        let b = dep.allocate_physical(BASE, nz(1)).expect("depot re-alloc");
         kprintln!("alloc {:#x} -> free -> alloc {:#x}", a, b);
         assert_eq!(a, b, "depot returns the just-freed frame");
         kprintln!("re-alloc hit the per-CPU cache (lock taken with interrupts off).");
         // SAFETY: final free of a live frame.
-        unsafe { mag.deallocate_physical(BASE, nz(1), b) };
+        unsafe { dep.deallocate_physical(BASE, nz(1), b) };
     }
 
     kprintln!("\n=== all checks passed — halting ===");

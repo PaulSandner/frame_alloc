@@ -6,7 +6,7 @@
 
 extern crate std;
 
-use crate::tests::common::{N1, OwnedRegion, n};
+use crate::tests::common::{N1, OwnedRegion, TestProvenance, n};
 use crate::{
     AllocError, AllocatorStats, InitError, PageSize, PhysRange, PhysicalAllocator, RegionInit,
     SummaryBuddyAllocator,
@@ -19,18 +19,17 @@ const PS_256: PageSize = PageSize::from_log2(8);
 const ORDERS: usize = 3;
 
 // `new` must be `const fn`.
-static _STATIC_SUMMARY: SummaryBuddyAllocator<ORDERS> = SummaryBuddyAllocator::new(PS_64);
+static _STATIC_SUMMARY: SummaryBuddyAllocator<ORDERS, TestProvenance> = SummaryBuddyAllocator::new(PS_64);
 
 /// Build a fully-usable `frames`-frame pool aligned to the max block, returning
 /// the allocator and its backing region (which must outlive the allocator — the
 /// bitmap pointer lives inside it).
-fn pool(frames: usize) -> (SummaryBuddyAllocator<ORDERS>, OwnedRegion) {
+fn pool(frames: usize) -> (SummaryBuddyAllocator<ORDERS, TestProvenance>, OwnedRegion) {
     let region = OwnedRegion::new(frames * PS_64.bytes(), PS_256.bytes());
-    let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64);
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
     unsafe {
         alloc.init_region(
             region.addr(),
-            region.addr() as *mut u8,
             frames * PS_64.bytes(),
         )
     };
@@ -42,8 +41,8 @@ fn reserved_frames_carved_from_pool() {
     let fs = PS_64.bytes();
     let frames = 8;
     let region = OwnedRegion::new(fs * frames, PS_256.bytes());
-    let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64);
-    unsafe { alloc.init_region(region.addr(), region.addr() as *mut u8, fs * frames) };
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
+    unsafe { alloc.init_region(region.addr(), fs * frames) };
 
     // The bitmap (L1 + summary) lives inside the pool, so at least one frame is
     // consumed and never handed out — total_bytes/free_bytes exclude it.
@@ -63,7 +62,7 @@ fn reserved_frames_carved_from_pool() {
 
 #[test]
 fn reserved_frames_zero_before_init() {
-    let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64);
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
     assert_eq!(alloc.reserved_frames(), 0, "no reservation before init");
 }
 
@@ -73,7 +72,7 @@ fn free_stats_split_and_merge() {
     let span = 8 * fb;
     let region = OwnedRegion::new(span, PS_256.bytes());
     let base = region.addr();
-    let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64);
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
 
     // Range [0,1) hosts the (one-frame) bitmap; range [4,8) is one order-2 block.
     let usable = [
@@ -83,7 +82,7 @@ fn free_stats_split_and_merge() {
             len: 4 * fb,
         },
     ];
-    unsafe { alloc.init(base, base as *mut u8, span, &usable) };
+    unsafe { alloc.init(base, span, &usable) };
     assert_eq!(
         alloc.free_stats(),
         [0, 0, 1],
@@ -210,33 +209,23 @@ fn summary_consistent_under_churn() {
 }
 
 #[test]
-fn phantom_origin_reserves_unaligned_prefix() {
-    // Real usable RAM starts one base frame into a max block, so its base is not
-    // max-page aligned. `phantom_origin` rounds the coordinate origin down; the
-    // gap [phys_base, real_base) is a phantom prefix that must never be handed out.
+fn phantom_prefix_reserved_for_unaligned_phys_base() {
+    // Real usable RAM starts one base frame into a max block, so `phys_base` is
+    // not max-page aligned. `init` rounds the coordinate origin down internally;
+    // the gap [aligned, phys_base) is a phantom prefix that must never be handed
+    // out. The caller passes its real `phys_base`/`span_len` — no pre-rounding.
     let fb = PS_64.bytes();
     let region = OwnedRegion::new(8 * fb, PS_256.bytes());
     let aligned = region.addr();
     let real_base = aligned + fb; // offset 64 B — not 256-aligned
     let real_len = 4 * fb;
 
-    let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64); // max_page = 256
-    let (phys_base, span) = alloc.phantom_origin(real_base, real_len);
-    assert_eq!(
-        phys_base, aligned,
-        "origin rounds down to the max-page boundary"
-    );
-    assert_eq!(
-        span,
-        fb + real_len,
-        "span covers the phantom prefix plus real RAM"
-    );
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64); // max_page = 256
 
     unsafe {
         alloc.init(
-            phys_base,
-            phys_base as *mut u8,
-            span,
+            real_base,
+            real_len,
             &[PhysRange {
                 base: real_base,
                 len: real_len,
@@ -262,7 +251,7 @@ fn phantom_origin_reserves_unaligned_prefix() {
 fn zero_orders_panics() {
     // Call `with_max_page` directly: `new` would first underflow computing the
     // default max block for ORDERS = 0, panicking for a different reason.
-    let _ = SummaryBuddyAllocator::<0>::with_max_page(PS_64, PS_64);
+    let _ = SummaryBuddyAllocator::<0, TestProvenance>::with_max_page(PS_64, PS_64);
 }
 
 #[test]
@@ -270,7 +259,7 @@ fn zero_orders_panics() {
 fn max_page_above_top_block_panics() {
     // max_page log2 = 9 == base.log2()(6) + ORDERS(3); the guard requires it to be
     // strictly less, so this is out of range.
-    let _ = SummaryBuddyAllocator::<ORDERS>::with_max_page(PS_64, PageSize::from_log2(9));
+    let _ = SummaryBuddyAllocator::<ORDERS, TestProvenance>::with_max_page(PS_64, PageSize::from_log2(9));
 }
 
 #[test]
@@ -280,8 +269,8 @@ fn dealloc_invalid_page_size_panics() {
     let fb = PS_64.bytes();
     let region = OwnedRegion::new(fb * 4, PS_256.bytes());
     let base = region.addr();
-    let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64);
-    unsafe { alloc.init_region(base, base as *mut u8, fb * 4) };
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
+    unsafe { alloc.init_region(base, fb * 4) };
     unsafe { alloc.deallocate_physical(PS_32, N1, base) };
 }
 
@@ -291,8 +280,8 @@ fn managed_frames_not_written() {
     let total = 8;
     let region = OwnedRegion::new(fs * total, PS_256.bytes());
     let base = region.addr();
-    let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64);
-    unsafe { alloc.init_region(base, base as *mut u8, fs * total) };
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
+    unsafe { alloc.init_region(base, fs * total) };
 
     // A whole-span init hosts the bitmap at the span start, so allocatable frames
     // begin after `reserved` frames.
@@ -374,7 +363,7 @@ fn multi_frame_count_rounds_up_to_order() {
 
 #[test]
 fn request_exceeding_max_order_is_too_large() {
-    let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64);
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
     // PS_256 (order 2) * 2 = 512 B = 8 frames -> order 3 == ORDERS. Rejected
     // before any pool access, so no init is required.
     assert_eq!(
@@ -386,8 +375,8 @@ fn request_exceeding_max_order_is_too_large() {
 #[test]
 fn init_zero_total_frames_errors() {
     let region = OwnedRegion::new(PS_256.bytes(), PS_256.bytes());
-    let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64);
-    let e = unsafe { alloc.try_init_region(region.addr(), region.addr() as *mut u8, 0) };
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
+    let e = unsafe { alloc.try_init_region(region.addr(), 0) };
     assert_eq!(e, Err(InitError::InvalidSpan));
 }
 
@@ -395,9 +384,9 @@ fn init_zero_total_frames_errors() {
 fn init_unaligned_phys_base_errors() {
     let span = 8 * PS_64.bytes();
     let region = OwnedRegion::new(span, PS_256.bytes());
-    let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64);
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
     // phys_base + 1 is not even base-frame aligned.
-    let e = unsafe { alloc.try_init_region(region.addr() + 1, region.addr() as *mut u8, span) };
+    let e = unsafe { alloc.try_init_region(region.addr() + 1, span) };
     assert_eq!(
         e,
         Err(InitError::Misaligned {
@@ -407,19 +396,20 @@ fn init_unaligned_phys_base_errors() {
 }
 
 #[test]
-fn init_phys_base_not_max_aligned_errors() {
+fn init_phys_base_not_max_aligned_rounds_down() {
     let fb = PS_64.bytes();
     let region = OwnedRegion::new(8 * fb, PS_256.bytes());
     let base = region.addr();
-    let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64);
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
     // base + one frame is base-frame aligned but not max_page (256 B) aligned.
-    let e = unsafe { alloc.try_init_region(base + fb, base as *mut u8, 7 * fb) };
-    assert_eq!(
-        e,
-        Err(InitError::Misaligned {
-            required: PS_256.bytes()
-        })
-    );
+    // This is no longer an error: init rounds the origin down to `base` and
+    // reserves the one-frame phantom prefix.
+    let r = unsafe { alloc.try_init_region(base + fb, 7 * fb) };
+    assert_eq!(r, Ok(()));
+    // Nothing handed out may fall in the phantom prefix [base, base + fb).
+    while let Ok(p) = alloc.allocate_physical(PS_64, N1) {
+        assert!(p >= base + fb, "handed out a phantom-prefix frame {p:#x}");
+    }
 }
 
 #[test]
@@ -435,7 +425,7 @@ fn add_usable_out_of_span_panics() {
 #[test]
 #[should_panic(expected = "call init before deallocate")]
 fn dealloc_on_uninit_panics() {
-    let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64);
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
     unsafe { alloc.deallocate_physical(PS_64, N1, PS_64.bytes()) };
 }
 
@@ -444,7 +434,7 @@ fn alloc_on_uninit_returns_oom() {
     // Fail-safe: an uninitialised allocator has a null bitmap, but every
     // `free_counts[k]` is zero so the alloc scan short-circuits to OutOfMemory
     // rather than dereferencing the null pointer.
-    let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64);
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
     assert_eq!(
         alloc.allocate_physical(PS_64, N1),
         Err(AllocError::OutOfMemory)
@@ -454,19 +444,18 @@ fn alloc_on_uninit_returns_oom() {
 #[test]
 #[should_panic(expected = "called before init")]
 fn add_usable_on_uninit_panics() {
-    let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64);
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
     unsafe { alloc.add_usable(PS_64.bytes(), PS_64.bytes()) };
 }
 
 #[test]
 fn empty_usable_metadata_wont_fit() {
     let region = OwnedRegion::new(16 * PS_64.bytes(), PS_256.bytes());
-    let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64);
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
     // No usable range at all — there is nowhere to carve the bitmap from.
     let e = unsafe {
         alloc.try_init(
             region.addr(),
-            region.addr() as *mut u8,
             16 * PS_64.bytes(),
             &[],
         )
@@ -493,8 +482,8 @@ fn unsorted_usable_errors() {
         },
         PhysRange { base, len: 4 * fb },
     ];
-    let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64);
-    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
+    let e = unsafe { alloc.try_init(base, 16 * fb, &usable) };
     assert_eq!(e, Err(InitError::InvalidUsable { index: 1 }));
 }
 
@@ -510,8 +499,8 @@ fn overlapping_usable_errors() {
             len: 8 * fb,
         }, // overlaps the first
     ];
-    let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64);
-    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
+    let e = unsafe { alloc.try_init(base, 16 * fb, &usable) };
     assert_eq!(e, Err(InitError::InvalidUsable { index: 1 }));
 }
 
@@ -522,8 +511,8 @@ fn out_of_span_usable_errors() {
     let base = region.addr();
     // 20 frames of usable range in a 16-frame span.
     let usable = [PhysRange { base, len: 20 * fb }];
-    let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64);
-    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
+    let e = unsafe { alloc.try_init(base, 16 * fb, &usable) };
     assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
 }
 
@@ -533,8 +522,8 @@ fn empty_range_errors() {
     let region = OwnedRegion::new(16 * fb, PS_256.bytes());
     let base = region.addr();
     let usable = [PhysRange { base, len: 0 }];
-    let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64);
-    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
+    let e = unsafe { alloc.try_init(base, 16 * fb, &usable) };
     assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
 }
 
@@ -547,8 +536,8 @@ fn unaligned_range_base_errors() {
         base: base + 1,
         len: 4 * fb,
     }];
-    let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64);
-    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
+    let e = unsafe { alloc.try_init(base, 16 * fb, &usable) };
     assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
 }
 
@@ -561,8 +550,8 @@ fn unaligned_range_len_errors() {
         base,
         len: 4 * fb + 1,
     }];
-    let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64);
-    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
+    let e = unsafe { alloc.try_init(base, 16 * fb, &usable) };
     assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
 }
 
@@ -573,19 +562,19 @@ fn err_leaves_allocator_reusable() {
     let fb = PS_64.bytes();
     let region = OwnedRegion::new(16 * fb, PS_256.bytes());
     let base = region.addr();
-    let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64);
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
 
-    // First attempt: phys_base is base-frame aligned but not max_page aligned.
-    let bad = unsafe { alloc.try_init_region(base + fb, base as *mut u8, 15 * fb) };
+    // First attempt: phys_base is not even base-frame aligned.
+    let bad = unsafe { alloc.try_init_region(base + 1, 15 * fb) };
     assert_eq!(
         bad,
         Err(InitError::Misaligned {
-            required: PS_256.bytes()
+            required: PS_64.bytes()
         })
     );
 
     // Corrected retry over the whole, properly aligned span succeeds.
-    let ok = unsafe { alloc.try_init_region(base, base as *mut u8, 16 * fb) };
+    let ok = unsafe { alloc.try_init_region(base, 16 * fb) };
     assert_eq!(ok, Ok(()));
     let p = alloc
         .allocate_physical(PS_64, N1)
@@ -593,7 +582,7 @@ fn err_leaves_allocator_reusable() {
     unsafe { alloc.deallocate_physical(PS_64, N1, p) };
 
     // A further init attempt now reports the once was consumed.
-    let again = unsafe { alloc.try_init_region(base, base as *mut u8, 16 * fb) };
+    let again = unsafe { alloc.try_init_region(base, 16 * fb) };
     assert_eq!(again, Err(InitError::AlreadyInitialized));
 }
 
@@ -607,8 +596,8 @@ fn bitmap_hosted_past_span_start_hole() {
         base: base + 8 * fb,
         len: 8 * fb,
     }];
-    let alloc = SummaryBuddyAllocator::<ORDERS>::new(PS_64);
-    unsafe { alloc.init(base, base as *mut u8, TOTAL * fb, &usable) };
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
+    unsafe { alloc.init(base, TOTAL * fb, &usable) };
 
     let reserved = alloc.reserved_frames();
     assert!(reserved > 0, "bitmap should occupy at least one frame");
@@ -635,8 +624,8 @@ fn with_max_page_relaxes_phys_base_alignment() {
     let phys = region.addr() + 2 * fb; // +128 -> 128-aligned, not 256
     assert_eq!(phys % MID.bytes(), 0);
     assert_ne!(phys % PS_256.bytes(), 0);
-    let alloc = SummaryBuddyAllocator::<ORDERS>::with_max_page(PS_64, MID);
-    unsafe { alloc.init_region(phys, phys as *mut u8, 6 * fb) };
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::with_max_page(PS_64, MID);
+    unsafe { alloc.init_region(phys, 6 * fb) };
     assert!(
         alloc.allocate_physical(PS_64, N1).is_ok(),
         "alloc after relaxed init"
@@ -650,8 +639,8 @@ fn allocate_physical_rejects_page_above_max_page() {
     const MID: PageSize = PageSize::from_log2(7); // 128 B = order 1
     let fb = PS_64.bytes();
     let region = OwnedRegion::new(16 * fb, PS_256.bytes());
-    let alloc = SummaryBuddyAllocator::<ORDERS>::with_max_page(PS_64, MID);
-    unsafe { alloc.init_region(region.addr(), region.addr() as *mut u8, 16 * fb) };
+    let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::with_max_page(PS_64, MID);
+    unsafe { alloc.init_region(region.addr(), 16 * fb) };
     assert_eq!(
         alloc.allocate_physical(PS_256, N1),
         Err(AllocError::InvalidPageSize)
@@ -660,14 +649,6 @@ fn allocate_physical_rejects_page_above_max_page() {
         alloc.allocate_physical(MID, N1).is_ok(),
         "a request at exactly max_page must succeed"
     );
-}
-
-#[test]
-fn phantom_origin_rounds_down_to_max_page() {
-    const MID: PageSize = PageSize::from_log2(7); // 128 B
-    let alloc = SummaryBuddyAllocator::<ORDERS>::with_max_page(PS_64, MID);
-    assert_eq!(alloc.phantom_origin(1024, 256), (1024, 256));
-    assert_eq!(alloc.phantom_origin(1088, 256), (1024, 320));
 }
 
 #[cfg_attr(audit, ignore = "audit builds are sequential-only")]

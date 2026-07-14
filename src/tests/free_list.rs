@@ -27,7 +27,7 @@ fn pool(frames: usize) -> (FreeListAllocator<TestProvenance>, OwnedRegion, usize
     let region = OwnedRegion::new(fs * frames, fs);
     let base = region.addr();
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    unsafe { alloc.init_region(base, base as *mut u8, fs * frames) };
+    unsafe { alloc.init_region(base, fs * frames) };
     (alloc, region, base)
 }
 
@@ -217,7 +217,7 @@ fn large_page_aligned_alloc() {
     let region = OwnedRegion::new(fs * frames, huge);
     let base = region.addr();
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    unsafe { alloc.init_region(base, base as *mut u8, fs * frames) };
+    unsafe { alloc.init_region(base, fs * frames) };
 
     // Allocate one 64-B frame first so the remaining run starts UNALIGNED to 256,
     // forcing the head-split path (head_frames > 0).
@@ -243,7 +243,7 @@ fn large_page_exhaustion_and_no_max_size() {
     let frames = 64;
     let region = OwnedRegion::new(fs * frames, fs);
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    unsafe { alloc.init_region(region.addr(), region.addr() as *mut u8, fs * frames) };
+    unsafe { alloc.init_region(region.addr(), fs * frames) };
 
     let all = alloc
         .allocate_physical(PS_64, n(frames))
@@ -262,7 +262,7 @@ fn hhdm_round_trip_and_coalesce() {
     let region = OwnedRegion::new(fs * frames, fs);
     let phys_base = region.phys_addr();
     let alloc = FreeListAllocator::<HhdmProvenance>::new(PS_64);
-    unsafe { alloc.init_region(phys_base, phys_base as *mut u8, fs * frames) };
+    unsafe { alloc.init_region(phys_base, fs * frames) };
 
     let a = alloc.allocate_physical(PS_64, n(2)).expect("hhdm alloc");
     assert_eq!(a % fs, 0);
@@ -284,7 +284,7 @@ fn adjacent_add_regions_merge() {
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
     // Register the two halves separately, low half second, to exercise both
     // merge directions during registration.
-    unsafe { alloc.init_region(base + 4 * fs, (base + 4 * fs) as *mut u8, 4 * fs) };
+    unsafe { alloc.init_region(base + 4 * fs, 4 * fs) };
     unsafe { alloc.add_usable(base, 4 * fs) };
     assert_eq!(
         alloc.free_run_count(),
@@ -347,7 +347,7 @@ fn invariant_holds_after_random_ops() {
     let region = OwnedRegion::new(fs * FRAMES, fs);
     let base = region.addr();
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    unsafe { alloc.init_region(base, base as *mut u8, fs * FRAMES) };
+    unsafe { alloc.init_region(base, fs * FRAMES) };
 
     let mut rng: u64 = 0x9e3779b97f4a7c15;
     let mut next = || {
@@ -411,7 +411,7 @@ fn unsorted_usable_errors() {
         PhysRange { base, len: 4 * fb },
     ];
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    let e = unsafe { alloc.try_init(base, 16 * fb, &usable) };
     assert_eq!(e, Err(InitError::InvalidUsable { index: 1 }));
 }
 
@@ -428,7 +428,7 @@ fn overlapping_usable_errors() {
         },
     ];
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    let e = unsafe { alloc.try_init(base, 16 * fb, &usable) };
     assert_eq!(e, Err(InitError::InvalidUsable { index: 1 }));
 }
 
@@ -439,7 +439,7 @@ fn empty_range_errors() {
     let base = region.addr();
     let usable = [PhysRange { base, len: 0 }];
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    let e = unsafe { alloc.try_init(base, 16 * fb, &usable) };
     assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
 }
 
@@ -453,7 +453,7 @@ fn unaligned_range_base_errors() {
         len: 4 * fb,
     }];
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    let e = unsafe { alloc.try_init(base, 16 * fb, &usable) };
     assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
 }
 
@@ -467,7 +467,7 @@ fn unaligned_range_len_errors() {
         len: 4 * fb + 1,
     }];
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    let e = unsafe { alloc.try_init(base, 16 * fb, &usable) };
     assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
 }
 
@@ -477,7 +477,7 @@ fn init_unaligned_phys_base_errors() {
     let region = OwnedRegion::new(16 * fb, PS_256.bytes());
     let base = region.addr();
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    let e = unsafe { alloc.try_init(base + 1, base as *mut u8, 16 * fb, &[]) };
+    let e = unsafe { alloc.try_init(base + 1, 16 * fb, &[]) };
     assert_eq!(
         e,
         Err(InitError::Misaligned {
@@ -490,7 +490,7 @@ fn init_unaligned_phys_base_errors() {
 fn init_zero_total_frames_errors() {
     let region = OwnedRegion::new(PS_256.bytes(), PS_256.bytes());
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    let e = unsafe { alloc.try_init_region(region.addr(), region.addr() as *mut u8, 0) };
+    let e = unsafe { alloc.try_init_region(region.addr(), 0) };
     assert_eq!(e, Err(InitError::InvalidSpan));
 }
 
@@ -503,7 +503,7 @@ fn err_leaves_allocator_reusable() {
     let base = region.addr();
     let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
 
-    let bad = unsafe { alloc.try_init(base + 1, base as *mut u8, 16 * fb, &[]) };
+    let bad = unsafe { alloc.try_init(base + 1, 16 * fb, &[]) };
     assert_eq!(
         bad,
         Err(InitError::Misaligned {
@@ -511,7 +511,7 @@ fn err_leaves_allocator_reusable() {
         })
     );
 
-    let ok = unsafe { alloc.try_init_region(base, base as *mut u8, 16 * fb) };
+    let ok = unsafe { alloc.try_init_region(base, 16 * fb) };
     assert_eq!(ok, Ok(()));
     let p = alloc
         .allocate_physical(PS_64, N1)

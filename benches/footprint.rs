@@ -96,8 +96,8 @@ mod imp {
     };
     use std::mem::size_of;
 
-    type Bitmap = BitmapBuddyAllocator<ORDERS>;
-    type Summary = SummaryBuddyAllocator<ORDERS>;
+    type Bitmap = BitmapBuddyAllocator<ORDERS, IdentityProv>;
+    type Summary = SummaryBuddyAllocator<ORDERS, IdentityProv>;
     type List = ListBuddyAllocator<ORDERS, IdentityProv, NoInterruptControl>;
     type Flist = FreeListAllocator<IdentityProv, NoInterruptControl>;
     type Mag<const SLOTS: usize, const CAP: usize> =
@@ -201,7 +201,7 @@ mod imp {
         // SAFETY: `r` is a fresh, exclusively-owned, max-block-aligned span of
         // `region_bytes`; `addr()`/`ptr()` are its physical/virtual base. Single
         // call, single-threaded, before any allocation.
-        unsafe { a.init_region(r.addr(), r.ptr(), region_bytes) };
+        unsafe { a.init_region(r.addr(), region_bytes) };
         let managed = a.total_bytes();
         let in_pool = region_bytes.saturating_sub(managed);
         drop(a);
@@ -241,7 +241,7 @@ mod imp {
         ];
         // SAFETY: `r` backs the whole enclosing span; both usable islands are sorted,
         // in-span, base-frame-aligned, and exclusively owned.
-        unsafe { a.init(r.addr(), r.ptr(), r.len(), &usable) };
+        unsafe { a.init(r.addr(), r.len(), &usable) };
         let managed = a.total_bytes();
         let in_pool = (pool * BASE_BYTES).saturating_sub(managed);
         let largest = a.largest_free_bytes() / BASE_BYTES;
@@ -268,11 +268,10 @@ mod imp {
         // SAFETY: both region spans are disjoint sub-spans of `r`, with a reserved
         // gap between them; each usable range covers its whole region span.
         unsafe {
-            a.init_at(0, r.addr(), r.ptr(), left * BASE_BYTES, &first_usable);
+            a.init_at(0, r.addr(), left * BASE_BYTES, &first_usable);
             a.init_at(
                 1,
                 second,
-                r.ptr().add(second_off),
                 right * BASE_BYTES,
                 &second_usable,
             );

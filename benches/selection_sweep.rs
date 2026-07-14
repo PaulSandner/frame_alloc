@@ -93,8 +93,8 @@ use sweep::{
 };
 use workload::{BASE, BASE_BYTES, HUGE_ORDER, Knobs, ORDERS};
 
-type Summary = SummaryBuddyAllocator<ORDERS>;
-type Bitmap = BitmapBuddyAllocator<ORDERS>;
+type Summary = SummaryBuddyAllocator<ORDERS, IdentityProv>;
+type Bitmap = BitmapBuddyAllocator<ORDERS, IdentityProv>;
 type List = ListBuddyAllocator<ORDERS, IdentityProv, NoInterruptControl>;
 type Flist = FreeListAllocator<IdentityProv, NoInterruptControl>;
 type Depot<A> = DepotAllocator<A, BenchCpuId, SLOTS, CAP, DEPOT_CAP>;

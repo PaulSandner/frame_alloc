@@ -6,7 +6,7 @@
 
 extern crate std;
 
-use crate::tests::common::{N1, OwnedRegion};
+use crate::tests::common::{N1, OwnedRegion, TestProvenance};
 use crate::{
     BitmapBuddyAllocator, CpuId, DepotAllocator, FullFlush, InitError, LazyFlush,
     NoInterruptControl, PageSize, PhysicalAllocator, RegionInit,
@@ -42,7 +42,7 @@ impl CpuId for TestCpuId {
 }
 
 type DepFull = DepotAllocator<
-    BitmapBuddyAllocator<ORDERS>,
+    BitmapBuddyAllocator<ORDERS, TestProvenance>,
     TestCpuId,
     SLOTS,
     CAP,
@@ -55,15 +55,15 @@ fn pool_full(total_frames: usize) -> (DepFull, OwnedRegion) {
     let total_bytes = total_frames * BASE.bytes();
     let max_block = BASE.bytes() << (ORDERS - 1);
     let region = OwnedRegion::new(total_bytes, max_block);
-    let alloc: DepFull = DepotAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS>::new(BASE));
+    let alloc: DepFull = DepotAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE));
     unsafe {
-        alloc.init_region(region.addr(), region.addr() as *mut u8, total_bytes);
+        alloc.init_region(region.addr(), total_bytes);
     }
     (alloc, region)
 }
 
 type DepLazy = DepotAllocator<
-    BitmapBuddyAllocator<ORDERS>,
+    BitmapBuddyAllocator<ORDERS, TestProvenance>,
     TestCpuId,
     SLOTS,
     CAP,
@@ -76,9 +76,9 @@ fn pool_lazy(total_frames: usize) -> (DepLazy, OwnedRegion) {
     let total_bytes = total_frames * BASE.bytes();
     let max_block = BASE.bytes() << (ORDERS - 1);
     let region = OwnedRegion::new(total_bytes, max_block);
-    let alloc: DepLazy = DepotAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS>::new(BASE));
+    let alloc: DepLazy = DepotAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE));
     unsafe {
-        alloc.init_region(region.addr(), region.addr() as *mut u8, total_bytes);
+        alloc.init_region(region.addr(), total_bytes);
     }
     (alloc, region)
 }
@@ -97,7 +97,7 @@ fn fill_depot<A: PhysicalAllocator>(a: &A) {
 
 // `new` must be `const fn`.
 static _STATIC_DEPOT: DepLazy =
-    DepotAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS>::new(BASE));
+    DepotAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE));
 
 #[test]
 fn alloc_dealloc_single_is_lifo_and_cached() {
@@ -409,10 +409,10 @@ fn try_init_forwards_backend_error() {
     let total_bytes = 16 * BASE.bytes();
     let max_block = BASE.bytes() << (ORDERS - 1);
     let region = OwnedRegion::new(total_bytes, max_block);
-    let alloc: DepFull = DepotAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS>::new(BASE));
+    let alloc: DepFull = DepotAllocator::new(BASE, BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE));
     // phys_base + 1 is not base-frame aligned — a backend `Misaligned`.
     let e =
-        unsafe { alloc.try_init_region(region.addr() + 1, region.addr() as *mut u8, total_bytes) };
+        unsafe { alloc.try_init_region(region.addr() + 1, total_bytes) };
     assert_eq!(
         e,
         Err(InitError::Misaligned {
@@ -420,7 +420,7 @@ fn try_init_forwards_backend_error() {
         })
     );
     // Untouched: a corrected retry succeeds and the allocator works.
-    let ok = unsafe { alloc.try_init_region(region.addr(), region.addr() as *mut u8, total_bytes) };
+    let ok = unsafe { alloc.try_init_region(region.addr(), total_bytes) };
     assert_eq!(ok, Ok(()));
     assert!(alloc.allocate_physical(BASE, N1).is_ok());
 }
@@ -428,26 +428,26 @@ fn try_init_forwards_backend_error() {
 #[test]
 #[should_panic(expected = "SLOTS must be > 0")]
 fn zero_slots_panics() {
-    let _ = DepotAllocator::<BitmapBuddyAllocator<ORDERS>, TestCpuId, 0, CAP, DEPOT_CAP>::new(
+    let _ = DepotAllocator::<BitmapBuddyAllocator<ORDERS, TestProvenance>, TestCpuId, 0, CAP, DEPOT_CAP>::new(
         BASE,
-        BitmapBuddyAllocator::<ORDERS>::new(BASE),
+        BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
     );
 }
 
 #[test]
 #[should_panic(expected = "CAP must be >= 2")]
 fn cap_below_two_panics() {
-    let _ = DepotAllocator::<BitmapBuddyAllocator<ORDERS>, TestCpuId, SLOTS, 1, DEPOT_CAP>::new(
+    let _ = DepotAllocator::<BitmapBuddyAllocator<ORDERS, TestProvenance>, TestCpuId, SLOTS, 1, DEPOT_CAP>::new(
         BASE,
-        BitmapBuddyAllocator::<ORDERS>::new(BASE),
+        BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
     );
 }
 
 #[test]
 #[should_panic(expected = "DEPOT_CAP must be >= 1")]
 fn depot_cap_zero_panics() {
-    let _ = DepotAllocator::<BitmapBuddyAllocator<ORDERS>, TestCpuId, SLOTS, CAP, 0>::new(
+    let _ = DepotAllocator::<BitmapBuddyAllocator<ORDERS, TestProvenance>, TestCpuId, SLOTS, CAP, 0>::new(
         BASE,
-        BitmapBuddyAllocator::<ORDERS>::new(BASE),
+        BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
     );
 }

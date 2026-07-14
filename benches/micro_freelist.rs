@@ -54,7 +54,7 @@ fn build(frames: usize) -> (Region, Flist, Vec<usize>) {
     r.prefault_all();
     let a = Flist::new(BASE);
     // SAFETY: identity-mapped, exclusively-owned, base-frame-aligned pool.
-    unsafe { a.init_region(r.addr(), r.ptr(), r.len()) };
+    unsafe { a.init_region(r.addr(), r.len()) };
     let addrs = drain_all(&a);
     assert_eq!(addrs.len(), frames, "freelist pool drained short");
     (r, a, addrs)

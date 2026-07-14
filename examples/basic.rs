@@ -29,7 +29,7 @@ use frame_alloc::{
 // part of the crate - see the module.
 #[path = "../benches/common/harness.rs"]
 mod harness;
-use harness::{Region, n};
+use harness::{IdentityProv, Region, n};
 
 // Configuration:
 
@@ -45,7 +45,7 @@ const SPAN_FRAMES: usize = 256;
 /// A `const`-constructed `static`: no runtime initialiser, nothing on the heap.
 /// `init` happens once at boot; from then on it is shared, lock-free for the
 /// fast path, across every CPU.
-static PHYS: SummaryBuddyAllocator<ORDERS> = SummaryBuddyAllocator::new(BASE);
+static PHYS: SummaryBuddyAllocator<ORDERS, IdentityProv> = SummaryBuddyAllocator::new(BASE);
 
 fn main() {
     // A boot memory map with holes:
@@ -60,7 +60,6 @@ fn main() {
     //   [205 .. 256)  usable
     let pool = Region::new(SPAN_FRAMES * BASE.bytes(), MAX_BLOCK);
     let phys_base = pool.addr(); // the "physical" origin
-    let virt_base = pool.ptr(); // provenance-carrying pointer to the span
 
     let frame = BASE.bytes();
     let range = |lo: usize, hi: usize| PhysRange {
@@ -70,10 +69,11 @@ fn main() {
     let usable = [range(0, 100), range(104, 200), range(205, 256)];
 
     // SAFETY: single-threaded, called once before any allocation. `phys_base` is
-    // MAX_BLOCK-aligned (Region honours the requested alignment); `virt_base`
-    // carries provenance over the whole span; the usable ranges are sorted,
-    // non-overlapping, base-frame-aligned, and within the span.
-    unsafe { PHYS.init(phys_base, virt_base, SPAN_FRAMES * frame, &usable) };
+    // MAX_BLOCK-aligned (Region honours the requested alignment); the bitmap host
+    // range is exclusively owned and reachable through `IdentityProv::create`; the
+    // usable ranges are sorted, non-overlapping, base-frame-aligned, and within
+    // the span.
+    unsafe { PHYS.init(phys_base, SPAN_FRAMES * frame, &usable) };
 
     println!("Initialised SummaryBuddy over a 1 MiB span with two reserved holes.");
     print_stats("after init", &PHYS);
@@ -118,13 +118,13 @@ fn compose_with_depot() {
     const SLOTS: usize = 8; // magazines (>= CPUs you want disjoint)
 
     // Same const-new composability: the whole stack is one `static`-able value.
-    let mag: DepotAllocator<SummaryBuddyAllocator<ORDERS>, OneCpu, SLOTS> =
+    let mag: DepotAllocator<SummaryBuddyAllocator<ORDERS, IdentityProv>, OneCpu, SLOTS> =
         DepotAllocator::new(BASE, SummaryBuddyAllocator::new(BASE));
 
     let pool = Region::new(SPAN_FRAMES * BASE.bytes(), MAX_BLOCK);
     // SAFETY: as above; here the whole region is usable, so the single-range
     // convenience applies.
-    unsafe { mag.init_region(pool.addr(), pool.ptr(), SPAN_FRAMES * BASE.bytes()) };
+    unsafe { mag.init_region(pool.addr(), SPAN_FRAMES * BASE.bytes()) };
 
     println!("\n── DepotAllocator<SummaryBuddyAllocator> ──");
     let a = mag.allocate_physical(BASE, n(1)).expect("mag alloc");

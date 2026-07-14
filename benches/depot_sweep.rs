@@ -55,8 +55,8 @@ use sweep::{
 };
 use workload::{BASE, BASE_BYTES, CLASS_NAMES, Knobs, ORDERS};
 
-type Summary = SummaryBuddyAllocator<ORDERS>;
-type Bitmap = BitmapBuddyAllocator<ORDERS>;
+type Summary = SummaryBuddyAllocator<ORDERS, IdentityProv>;
+type Bitmap = BitmapBuddyAllocator<ORDERS, IdentityProv>;
 type Flist = FreeListAllocator<IdentityProv, NoInterruptControl>;
 
 /// Per-CPU magazine over backend `A` at the swept depth `C` (`SLOTS` fixed).

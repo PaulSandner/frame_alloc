@@ -97,14 +97,13 @@ impl<const REGIONS: usize, A, S> RegionedAllocator<REGIONS, A, S> {
     ///
     /// # Safety
     ///
-    /// The `(phys_base, virt_base, span_len, usable)` arguments must satisfy the
-    /// backend's [`RegionInit::try_init`] safety contract, and the spans of
-    /// distinct regions must be disjoint.
+    /// The `(phys_base, span_len, usable)` arguments must satisfy the backend's
+    /// [`RegionInit::try_init`] safety contract, and the spans of distinct regions
+    /// must be disjoint.
     pub unsafe fn try_init_at(
         &self,
         idx: usize,
         phys_base: usize,
-        virt_base: *mut u8,
         span_len: usize,
         usable: &[PhysRange],
     ) -> Result<(), InitError>
@@ -144,7 +143,7 @@ impl<const REGIONS: usize, A, S> RegionedAllocator<REGIONS, A, S> {
         // SAFETY: the caller upholds the backend's `try_init` contract for this
         // span. On `Err` the backend guarantees it is untouched, and we skip the
         // bounds stores below, so the region stays uninitialised and retryable.
-        unsafe { self.regions[idx].try_init(phys_base, virt_base, span_len, usable) }?;
+        unsafe { self.regions[idx].try_init(phys_base, span_len, usable) }?;
 
         self.bounds[idx].0.store(phys_base, Relaxed);
         self.bounds[idx].1.store(span_end, Relaxed);
@@ -157,9 +156,9 @@ impl<const REGIONS: usize, A, S> RegionedAllocator<REGIONS, A, S> {
     ///
     /// # Safety
     ///
-    /// `idx < REGIONS`. The `(phys_base, virt_base, span_len, usable)` arguments
-    /// must satisfy the backend's [`RegionInit::try_init`] contract, and the spans
-    /// of distinct regions must be disjoint.
+    /// `idx < REGIONS`. The `(phys_base, span_len, usable)` arguments must satisfy
+    /// the backend's [`RegionInit::try_init`] contract, and the spans of distinct
+    /// regions must be disjoint.
     ///
     /// # Panics
     ///
@@ -168,14 +167,13 @@ impl<const REGIONS: usize, A, S> RegionedAllocator<REGIONS, A, S> {
         &self,
         idx: usize,
         phys_base: usize,
-        virt_base: *mut u8,
         span_len: usize,
         usable: &[PhysRange],
     ) where
         A: RegionInit,
     {
         // SAFETY: forwarded under the caller's trait-level guarantees.
-        match unsafe { self.try_init_at(idx, phys_base, virt_base, span_len, usable) } {
+        match unsafe { self.try_init_at(idx, phys_base, span_len, usable) } {
             Ok(()) => {}
             Err(e) => panic!("RegionedAllocator::init_at failed: {e:?}"),
         }

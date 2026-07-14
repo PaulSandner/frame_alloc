@@ -49,7 +49,7 @@ macro_rules! conformance_suite {
                     let fs = PS_64.bytes();
                     let $region = OwnedRegion::new(fs * ($frames), PS_256.bytes());
                     let $a = ($make)(PS_64);
-                    unsafe { $a.init_region($region.addr(), $region.as_mut_ptr(), fs * ($frames)) };
+                    unsafe { $a.init_region($region.addr(), fs * ($frames)) };
                 };
             }
 
@@ -141,7 +141,7 @@ macro_rules! conformance_suite {
 
                 // phys_base + 1 is not base-frame aligned — a checkable failure.
                 let bad = unsafe {
-                    a.try_init_region(region.addr() + 1, region.as_mut_ptr(), fs * frames)
+                    a.try_init_region(region.addr() + 1, fs * frames)
                 };
                 assert!(
                     matches!(bad, Err(InitError::Misaligned { .. })),
@@ -150,7 +150,7 @@ macro_rules! conformance_suite {
 
                 // Untouched: the once was not consumed, so a corrected retry works.
                 let ok =
-                    unsafe { a.try_init_region(region.addr(), region.as_mut_ptr(), fs * frames) };
+                    unsafe { a.try_init_region(region.addr(), fs * frames) };
                 assert_eq!(ok, Ok(()));
                 let p = a.allocate_physical(PS_64, N1).expect("alloc after retry");
                 unsafe { a.deallocate_physical(PS_64, N1, p) };
@@ -170,7 +170,7 @@ macro_rules! conformance_suite {
                         len: 4 * fb,
                     },
                 ];
-                unsafe { a.init(base, region.as_mut_ptr(), fb * 16, &usable) };
+                unsafe { a.init(base, fb * 16, &usable) };
 
                 // total_bytes counts usable frames only - With the pool fully free
                 // it equals free_bytes, is frame-aligned, and never exceeds the 8
@@ -212,7 +212,7 @@ macro_rules! conformance_suite {
                         len: 4 * fb,
                     },
                 ];
-                unsafe { a.init(base, region.as_mut_ptr(), fb * 16, &usable) };
+                unsafe { a.init(base, fb * 16, &usable) };
                 let free_before = a.free_bytes();
                 let total_before = a.total_bytes();
                 assert_eq!(total_before, free_before, "fully-free pool: total == free");
@@ -256,7 +256,7 @@ macro_rules! conformance_suite {
                 let fs = PS_64.bytes();
                 let region = OwnedRegion::new(fs * N_FRAMES, PS_256.bytes());
                 let a = Arc::new(($make)(PS_64));
-                unsafe { a.init_region(region.addr(), region.as_mut_ptr(), fs * N_FRAMES) };
+                unsafe { a.init_region(region.addr(), fs * N_FRAMES) };
 
                 // Allocatable frames (excludes any in-pool metadata reservation).
                 let capacity = a.free_bytes() / fs;
@@ -314,7 +314,7 @@ macro_rules! conformance_suite {
                 let fs = PS_64.bytes();
                 let region = OwnedRegion::new(fs * N_FRAMES, PS_256.bytes());
                 let a = Arc::new(($make)(PS_64));
-                unsafe { a.init_region(region.addr(), region.as_mut_ptr(), fs * N_FRAMES) };
+                unsafe { a.init_region(region.addr(), fs * N_FRAMES) };
                 let before = a.free_bytes();
 
                 let handles: Vec<_> = (0..N_THREADS)
@@ -353,29 +353,29 @@ conformance_suite!(free_list, |ps: PageSize| {
     FreeListAllocator::<TestProvenance>::new(ps)
 });
 conformance_suite!(bitmap_buddy, |ps: PageSize| {
-    BitmapBuddyAllocator::<3>::new(ps)
+    BitmapBuddyAllocator::<3, TestProvenance>::new(ps)
 });
 conformance_suite!(summary_buddy, |ps: PageSize| {
-    SummaryBuddyAllocator::<3>::new(ps)
+    SummaryBuddyAllocator::<3, TestProvenance>::new(ps)
 });
 conformance_suite!(regioned, |ps: PageSize| {
-    Regioned1::new(ps, BitmapBuddyAllocator::<3>::new(ps))
+    Regioned1::new(ps, BitmapBuddyAllocator::<3, TestProvenance>::new(ps))
 });
 conformance_suite!(magazine, |ps: PageSize| {
-    MagazineAllocator::<_, NoCpuId, 4, 8>::new(ps, BitmapBuddyAllocator::<3>::new(ps))
+    MagazineAllocator::<_, NoCpuId, 4, 8>::new(ps, BitmapBuddyAllocator::<3, TestProvenance>::new(ps))
 });
 conformance_suite!(depot, |ps: PageSize| {
-    DepotAllocator::<_, NoCpuId, 4, 8, 16>::new(ps, BitmapBuddyAllocator::<3>::new(ps))
+    DepotAllocator::<_, NoCpuId, 4, 8, 16>::new(ps, BitmapBuddyAllocator::<3, TestProvenance>::new(ps))
 });
 conformance_suite!(regioned_over_magazine, |ps: PageSize| {
     Regioned1::new(
         ps,
-        MagazineAllocator::<_, NoCpuId, 4, 8>::new(ps, BitmapBuddyAllocator::<3>::new(ps)),
+        MagazineAllocator::<_, NoCpuId, 4, 8>::new(ps, BitmapBuddyAllocator::<3, TestProvenance>::new(ps)),
     )
 });
 conformance_suite!(regioned_over_depot, |ps: PageSize| {
     Regioned1::new(
         ps,
-        DepotAllocator::<_, NoCpuId, 4, 8, 16>::new(ps, BitmapBuddyAllocator::<3>::new(ps)),
+        DepotAllocator::<_, NoCpuId, 4, 8, 16>::new(ps, BitmapBuddyAllocator::<3, TestProvenance>::new(ps)),
     )
 });

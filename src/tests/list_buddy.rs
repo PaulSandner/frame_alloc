@@ -32,7 +32,7 @@ fn pool(
     let region = OwnedRegion::new(fs * frames, PS_256.bytes());
     let base = region.addr();
     let alloc = ListBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
-    unsafe { alloc.init_region(base, base as *mut u8, fs * frames) };
+    unsafe { alloc.init_region(base, fs * frames) };
     (alloc, region, base)
 }
 
@@ -121,7 +121,7 @@ fn unsorted_usable_errors() {
         PhysRange { base, len: 4 * fb },
     ];
     let alloc = ListBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
-    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    let e = unsafe { alloc.try_init(base, 16 * fb, &usable) };
     assert_eq!(e, Err(InitError::InvalidUsable { index: 1 }));
 }
 
@@ -138,7 +138,7 @@ fn overlapping_usable_errors() {
         },
     ];
     let alloc = ListBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
-    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    let e = unsafe { alloc.try_init(base, 16 * fb, &usable) };
     assert_eq!(e, Err(InitError::InvalidUsable { index: 1 }));
 }
 
@@ -149,7 +149,7 @@ fn empty_range_errors() {
     let base = region.addr();
     let usable = [PhysRange { base, len: 0 }];
     let alloc = ListBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
-    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    let e = unsafe { alloc.try_init(base, 16 * fb, &usable) };
     assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
 }
 
@@ -163,7 +163,7 @@ fn unaligned_range_base_errors() {
         len: 4 * fb,
     }];
     let alloc = ListBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
-    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    let e = unsafe { alloc.try_init(base, 16 * fb, &usable) };
     assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
 }
 
@@ -177,7 +177,7 @@ fn unaligned_range_len_errors() {
         len: 4 * fb + 1,
     }];
     let alloc = ListBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
-    let e = unsafe { alloc.try_init(base, base as *mut u8, 16 * fb, &usable) };
+    let e = unsafe { alloc.try_init(base, 16 * fb, &usable) };
     assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
 }
 
@@ -187,7 +187,7 @@ fn init_unaligned_phys_base_errors() {
     let region = OwnedRegion::new(16 * fb, PS_256.bytes());
     let base = region.addr();
     let alloc = ListBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
-    let e = unsafe { alloc.try_init(base + 1, base as *mut u8, 16 * fb, &[]) };
+    let e = unsafe { alloc.try_init(base + 1, 16 * fb, &[]) };
     assert_eq!(
         e,
         Err(InitError::Misaligned {
@@ -200,7 +200,7 @@ fn init_unaligned_phys_base_errors() {
 fn init_zero_total_frames_errors() {
     let region = OwnedRegion::new(PS_256.bytes(), PS_256.bytes());
     let alloc = ListBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
-    let e = unsafe { alloc.try_init_region(region.addr(), region.addr() as *mut u8, 0) };
+    let e = unsafe { alloc.try_init_region(region.addr(), 0) };
     assert_eq!(e, Err(InitError::InvalidSpan));
 }
 
@@ -213,7 +213,7 @@ fn err_leaves_allocator_reusable() {
     let base = region.addr();
     let alloc = ListBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
 
-    let bad = unsafe { alloc.try_init(base + 1, base as *mut u8, 16 * fb, &[]) };
+    let bad = unsafe { alloc.try_init(base + 1, 16 * fb, &[]) };
     assert_eq!(
         bad,
         Err(InitError::Misaligned {
@@ -221,7 +221,7 @@ fn err_leaves_allocator_reusable() {
         })
     );
 
-    let ok = unsafe { alloc.try_init_region(base, base as *mut u8, 16 * fb) };
+    let ok = unsafe { alloc.try_init_region(base, 16 * fb) };
     assert_eq!(ok, Ok(()));
     let p = alloc
         .allocate_physical(PS_64, N1)
@@ -293,7 +293,7 @@ fn hhdm_round_trip_and_coalesce() {
     let region = OwnedRegion::new(fs * 4, huge);
     let phys_base = region.phys_addr();
     let alloc = ListBuddyAllocator::<ORDERS, HhdmProvenance>::new(PS_64);
-    unsafe { alloc.init_region(phys_base, phys_base as *mut u8, fs * 4) };
+    unsafe { alloc.init_region(phys_base, fs * 4) };
 
     // Two order-1 halves of the block.
     let a = alloc.allocate_physical(PS_64, n(2)).expect("hhdm alloc");
@@ -329,7 +329,7 @@ fn multi_frame_count_rounds_up_to_order() {
     let mbs = PS_256.bytes();
     let region = OwnedRegion::new(mbs, mbs);
     let alloc = ListBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
-    unsafe { alloc.init_region(region.addr(), region.addr() as *mut u8, mbs) };
+    unsafe { alloc.init_region(region.addr(), mbs) };
 
     let count3 = n(3);
     let phys = alloc
@@ -388,7 +388,7 @@ fn greedy_add_partial_region() {
     let partial_base = region.addr() + fs;
     let partial_len = mbs - fs; // 192 B
     let alloc = ListBuddyAllocator::<ORDERS, TestProvenance>::new(PS_64);
-    unsafe { alloc.init_region(partial_base, partial_base as *mut u8, partial_len) };
+    unsafe { alloc.init_region(partial_base, partial_len) };
 
     assert_eq!(
         alloc.free_stats(),

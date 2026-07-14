@@ -15,10 +15,11 @@ into a kernel unchanged. A kernel only supplies glue, all of it visible in
 1. **`RegionInit::init`** - translate the bootloader memory map into a
    `&[PhysRange]` of usable RAM (holes stay reserved) and configure a `static`
    allocator over the span.
-2. **Provenance on `virt_base`** - `SummaryBuddyAllocator`/`DepotAllocator` keep
-   metadata in-pool and write it through `virt_base`, so the *pointer* must carry
-   provenance (forged once over the span with an opaque asm block); they take no
-   `Provenance` generic themselves.
+2. **A `Provenance` strategy for the direct map** - `SummaryBuddyAllocator` keeps
+   metadata in-pool, so it needs a pointer to reach it. It carries a `Provenance`
+   generic (`HhdmProv` here) and mints that pointer itself: `create(phys)` adds the
+   HHDM offset and forges fresh compiler provenance over the direct map (an opaque
+   asm block), rather than an unsound bare `addr as *mut u8`. 
 3. **`CpuId`** - `current_cpu()`, here `0` for a uniprocessor toy.
 4. **`InterruptControl`** - the magazine's lock is made interrupt-safe with an
    `X86Irq` strategy (`pushfq; cli` to enter, `popfq` to leave). *Scope:* this toy
@@ -58,15 +59,15 @@ from a 128 MiB QEMU guest:
 === frame-alloc toy kernel ===
 HHDM (direct map) offset: 0x18000000000
 managing [0x200000 .. 0x7fe0000)  (125 MiB span, 2 usable region(s))
-  [after init] total 124040 KiB · free 124040 KiB · largest run 1024 KiB
+  [after init] total 124028 KiB · free 124028 KiB · largest run 1024 KiB
 
-allocate_physical(1 frame)  -> 0x27a000
+allocate_physical(1 frame)  -> 0x27b000
 allocate_physical(4 frames) -> 0x27c000
-  [with 5 frames out] total 124040 KiB · free 124020 KiB · largest run 1024 KiB
+  [with 5 frames out] total 124028 KiB · free 124008 KiB · largest run 1024 KiB
 read/write through the frame's direct map: OK
 
 freed both — buddies coalesce back.
-  [after free] total 124040 KiB · free 124040 KiB · largest run 1024 KiB
+  [after free] total 124028 KiB · free 124028 KiB · largest run 1024 KiB
 
 ── DepotAllocator<SummaryBuddyAllocator, …, X86Irq> ──
 alloc 0x4005000 -> free -> alloc 0x4005000
@@ -75,7 +76,7 @@ re-alloc hit the per-CPU cache (lock taken with interrupts off).
 === all checks passed — halting ===
 ```
 
-Note the free-bytes round-trip (`124048 -> 124028 -> 124048`): the buddy coalesces
+Note the free-bytes round-trip (`124028 -> 124008 -> 124028`): the buddy coalesces
 exactly back to baseline. The 4-frame block at `0x27c000` is order-2 aligned, and
 the magazine returns the just-freed frame (`0x4005000`) on re-alloc - a per-CPU
 cache hit with no backend round-trip.

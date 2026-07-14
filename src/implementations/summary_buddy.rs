@@ -1,5 +1,5 @@
 use crate::allocator::PhysRange;
-use crate::{AllocError, InitError, PageSize, PhysicalAllocator, RegionInit};
+use crate::{AllocError, InitError, PageSize, PhysicalAllocator, Provenance, RegionInit};
 use core::marker::PhantomData;
 use core::num::NonZeroUsize;
 use core::ptr;
@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicPtr, AtomicUsize};
 
 /// Number of times the allocator [`SummaryBuddyAllocator`] retries an
 /// allocation that failed with a *spurious* `OutOfMemory` before giving up.
-const SPURIOUS_OOM_RETRIES: usize = 6;
+const SPURIOUS_OOM_RETRIES: usize = 8;
 
 /// Compile-time tuning of the two summary-scan gates.
 ///
@@ -27,7 +27,7 @@ impl GateConfig for DefaultGates {
     const CURSOR_MIN_SUMMARY_WORDS: usize = 128;
 }
 
-/// `ceil(total_frames / 2^k)` — number of blocks at order `k`. Overflow-safe.
+/// `ceil(total_frames / 2^k)` - number of blocks at order `k`. Overflow-safe.
 #[inline(always)]
 const fn blocks_at_order(total_frames: usize, k: usize) -> usize {
     total_frames.div_ceil(1 << k)
@@ -67,7 +67,12 @@ const fn alloc_bitmap_words_for(
 /// pure validation from the infallible mutation so that a rejected `try_init`
 /// never touches allocator state.
 struct InitPlan {
-    /// Total base frames spanned by `[phys_base, phys_base + span_len)`.
+    /// Coordinate origin: `phys_base` rounded **down** to a `max_page` boundary.
+    /// The sub-`max_page` gap `[base_phys, phys_base)` is a phantom prefix - never
+    /// registered as usable, so it stays reserved and costs only bitmap bits.
+    base_phys: usize,
+    /// Total base frames spanned by `[base_phys, phys_base + span_len)`, i.e.
+    /// including the phantom prefix.
     total_frames: usize,
     /// Index into `usable` of the range that hosts the bitmap.
     host_idx: usize,
@@ -81,10 +86,16 @@ struct InitPlan {
 /// `ORDERS` is the number of size classes: order `0` corresponds to the base
 /// frame size (`base.bytes()`), order `ORDERS - 1` to the largest block
 /// (`base.bytes() << (ORDERS - 1)`).
-pub struct SummaryBuddyAllocator<const ORDERS: usize, G: GateConfig = DefaultGates> {
+///
+/// `P` is the [`Provenance`] strategy. Unlike the intrusive backends, this
+/// allocator only touches the managed memory at init - to mint a pointer to the
+/// carved bitmap - and never reaches into the frames it hands out; so `P::create`
+/// is called exactly once, for the bitmap, and `P::destroy` is never needed (the
+/// bitmap is permanent).
+pub struct SummaryBuddyAllocator<const ORDERS: usize, P: Provenance, G: GateConfig = DefaultGates> {
     base_frame: PageSize,
-    /// Largest page size a caller may request. Caps both the allocation size
-    /// and, equivalently, the `phys_base` alignment `init` requires.
+    /// Largest page size a caller may request. Caps the allocation size and,
+    /// equivalently, the boundary `init` rounds `phys_base` down to.
     max_page: PageSize,
     /// Physical base of the entire managed region (including bitmap frames).
     base_phys: AtomicUsize,
@@ -111,16 +122,17 @@ pub struct SummaryBuddyAllocator<const ORDERS: usize, G: GateConfig = DefaultGat
     #[cfg(any(feature = "stats", test))]
     capacity_frames: AtomicUsize,
     _gates: PhantomData<fn() -> G>,
+    _provenance: PhantomData<fn() -> P>,
 }
 
-impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
+impl<const ORDERS: usize, P: Provenance, G: GateConfig> SummaryBuddyAllocator<ORDERS, P, G> {
     /// Create a new, empty allocator with the given base frame size.
     ///
     /// All runtime state is zeroed. Call `init` / `init_region` to finish
     /// initialisation before allocating. `max_page` defaults to the max block
     /// (`base_frame << (ORDERS-1)`), the most conservative choice; use
-    /// [`with_max_page`](Self::with_max_page) to relax the `phys_base` alignment
-    /// `init` requires.
+    /// [`with_max_page`](Self::with_max_page) to shrink the boundary `init` rounds
+    /// `phys_base` down to (a smaller `max_page` shrinks the phantom prefix).
     pub const fn new(base_frame: PageSize) -> Self {
         let max_block = PageSize::from_log2(base_frame.log2() + (ORDERS as u8) - 1);
         Self::with_max_page(base_frame, max_block)
@@ -128,8 +140,8 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
 
     /// Like [`new`](Self::new) but pins `max_page`, the largest page a caller may
     /// request. It caps allocations (`ps > max_page` -> `InvalidPageSize`) and,
-    /// equivalently, the `phys_base` alignment `init` requires — the two are the
-    /// same bound. Must lie in `base_frame ..= base_frame << (ORDERS-1)`.
+    /// equivalently, sets the boundary `init` rounds `phys_base` down to - the two
+    /// are the same bound. Must lie in `base_frame ..= base_frame << (ORDERS-1)`.
     pub const fn with_max_page(base_frame: PageSize, max_page: PageSize) -> Self {
         assert!(ORDERS > 0, "ORDERS must be > 0");
         assert!(
@@ -164,20 +176,8 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
             #[cfg(any(feature = "stats", test))]
             capacity_frames: AtomicUsize::new(0),
             _gates: PhantomData,
+            _provenance: PhantomData,
         }
-    }
-
-    /// Coordinate origin and span for real RAM whose base isn't `max_page`-aligned.
-    ///
-    /// Rounds the origin **down** to a `max_page` boundary so `init`'s alignment
-    /// holds; the gap `[phys_base, real_base)` is a phantom prefix — left out of
-    /// `usable`, never handed out (cost: bitmap only, `< max_page`). Returns
-    /// `(phys_base, span_len)`; pass `[PhysRange { base: real_base, len: real_len }]`
-    /// as `usable` and a `virt_base` for `phys_base` (not `real_base`). Empty
-    /// prefix when `real_base` is already `max_page`-aligned.
-    pub const fn phantom_origin(&self, real_base: usize, real_len: usize) -> (usize, usize) {
-        let phys_base = self.max_page.align_down(real_base);
-        (phys_base, real_base - phys_base + real_len)
     }
 
     /// Pure validation behind [`RegionInit::try_init`](RegionInit::try_init):
@@ -187,18 +187,19 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
     ///
     /// The bitmap is carved from the first usable range large enough to hold it;
     /// the remainder of that range stays allocatable. Holes between usable ranges
-    /// stay reserved. `phys_base` is a pure coordinate origin: it must be
-    /// max-block-aligned but need not itself be usable RAM.
+    /// stay reserved. `phys_base` is a pure coordinate origin and need not itself
+    /// be usable RAM; it must be base-frame aligned but need **not** be
+    /// `max_page`-aligned - init rounds it down to a `max_page` boundary internally
+    /// (so a handed-out page is still naturally aligned) and reserves the
+    /// sub-`max_page` phantom prefix, which costs only bitmap bits.
     ///
     /// # Errors
     ///
     /// See [`RegionInit::try_init`](RegionInit::try_init). This implementation
-    /// reports the stronger `max_page` alignment on `phys_base` and the
-    /// [`AtomicUsize`] alignment on `virt_base` via [`InitError::Misaligned`].
+    /// reports base-frame misalignment of `phys_base` via [`InitError::Misaligned`].
     fn validate(
         &self,
         phys_base: usize,
-        virt_base: *mut u8,
         span_len: usize,
         usable: &[PhysRange],
     ) -> Result<InitPlan, InitError> {
@@ -211,28 +212,27 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
         if span_len == 0 || !span_len.is_multiple_of(frame_bytes) {
             return Err(InitError::InvalidSpan);
         }
-        let total_frames = span_len / frame_bytes;
 
         if !phys_base.is_multiple_of(frame_bytes) {
             return Err(InitError::Misaligned {
                 required: frame_bytes,
             });
         }
-        // `phys_base` aligned to max_page so a returned page (≤ max_page) is
-        // naturally aligned per the PhysicalAllocator contract.
-        if !phys_base.is_multiple_of(self.max_page.bytes()) {
-            return Err(InitError::Misaligned {
-                required: self.max_page.bytes(),
-            });
-        }
-        if virt_base.align_offset(align_of::<AtomicUsize>()) != 0 {
-            return Err(InitError::Misaligned {
-                required: align_of::<AtomicUsize>(),
-            });
-        }
 
+        // Round the coordinate origin down to a `max_page` boundary so a returned
+        // page (≤ max_page) is naturally aligned per the PhysicalAllocator
+        // contract. The gap `[base_phys, phys_base)` is a phantom prefix: it is
+        // never registered as usable, so it stays reserved and only enlarges the
+        // bitmap by the frames it spans. `base_phys` ≤ `phys_base`, both
+        // frame-aligned, so `prefix_frames` is exact.
+        let base_phys = self.max_page.align_down(phys_base);
+        let prefix_frames = (phys_base - base_phys) / frame_bytes;
+        let total_frames = prefix_frames + span_len / frame_bytes;
+
+        // Usable ranges live at or above the real `phys_base`; the phantom prefix
+        // below it is never usable.
         let span_end = phys_base
-            .checked_add(total_frames * frame_bytes)
+            .checked_add(span_len)
             .ok_or(InitError::InvalidSpan)?;
         let mut prev_end = phys_base;
         for (index, r) in usable.iter().enumerate() {
@@ -265,6 +265,7 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
             .ok_or(InitError::MetadataWontFit { required_bytes })?;
 
         Ok(InitPlan {
+            base_phys,
             total_frames,
             host_idx,
             reserved_frames: reserved,
@@ -278,20 +279,14 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
     /// # Safety
     ///
     /// `plan` must have come from [`validate`](Self::validate) with the same
-    /// `phys_base`/`virt_base`/`usable`. `virt_base` must carry valid provenance
-    /// over the span and point to ≥ `total_frames * frame_bytes` exclusively-owned
-    /// bytes; call once, single-threaded. The allocator must be published to
-    /// other threads with a happens-before edge (thread spawn, mutex, or a
-    /// Release store / Acquire load of a ready flag) before any concurrent use.
-    unsafe fn commit(
-        &self,
-        phys_base: usize,
-        virt_base: *mut u8,
-        usable: &[PhysRange],
-        plan: InitPlan,
-    ) {
+    /// `usable`. The host usable range must be exclusively owned and reachable
+    /// through `P::create`; call once, single-threaded. The allocator must be
+    /// published to other threads with a happens-before edge (thread spawn, mutex,
+    /// or a Release store / Acquire load of a ready flag) before any concurrent use.
+    unsafe fn commit(&self, usable: &[PhysRange], plan: InitPlan) {
         let frame_bytes = self.base_frame.bytes();
         let InitPlan {
+            base_phys,
             total_frames,
             host_idx,
             reserved_frames: reserved,
@@ -299,11 +294,14 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
         let reserved_bytes = reserved * frame_bytes;
 
         let bitmap_phys = usable[host_idx].base;
-        // SAFETY: `bitmap_phys` is in-span, so the offset is within the mapping.
-        let bitmap_virt = unsafe { virt_base.add(bitmap_phys - phys_base) };
+        // Create provenance for the carved bitmap.
+        // SAFETY: `bitmap_phys` is the base of the validated host range, which the
+        // caller guarantees is exclusively owned and reachable through `P::create`.
+        let bitmap_virt = unsafe { P::create(bitmap_phys) }.as_ptr();
 
         // Zero the bitmap:
-        // SAFETY: the host range holds ≥ `reserved` frames within virt_base's mapping.
+        // SAFETY: `bitmap_virt` carries provenance over the whole host run, which
+        // holds ≥ `reserved` frames.
         unsafe { ptr::write_bytes(bitmap_virt, 0, reserved_bytes) };
 
         // Initialise lookup metadata.
@@ -331,7 +329,7 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
             "bitmap layout size mismatch"
         );
 
-        self.base_phys.store(phys_base, Relaxed);
+        self.base_phys.store(base_phys, Relaxed);
         self.total_frames.store(total_frames, Relaxed);
         self.bitmap.store(bitmap_virt, Relaxed);
 
@@ -567,7 +565,7 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
             let cell = unsafe { &*bitmap_base.add(word_idx) };
 
             if k + 1 == ORDERS {
-                // Top order — no further merge possible.
+                // Top order - no further merge possible.
                 self.free_counts[k].fetch_add(1, Relaxed);
                 let prev = cell.fetch_or(1usize << i_bit, Release);
                 debug_assert!(
@@ -583,7 +581,7 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
             loop {
                 let old = cell.load(Acquire);
                 if (old >> j_bit) & 1 == 1 {
-                    // Buddy appears free — consume it.
+                    // Buddy appears free - consume it.
                     let new = old & !(1usize << j_bit);
                     if cell
                         .compare_exchange_weak(old, new, AcqRel, Acquire)
@@ -594,7 +592,7 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
                         break; // ascend
                     }
                 } else {
-                    // Buddy allocated — mark this block free.
+                    // Buddy allocated - mark this block free.
                     debug_assert!(
                         (old >> i_bit) & 1 == 0,
                         "double-free: order-{k} block already marked free"
@@ -834,11 +832,11 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
     ///
     /// Asserts the invariants the split/merge machinery is responsible for:
     ///
-    /// * **valid bits** — every set bit is a real block index, never a stray bit
+    /// * **valid bits** - every set bit is a real block index, never a stray bit
     ///   in the padding tail of an order's last word;
-    /// * **merge completeness** — no block and its buddy are both free at the same
+    /// * **merge completeness** - no block and its buddy are both free at the same
     ///   order; they must have coalesced into the parent.
-    /// * **no overlap** — expanded to byte intervals, free blocks across all
+    /// * **no overlap** - expanded to byte intervals, free blocks across all
     ///   orders are pairwise disjoint (catches a sub-block aliased inside a larger
     ///   free block);
     /// * the free total never exceeds the allocatable capacity.
@@ -1037,18 +1035,19 @@ impl<const ORDERS: usize, G: GateConfig> SummaryBuddyAllocator<ORDERS, G> {
     }
 }
 
-unsafe impl<const ORDERS: usize, G: GateConfig> RegionInit for SummaryBuddyAllocator<ORDERS, G> {
+unsafe impl<const ORDERS: usize, P: Provenance, G: GateConfig> RegionInit
+    for SummaryBuddyAllocator<ORDERS, P, G>
+{
     unsafe fn try_init(
         &self,
         phys_base: usize,
-        virt_base: *mut u8,
         span_len: usize,
         usable: &[PhysRange],
     ) -> Result<(), InitError> {
-        let plan = self.validate(phys_base, virt_base, span_len, usable)?;
+        let plan = self.validate(phys_base, span_len, usable)?;
         // SAFETY: `plan` came from `validate` with these same arguments; the
         // caller upholds the trait-level provenance/ownership/once contract.
-        unsafe { self.commit(phys_base, virt_base, usable, plan) };
+        unsafe { self.commit(usable, plan) };
         Ok(())
     }
 
@@ -1057,8 +1056,8 @@ unsafe impl<const ORDERS: usize, G: GateConfig> RegionInit for SummaryBuddyAlloc
     }
 }
 
-unsafe impl<const ORDERS: usize, G: GateConfig> PhysicalAllocator
-    for SummaryBuddyAllocator<ORDERS, G>
+unsafe impl<const ORDERS: usize, P: Provenance, G: GateConfig> PhysicalAllocator
+    for SummaryBuddyAllocator<ORDERS, P, G>
 {
     #[inline]
     fn allocate_physical(&self, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError> {
@@ -1072,8 +1071,8 @@ unsafe impl<const ORDERS: usize, G: GateConfig> PhysicalAllocator
 }
 
 #[cfg(any(feature = "stats", test))]
-impl<const ORDERS: usize, G: GateConfig> crate::AllocatorStats
-    for SummaryBuddyAllocator<ORDERS, G>
+impl<const ORDERS: usize, P: Provenance, G: GateConfig> crate::AllocatorStats
+    for SummaryBuddyAllocator<ORDERS, P, G>
 {
     fn total_bytes(&self) -> usize {
         self.capacity_frames.load(Relaxed) * self.base_frame.bytes()

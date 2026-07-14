@@ -57,7 +57,7 @@ impl SpuriousProbe for ListBuddyAllocator<ORDERS, TestProvenance> {
     }
 }
 
-impl SpuriousProbe for BitmapBuddyAllocator<ORDERS> {
+impl SpuriousProbe for BitmapBuddyAllocator<ORDERS, TestProvenance> {
     fn alloc0(&self) -> Result<usize, AllocError> {
         self.alloc_single_shot(BASE, n(1))
     }
@@ -66,7 +66,7 @@ impl SpuriousProbe for BitmapBuddyAllocator<ORDERS> {
     }
 }
 
-impl SpuriousProbe for SummaryBuddyAllocator<ORDERS> {
+impl SpuriousProbe for SummaryBuddyAllocator<ORDERS, TestProvenance> {
     fn alloc0(&self) -> Result<usize, AllocError> {
         self.alloc_single_shot(BASE, n(1))
     }
@@ -81,7 +81,7 @@ fn make_free_list(n_alloc: usize) -> (Arc<dyn SpuriousProbe>, usize, OwnedRegion
     let bytes = n_alloc * BASE.bytes();
     let region = OwnedRegion::new(bytes, max_block());
     let alloc = FreeListAllocator::<TestProvenance>::new(BASE);
-    unsafe { alloc.init_region(region.addr(), region.addr() as *mut u8, bytes) };
+    unsafe { alloc.init_region(region.addr(), bytes) };
     (Arc::new(alloc), n_alloc, region)
 }
 
@@ -89,7 +89,7 @@ fn make_list_buddy(n_alloc: usize) -> (Arc<dyn SpuriousProbe>, usize, OwnedRegio
     let bytes = n_alloc * BASE.bytes();
     let region = OwnedRegion::new(bytes, max_block());
     let alloc = ListBuddyAllocator::<ORDERS, TestProvenance>::new(BASE);
-    unsafe { alloc.init_region(region.addr(), region.addr() as *mut u8, bytes) };
+    unsafe { alloc.init_region(region.addr(), bytes) };
     (Arc::new(alloc), n_alloc, region)
 }
 
@@ -100,11 +100,10 @@ fn make_bitmap_buddy(n_alloc: usize) -> (Arc<dyn SpuriousProbe>, usize, OwnedReg
     let mut total = n_alloc + 1;
     loop {
         let region = OwnedRegion::new(total * BASE.bytes(), max_block());
-        let alloc = BitmapBuddyAllocator::<ORDERS>::new(BASE);
+        let alloc = BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE);
         unsafe {
             alloc.init_region(
                 region.addr(),
-                region.addr() as *mut u8,
                 total * BASE.bytes(),
             );
         }
@@ -123,11 +122,10 @@ fn make_summary_buddy(n_alloc: usize) -> (Arc<dyn SpuriousProbe>, usize, OwnedRe
     let mut total = n_alloc + 1;
     loop {
         let region = OwnedRegion::new(total * BASE.bytes(), max_block());
-        let alloc = SummaryBuddyAllocator::<ORDERS>::new(BASE);
+        let alloc = SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(BASE);
         unsafe {
             alloc.init_region(
                 region.addr(),
-                region.addr() as *mut u8,
                 total * BASE.bytes(),
             );
         }

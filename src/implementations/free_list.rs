@@ -493,9 +493,6 @@ unsafe impl<P: Provenance, I: InterruptControl> RegionInit for FreeListAllocator
     unsafe fn try_init(
         &self,
         phys_base: usize,
-        // Provenance is sourced per-frame from `P::create`, so the mapping
-        // pointer is unused.
-        _virt_base: *mut u8,
         span_len: usize,
         usable: &[PhysRange],
     ) -> Result<(), InitError> {

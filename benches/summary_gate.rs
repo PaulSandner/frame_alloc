@@ -53,7 +53,7 @@ mod harness;
 mod micro;
 #[path = "common/stats.rs"]
 mod stats;
-use harness::{Region, n};
+use harness::{IdentityProv, Region, n};
 use micro::{BASE, BASE_BYTES, Placement, WORD_BITS, leave_one_free_at, round_trip};
 
 const ORDERS: usize = 4;
@@ -89,13 +89,13 @@ impl GateConfig for CursorOff {
 
 /// Build an allocator over a `total_frames` pool and `init` it. The pool is a
 /// `MAP_NORESERVE` mapping with **no prefault**.
-fn build<G: GateConfig>(total_frames: usize) -> (Region, SummaryBuddyAllocator<ORDERS, G>) {
+fn build<G: GateConfig>(total_frames: usize) -> (Region, SummaryBuddyAllocator<ORDERS, IdentityProv, G>) {
     let bytes = total_frames * BASE_BYTES;
     let align = BASE_BYTES << (ORDERS - 1); // max-block alignment
     let region = Region::new_sparse(bytes, align);
-    let a = SummaryBuddyAllocator::<ORDERS, G>::new(BASE);
+    let a = SummaryBuddyAllocator::<ORDERS, IdentityProv, G>::new(BASE);
     // SAFETY: identity-mapped, exclusively-owned, max-block-aligned pool.
-    unsafe { a.init_region(region.addr(), region.ptr(), bytes) };
+    unsafe { a.init_region(region.addr(), bytes) };
     (region, a)
 }
 

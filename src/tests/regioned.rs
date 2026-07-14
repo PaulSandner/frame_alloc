@@ -7,7 +7,7 @@
 extern crate std;
 
 use crate::strategies::cpu_id::NoCpuId;
-use crate::tests::common::{N1, OwnedRegion};
+use crate::tests::common::{N1, OwnedRegion, TestProvenance};
 use crate::{
     AllocError, AllocatorStats, BitmapBuddyAllocator, CpuId, InitError, PageSize, PhysRange,
     PhysicalAllocator, RegionedAllocator,
@@ -39,29 +39,28 @@ impl CpuId for TestCpuId {
     }
 }
 
-type Regioned = RegionedAllocator<REGIONS, BitmapBuddyAllocator<ORDERS>, TestCpuId>;
+type Regioned = RegionedAllocator<REGIONS, BitmapBuddyAllocator<ORDERS, TestProvenance>, TestCpuId>;
 
 /// Build a 2-region allocator over two *disjoint* heap spans of `frames` frames
 /// each, with the CPU selector `S`.
 fn pool_with<S>(
     frames: usize,
 ) -> (
-    RegionedAllocator<REGIONS, BitmapBuddyAllocator<ORDERS>, S>,
+    RegionedAllocator<REGIONS, BitmapBuddyAllocator<ORDERS, TestProvenance>, S>,
     OwnedRegion,
     OwnedRegion,
 ) {
     let bytes = frames * BASE.bytes();
     let r0 = OwnedRegion::new(bytes, max_block());
     let r1 = OwnedRegion::new(bytes, max_block());
-    let alloc: RegionedAllocator<REGIONS, BitmapBuddyAllocator<ORDERS>, S> = RegionedAllocator::new(
+    let alloc: RegionedAllocator<REGIONS, BitmapBuddyAllocator<ORDERS, TestProvenance>, S> = RegionedAllocator::new(
         BASE,
-        [const { BitmapBuddyAllocator::<ORDERS>::new(BASE) }; REGIONS],
+        [const { BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE) }; REGIONS],
     );
     unsafe {
         alloc.init_at(
             0,
             r0.addr(),
-            r0.addr() as *mut u8,
             bytes,
             &[PhysRange {
                 base: r0.addr(),
@@ -71,7 +70,6 @@ fn pool_with<S>(
         alloc.init_at(
             1,
             r1.addr(),
-            r1.addr() as *mut u8,
             bytes,
             &[PhysRange {
                 base: r1.addr(),
@@ -89,7 +87,7 @@ fn pool(frames: usize) -> (Regioned, OwnedRegion, OwnedRegion) {
 // `new` must be `const fn`.
 static _STATIC_REGIONED: Regioned = RegionedAllocator::new(
     BASE,
-    [const { BitmapBuddyAllocator::<ORDERS>::new(BASE) }; REGIONS],
+    [const { BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE) }; REGIONS],
 );
 
 #[test]
@@ -310,13 +308,12 @@ fn add_usable_routes_to_owning_region() {
     let r1 = OwnedRegion::new(bytes, max_block());
     let alloc: Regioned = RegionedAllocator::new(
         BASE,
-        [const { BitmapBuddyAllocator::<ORDERS>::new(BASE) }; REGIONS],
+        [const { BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE) }; REGIONS],
     );
     unsafe {
         alloc.init_at(
             0,
             r0.addr(),
-            r0.addr() as *mut u8,
             bytes,
             &[PhysRange {
                 base: r0.addr(),
@@ -326,7 +323,6 @@ fn add_usable_routes_to_owning_region() {
         alloc.init_at(
             1,
             r1.addr(),
-            r1.addr() as *mut u8,
             bytes,
             &[PhysRange {
                 base: r1.addr(),
@@ -399,7 +395,7 @@ fn init_at_double_init_errors() {
     let r = OwnedRegion::new(bytes, max_block());
     let alloc: Regioned = RegionedAllocator::new(
         BASE,
-        [const { BitmapBuddyAllocator::<ORDERS>::new(BASE) }; REGIONS],
+        [const { BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE) }; REGIONS],
     );
     let usable = [PhysRange {
         base: r.addr(),
@@ -407,9 +403,9 @@ fn init_at_double_init_errors() {
     }];
     unsafe {
         alloc
-            .try_init_at(0, r.addr(), r.addr() as *mut u8, bytes, &usable)
+            .try_init_at(0, r.addr(), bytes, &usable)
             .expect("first init");
-        let e = alloc.try_init_at(0, r.addr(), r.addr() as *mut u8, bytes, &usable);
+        let e = alloc.try_init_at(0, r.addr(), bytes, &usable);
         assert_eq!(e, Err(InitError::AlreadyInitialized));
     }
 }
@@ -420,14 +416,13 @@ fn init_at_overlapping_spans_errors() {
     let r = OwnedRegion::new(bytes, max_block());
     let alloc: Regioned = RegionedAllocator::new(
         BASE,
-        [const { BitmapBuddyAllocator::<ORDERS>::new(BASE) }; REGIONS],
+        [const { BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE) }; REGIONS],
     );
     unsafe {
         alloc
             .try_init_at(
                 0,
                 r.addr(),
-                r.addr() as *mut u8,
                 bytes,
                 &[PhysRange {
                     base: r.addr(),
@@ -439,7 +434,6 @@ fn init_at_overlapping_spans_errors() {
         let e = alloc.try_init_at(
             1,
             r.addr(),
-            r.addr() as *mut u8,
             bytes,
             &[PhysRange {
                 base: r.addr(),
@@ -453,7 +447,7 @@ fn init_at_overlapping_spans_errors() {
 #[test]
 #[should_panic(expected = "REGIONS must be > 0")]
 fn zero_regions_panics() {
-    let _ = RegionedAllocator::<0, BitmapBuddyAllocator<ORDERS>, TestCpuId>::new(BASE, []);
+    let _ = RegionedAllocator::<0, BitmapBuddyAllocator<ORDERS, TestProvenance>, TestCpuId>::new(BASE, []);
 }
 
 #[test]
@@ -463,13 +457,12 @@ fn init_at_out_of_range_panics() {
     let r = OwnedRegion::new(bytes, max_block());
     let alloc: Regioned = RegionedAllocator::new(
         BASE,
-        [const { BitmapBuddyAllocator::<ORDERS>::new(BASE) }; REGIONS],
+        [const { BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE) }; REGIONS],
     );
     unsafe {
         alloc.init_at(
             REGIONS,
             r.addr(),
-            r.addr() as *mut u8,
             bytes,
             &[PhysRange {
                 base: r.addr(),
@@ -484,9 +477,9 @@ fn init_at_zero_span_errors() {
     let r = OwnedRegion::new(32 * BASE.bytes(), max_block());
     let alloc: Regioned = RegionedAllocator::new(
         BASE,
-        [const { BitmapBuddyAllocator::<ORDERS>::new(BASE) }; REGIONS],
+        [const { BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE) }; REGIONS],
     );
-    let e = unsafe { alloc.try_init_at(0, r.addr(), r.addr() as *mut u8, 0, &[]) };
+    let e = unsafe { alloc.try_init_at(0, r.addr(), 0, &[]) };
     assert_eq!(e, Err(InitError::InvalidSpan));
     // The failed attempt left region 0 uninitialised and retryable.
     assert_eq!(alloc.region_bounds(0), (0, 0));
@@ -497,10 +490,10 @@ fn init_at_unaligned_span_errors() {
     let r = OwnedRegion::new(32 * BASE.bytes(), max_block());
     let alloc: Regioned = RegionedAllocator::new(
         BASE,
-        [const { BitmapBuddyAllocator::<ORDERS>::new(BASE) }; REGIONS],
+        [const { BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE) }; REGIONS],
     );
     // One byte past a whole number of base frames.
-    let e = unsafe { alloc.try_init_at(0, r.addr(), r.addr() as *mut u8, BASE.bytes() + 1, &[]) };
+    let e = unsafe { alloc.try_init_at(0, r.addr(), BASE.bytes() + 1, &[]) };
     assert_eq!(e, Err(InitError::InvalidSpan));
 }
 
@@ -509,13 +502,12 @@ fn init_at_unaligned_base_errors() {
     let r = OwnedRegion::new(32 * BASE.bytes(), max_block());
     let alloc: Regioned = RegionedAllocator::new(
         BASE,
-        [const { BitmapBuddyAllocator::<ORDERS>::new(BASE) }; REGIONS],
+        [const { BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE) }; REGIONS],
     );
     let e = unsafe {
         alloc.try_init_at(
             0,
             r.addr() + 1,
-            r.addr() as *mut u8,
             BASE.bytes(),
             &[PhysRange {
                 base: r.addr() + 1,
@@ -539,7 +531,7 @@ fn init_at_err_leaves_region_retryable() {
     let r = OwnedRegion::new(bytes, max_block());
     let alloc: Regioned = RegionedAllocator::new(
         BASE,
-        [const { BitmapBuddyAllocator::<ORDERS>::new(BASE) }; REGIONS],
+        [const { BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE) }; REGIONS],
     );
     let usable = [PhysRange {
         base: r.addr(),
@@ -547,12 +539,12 @@ fn init_at_err_leaves_region_retryable() {
     }];
 
     // Misaligned span_len rejects before the region records any bounds.
-    let bad = unsafe { alloc.try_init_at(0, r.addr(), r.addr() as *mut u8, bytes + 1, &usable) };
+    let bad = unsafe { alloc.try_init_at(0, r.addr(), bytes + 1, &usable) };
     assert_eq!(bad, Err(InitError::InvalidSpan));
     assert_eq!(alloc.region_bounds(0), (0, 0));
 
     // Corrected retry over the same region index succeeds.
-    let ok = unsafe { alloc.try_init_at(0, r.addr(), r.addr() as *mut u8, bytes, &usable) };
+    let ok = unsafe { alloc.try_init_at(0, r.addr(), bytes, &usable) };
     assert_eq!(ok, Ok(()));
     assert_eq!(alloc.region_bounds(0), (r.addr(), r.addr() + bytes));
     assert!(alloc.alloc_in_region(0, BASE, N1).is_ok());

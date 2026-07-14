@@ -66,8 +66,8 @@ const ORDERS_SCAN: usize = 4;
 const ORDERS_DEPTH: usize = 10;
 const DEPTH_BLOCK: usize = 1 << (ORDERS_DEPTH - 1);
 
-type Bitmap<const O: usize> = BitmapBuddyAllocator<O>;
-type Summary<const O: usize> = SummaryBuddyAllocator<O>;
+type Bitmap<const O: usize> = BitmapBuddyAllocator<O, IdentityProv>;
+type Summary<const O: usize> = SummaryBuddyAllocator<O, IdentityProv>;
 type List<const O: usize> = ListBuddyAllocator<O, IdentityProv>;
 type Flist = FreeListAllocator<IdentityProv>;
 
@@ -89,7 +89,7 @@ fn region_for(frames: usize, orders: usize, sparse: bool) -> Region {
 
 fn init_over<A: RegionInit>(a: &A, r: &Region) {
     // SAFETY: identity-mapped, exclusively-owned, max-block-aligned pool.
-    unsafe { a.init_region(r.addr(), r.ptr(), r.len()) };
+    unsafe { a.init_region(r.addr(), r.len()) };
 }
 
 /// L1-word widths for the bitmap-based bases.

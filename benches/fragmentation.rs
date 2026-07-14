@@ -86,8 +86,8 @@ mod imp {
     /// Fixed seed for the deterministic churn that builds the fragmented state.
     const CHURN_SEED: u64 = 0xA11C;
 
-    type Bitmap = BitmapBuddyAllocator<ORDERS>;
-    type Summary = SummaryBuddyAllocator<ORDERS>;
+    type Bitmap = BitmapBuddyAllocator<ORDERS, IdentityProv>;
+    type Summary = SummaryBuddyAllocator<ORDERS, IdentityProv>;
     type List = ListBuddyAllocator<ORDERS, IdentityProv, NoInterruptControl>;
     type Flist = FreeListAllocator<IdentityProv, NoInterruptControl>;
 

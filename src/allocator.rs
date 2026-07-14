@@ -20,7 +20,7 @@ pub enum AllocError {
 pub enum InitError {
     /// init already completed successfully.
     AlreadyInitialized,
-    /// `phys_base` or `virt_base` fails the implementation's alignment requirement.
+    /// `phys_base` fails the implementation's alignment requirement.
     Misaligned {
         /// The alignment, in bytes, that was required but not met.
         required: usize,
@@ -103,7 +103,8 @@ impl core::fmt::Display for InitError {
 pub unsafe trait PhysicalAllocator {
     /// Allocate `count` contiguous frames of size `ps`.
     ///
-    /// Returns the **physical** base address on success.
+    /// Returns the **physical** base address on success. When called on an
+    /// uninitialised allocator it returns [`AllocError::OutOfMemory`].
     ///
     /// # Errors
     ///
@@ -148,14 +149,10 @@ pub struct PhysRange {
 /// caller's responsibility (violating any of them is undefined behaviour, not an
 /// [`InitError`]):
 ///
-/// * `phys_base` must be aligned to the allocator's base frame size - but see the
-///   note below; this is checked and reported as [`InitError::Misaligned`] rather
-///   than assumed. It does **not** need itself to be usable RAM.
-/// * `virt_base` is the virtual address of `phys_base` and must point to at
-///   least `span_len` exclusively-owned bytes spanning the whole window.
-/// * `virt_base` must carry valid compiler provenance over the span.
-///   Establish provenance once, exactly as [`Provenance::create`](crate::Provenance::create)
-///   does for individual frames.
+/// * Backends reach the managed memory through a [`Provenance`](crate::Provenance)
+///   strategy of their own, minting pointers from the physical addresses they are
+///   given; the caller supplies no mapping pointer. Each backend's `Provenance`
+///   `# Safety` contract states what it requires of that mapping.
 /// * Each `usable` range's memory must be exclusively owned and not aliased while
 ///   registered.
 /// * Must be called single-threaded, and the allocator must be published to
@@ -168,8 +165,8 @@ pub struct PhysRange {
 /// [`InitError`] for the full list; in summary `try_init` returns:
 ///
 /// * [`InitError::AlreadyInitialized`] if a previous call already succeeded;
-/// * [`InitError::Misaligned`] if `phys_base` or `virt_base` fails an alignment
-///   requirement;
+/// * [`InitError::Misaligned`] if `phys_base` is not base-frame aligned (it need
+///   not itself be usable RAM);
 /// * [`InitError::InvalidSpan`] if `span_len` is zero, not a base-frame multiple,
 ///   or overflows the address space;
 /// * [`InitError::InvalidUsable`] if any `usable` range is empty, misaligned, out
@@ -181,12 +178,6 @@ pub struct PhysRange {
 /// implementations may reject it with [`InitError::MetadataWontFit`]: an allocator
 /// that keeps its metadata inside the managed pool needs enough usable RAM to host
 /// that metadata.
-///
-/// Individual implementations may impose **stronger** alignment requirements on
-/// `phys_base` or `virt_base`. Such requirements are documented by the
-/// implementation and reported through [`InitError::Misaligned`], whose `required`
-/// field carries the alignment that was needed - so generic code can react instead
-/// of panicking.
 pub unsafe trait RegionInit {
     /// Configure metadata over `[phys_base, phys_base + span_len)` and mark only
     /// the `usable` ranges free. Holes stay reserved.
@@ -206,7 +197,6 @@ pub unsafe trait RegionInit {
     unsafe fn try_init(
         &self,
         phys_base: usize,
-        virt_base: *mut u8,
         span_len: usize,
         usable: &[PhysRange],
     ) -> Result<(), InitError>;
@@ -231,15 +221,9 @@ pub unsafe trait RegionInit {
     /// # Panics
     ///
     /// Panics if [`try_init`](RegionInit::try_init) returns an [`InitError`].
-    unsafe fn init(
-        &self,
-        phys_base: usize,
-        virt_base: *mut u8,
-        span_len: usize,
-        usable: &[PhysRange],
-    ) {
+    unsafe fn init(&self, phys_base: usize, span_len: usize, usable: &[PhysRange]) {
         // SAFETY: forwarded under the caller's trait-level guarantees.
-        match unsafe { self.try_init(phys_base, virt_base, span_len, usable) } {
+        match unsafe { self.try_init(phys_base, span_len, usable) } {
             Ok(()) => {}
             Err(e) => panic!("RegionInit::init failed: {e:?}"),
         }
@@ -255,19 +239,14 @@ pub unsafe trait RegionInit {
     /// # Safety
     ///
     /// See the trait-level safety documentation; the whole region is `usable`.
-    unsafe fn try_init_region(
-        &self,
-        phys_base: usize,
-        virt_base: *mut u8,
-        len: usize,
-    ) -> Result<(), InitError> {
+    unsafe fn try_init_region(&self, phys_base: usize, len: usize) -> Result<(), InitError> {
         let all = [PhysRange {
             base: phys_base,
             len,
         }];
         // SAFETY: forwarded under the caller's trait-level guarantees; the single
         // range covers the whole span and trivially satisfies the slice preconditions.
-        unsafe { self.try_init(phys_base, virt_base, len, &all) }
+        unsafe { self.try_init(phys_base, len, &all) }
     }
 
     /// As [`try_init_region`](RegionInit::try_init_region) but panic on error.
@@ -279,14 +258,14 @@ pub unsafe trait RegionInit {
     /// # Panics
     ///
     /// Panics if initialisation returns an [`InitError`].
-    unsafe fn init_region(&self, phys_base: usize, virt_base: *mut u8, len: usize) {
+    unsafe fn init_region(&self, phys_base: usize, len: usize) {
         let all = [PhysRange {
             base: phys_base,
             len,
         }];
         // SAFETY: forwarded under the caller's trait-level guarantees; the single
         // range covers the whole span and trivially satisfies the slice preconditions.
-        unsafe { self.init(phys_base, virt_base, len, &all) };
+        unsafe { self.init(phys_base, len, &all) };
     }
 }
 

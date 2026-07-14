@@ -414,7 +414,7 @@ pub fn build_in_pool<A: RegionInit>(
 ) -> (A, Region) {
     let r = mk_region(region_bytes, committed);
     let a = make();
-    unsafe { a.init_region(r.addr(), r.ptr(), region_bytes) };
+    unsafe { a.init_region(r.addr(), region_bytes) };
     if !committed && buddy {
         prefault(r.ptr(), bitmap_prefault_bytes(pool, region_bytes));
     }
@@ -467,15 +467,17 @@ pub trait FreeByOrder {
 }
 
 #[cfg(feature = "stats")]
-impl<const ORDERS: usize> FreeByOrder for frame_alloc::BitmapBuddyAllocator<ORDERS> {
+impl<const ORDERS: usize, P: frame_alloc::Provenance> FreeByOrder
+    for frame_alloc::BitmapBuddyAllocator<ORDERS, P>
+{
     fn free_by_order(&self) -> Vec<usize> {
         self.free_stats().to_vec()
     }
 }
 
 #[cfg(feature = "stats")]
-impl<const ORDERS: usize, G: frame_alloc::GateConfig> FreeByOrder
-    for frame_alloc::SummaryBuddyAllocator<ORDERS, G>
+impl<const ORDERS: usize, P: frame_alloc::Provenance, G: frame_alloc::GateConfig> FreeByOrder
+    for frame_alloc::SummaryBuddyAllocator<ORDERS, P, G>
 {
     fn free_by_order(&self) -> Vec<usize> {
         self.free_stats().to_vec()
