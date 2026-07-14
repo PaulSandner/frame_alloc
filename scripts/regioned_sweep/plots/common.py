@@ -622,7 +622,11 @@ def operating_points(rows, machine):
         and r.get("flow") not in (None, "")
         and r.get("util_peak_pct") is not None
     }
-    mix_order = {m: i for i, m in enumerate(("base", "kernel", "huge"))}
+    mix_order = {
+        m: i for i, m in enumerate(
+            ("base", "multi", "kernel", "huge", "huge-heavy")
+        )
+    }
     flow_order = {"symmetric": 0, "directional": 1}
     return sorted(points, key=lambda p: (mix_order.get(p[0], 99),
                                          float(p[1]),

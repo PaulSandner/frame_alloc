@@ -11,12 +11,19 @@ use std::time::{Duration, Instant};
 pub const BASE: PageSize = PageSize::from_log2(12); // 4 KiB base frame
 pub const LARGE: PageSize = PageSize::from_log2(21); // 2 MiB huge page
 pub const BASE_BYTES: usize = 1 << 12;
-pub const ORDERS: usize = 10; // order 9 = 4 KiB << 9 = 2 MiB (one huge page)
-pub const HUGE_FRAMES: usize = 1 << (ORDERS - 1); // 512 base frames per 2 MiB page
+
+/// Buddy order (in base-frame units) of the largest *requestable* page (2 MiB).
+pub const HUGE_ORDER: usize = (LARGE.log2() - BASE.log2()) as usize; // 9
+pub const HUGE_FRAMES: usize = 1 << HUGE_ORDER; // 512 base frames per 2 MiB page
 pub const HUGE_BYTES: usize = HUGE_FRAMES * BASE_BYTES; // 2 MiB, one huge page
 
-/// Buddy order (in base-frame units) of the largest *requestable* page.
-pub const HUGE_ORDER: usize = (LARGE.log2() - BASE.log2()) as usize;
+/// Extra buddy orders kept *above* `HUGE_ORDER`. With headroom the 2 MiB page is
+/// an *interior* buddy order.
+pub const HUGE_HEADROOM: usize = 1;
+/// Buddy size classes: order `0` = one base frame, order `ORDERS - 1` = the max
+/// block (`BASE_BYTES << (ORDERS - 1)` = 8 MiB). Decoupled from `HUGE_ORDER` so
+/// the huge page is not pinned to the top order.
+pub const ORDERS: usize = HUGE_ORDER + 1 + HUGE_HEADROOM; // 12
 
 pub const UTIL_FLOOR_PCT: usize = 50;
 pub const UTIL_PEAK_PCT: usize = 99;

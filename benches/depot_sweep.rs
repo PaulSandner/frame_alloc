@@ -19,7 +19,7 @@
 //! its own `DEP_*` env var. Env knobs: `DEP_FORMAT`, `DEP_OPS`, `DEP_OPS_PER_FRAME`,
 //! `DEP_MIN_OPS`, `DEP_MAX_OPS`, `DEP_REPS`, `DEP_DEATH`, `DEP_RAM_CAP`, `DEP_POOLS`,
 //! `DEP_THREADS`, `DEP_CAPS` (subset of {64,128,256,512}), `DEP_DCAPS` (subset of
-//! {256,512,1024, 2048}), `DEP_MIX` ({kernel,huge}), `DEP_FLOWS`
+//! {256,512,1024, 2048}), `DEP_MIX` ({base,multi,kernel,huge,huge-heavy}), `DEP_FLOWS`
 //! ({directional,symmetric}), `DEP_HANDOFF` (directional hand-off %),
 //! `DEP_SYM` (symmetric cross %), `DEP_UTIL_PEAK`, `DEP_UTIL_FLOOR` (triangle floor,
 //! default 50; must not exceed any swept peak), `DEP_UTIL_CYCLES` (occupancy cycles,
@@ -187,9 +187,17 @@ fn main() {
     let default_dcaps: Vec<usize> = vec![256, 512, 1024, 2048];
     let dcaps = parse_list("DEP_DCAPS", &default_dcaps, false);
 
-    // (label, multi_per_mille, huge_per_mille).
-    let mut mixes: [(&str, usize, usize); 2] = [("kernel", 150, 20), ("huge", 150, 100)];
-    let mix_sel = std::env::var("DEP_MIX").unwrap_or_else(|_| "kernel,huge".to_string());
+    // (label, multi_per_mille, huge_per_mille). `base`/`multi`/`huge` are the
+    // isolated single-class primitives (every alloc is that class); `kernel` is
+    // the one illustrative realistic mix.
+    let mut mixes: [(&str, usize, usize); 5] = [
+        ("base", 0, 0),
+        ("multi", 1000, 0),
+        ("kernel", 150, 20),
+        ("huge", 0, 1000),
+        ("huge-heavy", 150, 100),
+    ];
+    let mix_sel = std::env::var("DEP_MIX").unwrap_or_else(|_| "kernel".to_string());
     let mix_active = |m: &str| mix_sel.split(',').map(str::trim).any(|x| x == m);
 
     // Flow shapes and their hand-off / cross points.
@@ -252,7 +260,11 @@ fn main() {
             "DEP_UTIL_FLOOR must not exceed a swept peak"
         );
     }
-    validate_names("DEP_MIX", &mix_sel, &["kernel", "huge"]);
+    validate_names(
+        "DEP_MIX",
+        &mix_sel,
+        &["base", "multi", "kernel", "huge", "huge-heavy"],
+    );
     validate_names("DEP_FLOWS", &flow_sel, &["directional", "symmetric"]);
     validate_names(
         "DEP_BACKENDS",

@@ -623,21 +623,31 @@ def render_winner_map(rows, cs, ys, threads, out, *, pin_fn, y_ticklabels,
                       y_axis_note, suptitle, floor_ns,
                       winner_fn=winner_candidates, fig_width=6.9,
                       row_height=2.15, cell_fontsize=6, legend_fontsize=6,
-                      y_ticklabel_fontsize=None):
+                      y_ticklabel_fontsize=None, percentiles=None):
     """Categorical best-candidate heatmap over a swept `ys` axis x threads.
 
     `pin_fn(y, thread)` builds the cell pin; `winner_fn` scores the candidates
-    (defaulting to the shared grader). One panel per headline metric.
+    (defaulting to the shared grader). One panel row per headline metric.
+
+    `percentiles` is an optional list of `(metric, header)` tuples: when given,
+    each latency panel is repeated once per entry as a column (e.g. p50, p99,
+    p999 side by side), overriding the metric baked into `PERF_METRICS`.
+    Defaults to a single column that uses each metric's own field.
     """
+    cols = percentiles or [(None, None)]
+    ncols = len(cols)
     cmap = ListedColormap([candidate_color(c) for c in cs])
     cmap.set_bad("#e6e6e6")
     norm = BoundaryNorm(np.arange(-0.5, len(cs) + 0.5, 1), cmap.N)
-    fig, axes = plt.subplots(len(PERF_METRICS), 1,
-                             figsize=(fig_width,
-                                      row_height * len(PERF_METRICS) + 1.0),
-                             squeeze=False)
-    for ri, (label, cls, metric, unit, higher, _) in enumerate(PERF_METRICS):
-        ax = axes[ri][0]
+    panel_w = fig_width if ncols == 1 else 3.6
+    fig = plt.figure(
+        figsize=(panel_w * ncols + (1.4 if ncols > 1 else 0),
+                 row_height * len(PERF_METRICS) + 1.0))
+    gs = fig.add_gridspec(len(PERF_METRICS), ncols)
+    last_ri = len(PERF_METRICS) - 1
+
+    def draw_panel(ax, metric, cls, higher, *, show_yticklabels, ylabel,
+                   title, xlabel):
         grid = np.full((len(ys), len(threads)), nan)
         winners = [[[] for _ in threads] for _ in ys]
         values = [[nan for _ in threads] for _ in ys]
@@ -655,12 +665,16 @@ def render_winner_map(rows, cs, ys, threads, out, *, pin_fn, y_ticklabels,
         ax.set_xticks(range(len(threads)))
         ax.set_xticklabels([int(t) for t in threads])
         ax.set_yticks(range(len(ys)))
-        if y_ticklabel_fontsize is None:
-            ax.set_yticklabels(y_ticklabels)
+        if show_yticklabels:
+            if y_ticklabel_fontsize is None:
+                ax.set_yticklabels(y_ticklabels)
+            else:
+                ax.set_yticklabels(y_ticklabels, fontsize=y_ticklabel_fontsize)
         else:
-            ax.set_yticklabels(y_ticklabels, fontsize=y_ticklabel_fontsize)
-        ax.set_ylabel(f"{label}\n{y_axis_note}", fontsize=8)
-        if ri == len(PERF_METRICS) - 1:
+            ax.set_yticklabels([])
+        if ylabel is not None:
+            ax.set_ylabel(ylabel, fontsize=8)
+        if xlabel:
             ax.set_xlabel("threads")
         for yi in range(len(ys)):
             for xi in range(len(threads)):
@@ -678,15 +692,46 @@ def render_winner_map(rows, cs, ys, threads, out, *, pin_fn, y_ticklabels,
                         color=("#111" if len(cell_winners) > 1
                                else text_color_for(candidate_color(cand))),
                         bbox=bbox, zorder=4)
-        ax.set_title(f"best {unit}; {'higher' if higher else 'lower'} is better",
-                     fontsize=9)
+        if title is not None:
+            ax.set_title(title, fontsize=9)
+
+    legend_ax = None
+    for ri, (label, cls, base_metric, unit, higher, _) in enumerate(PERF_METRICS):
+        direction = "higher" if higher else "lower"
+        is_latency = base_metric in LATENCY_FIELDS
+        if is_latency and ncols > 1:
+            # One winner map per percentile, side by side.
+            for ci, (col_metric, header) in enumerate(cols):
+                ax = fig.add_subplot(gs[ri, ci])
+                draw_panel(
+                    ax, col_metric or base_metric, cls, higher,
+                    show_yticklabels=(ci == 0),
+                    ylabel=(f"{cls}\n{y_axis_note}" if ci == 0 else None),
+                    title=(f"{header}\nbest {unit}; {direction} is better"
+                           if ri == 0 else None),
+                    xlabel=(ri == last_ri))
+                if ri == 0 and ci == ncols - 1:
+                    legend_ax = ax
+        else:
+            # Non-latency metrics (throughput) and single-column mode span the
+            # full width; percentiles do not apply to them.
+            ax = fig.add_subplot(gs[ri, :])
+            row_label = label if (ncols == 1 or not is_latency) else cls
+            draw_panel(
+                ax, base_metric, cls, higher,
+                show_yticklabels=True,
+                ylabel=f"{row_label}\n{y_axis_note}",
+                title=f"best {unit}; {direction} is better",
+                xlabel=(ri == last_ri))
+            if ri == 0:
+                legend_ax = ax
     handles = [
         plt.Rectangle((0, 0), 1, 1, facecolor=candidate_color(c),
                       label=candidate_label(c))
         for c in cs
     ]
-    axes[0][0].legend(handles=handles, fontsize=legend_fontsize, frameon=False,
-                      bbox_to_anchor=(1.02, 1.0), loc="upper left")
+    legend_ax.legend(handles=handles, fontsize=legend_fontsize, frameon=False,
+                     bbox_to_anchor=(1.02, 1.0), loc="upper left")
     fig.suptitle(suptitle, fontsize=10)
     finish(fig, out)
 
@@ -787,11 +832,14 @@ def fig_winner_map(rows, machine, mix, cross, util, out):
                                                 thread),
         y_ticklabels=[int(p) for p in pools], y_axis_note="pool frames",
         floor_ns=instant_floor_ns(rows, machine),
+        percentiles=[("p50_ns", "p50"), ("p99_ns", "p99"),
+                     ("p999_ns", "p999")],
         suptitle=(
             f"Winner map ({machine}, mix={mix}, cross={fmt_num(cross)}%, "
-            f"target fill={fmt_num(util)}%). Gray cells have no comparison-grade "
-            "candidate; split cells are exact ties; floor = latency at or below "
-            "2x the measured timer floor."),
+            f"target fill={fmt_num(util)}%). Columns are p50 / p99 / p999. "
+            "Gray cells have no comparison-grade candidate; split cells are "
+            "exact ties; floor = latency at or below 2x the measured timer "
+            "floor."),
     )
 
 

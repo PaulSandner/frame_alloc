@@ -7,9 +7,9 @@
 #   3. plot  — render figures     -> figures/regioned_sweep/
 #
 # The decision grid across the four candidates (bare summary, summary+lazy depot,
-# regioned<summary>, regioned<summary+depot>) over region-count × threads × the
-# kernel/huge mixes at one symmetric cross-region-free point, equal layout, fixed
-# total capacity. Region-count scaling in scaling_sweep.sh, home-region depletion +
+# regioned<summary>, regioned<summary+depot>) over region-count × threads at the
+# kernel mix, one symmetric cross-region-free point, equal layout, fixed total
+# capacity. Region-count scaling in scaling_sweep.sh, home-region depletion +
 # contiguity in fallback_sweep.sh, handoff flow in crossflow_sweep.sh.
 #
 # Per-machine files (named by $MACHINE, default: hostname slug) so a second
@@ -35,7 +35,7 @@ STUDY=regioned_sweep
 export REG_REGIONS="${REG_REGIONS:-1,2,4,8}"
 export REG_LAYOUT="${REG_LAYOUT:-equal}"
 export REG_POOLS="${REG_POOLS:-65536,262144}"
-export REG_MIX="${REG_MIX:-kernel,huge}"
+export REG_MIX="${REG_MIX:-kernel}"
 export REG_CROSS="${REG_CROSS:-0,20}"
 export REG_FLOWS="${REG_FLOWS:-symmetric}"
 export REG_UTIL_PEAK="${REG_UTIL_PEAK:-70}"

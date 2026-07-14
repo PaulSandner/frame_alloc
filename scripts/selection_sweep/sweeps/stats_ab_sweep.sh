@@ -46,10 +46,10 @@ FLOOR=""
 PASSES="${AB_PASSES:-3}"
 
 # Hot-path-dominated cell set, where the relative counter cost is largest. One
-# committed pool; threads 1 + host max; base/kernel mixes; cross 0/20; fixed
+# committed pool; threads 1 + host max; kernel mix; cross 0/20; fixed
 # mid-fill; four bare backends + their depot wrappers (no external anchors).
 export SEL_POOLS="${SEL_POOLS:-65536}"
-export SEL_MIX="${SEL_MIX:-base,kernel}"
+export SEL_MIX="${SEL_MIX:-kernel}"
 export SEL_CROSS="${SEL_CROSS:-0,20}"
 export SEL_UTIL_PEAK="${SEL_UTIL_PEAK:-70}"
 export SEL_UTIL_CYCLES="${SEL_UTIL_CYCLES:-0}"

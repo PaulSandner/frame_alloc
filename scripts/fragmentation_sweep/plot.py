@@ -51,11 +51,13 @@ ALLOC_COLOR = {
     "list": "#ff7f0e",
     "freelist": "#d62728",
 }
-MIX_ORDER = ["base", "kernel", "huge"]
+MIX_ORDER = ["base", "multi", "kernel", "huge", "huge-heavy"]
 MIX_COLOR = {
     "base": "#4c78a8",
+    "multi": "#72b7b2",
     "kernel": "#f58518",
     "huge": "#54a24b",
+    "huge-heavy": "#b279a2",
 }
 WRAPPER_ORDER = ["bare", "depot-lazy-c128-d512"]
 STYLES = ["-", "--", ":", "-."]

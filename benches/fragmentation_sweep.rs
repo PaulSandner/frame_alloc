@@ -10,7 +10,8 @@
 //! FRAG_SWEEP_FORMAT=csv cargo bench --features stats --bench fragmentation_sweep
 //! ```
 //! Env knobs: `FRAG_SWEEP_POOLS`, `FRAG_SWEEP_UTIL_PEAK`,
-//! `FRAG_SWEEP_MIX`, `FRAG_SWEEP_REPS`, `FRAG_SWEEP_OPS_PER_FRAME`,
+//! `FRAG_SWEEP_MIX` ({base,multi,kernel,huge,huge-heavy}; base/multi/huge are
+//! isolated single-class primitives), `FRAG_SWEEP_REPS`, `FRAG_SWEEP_OPS_PER_FRAME`,
 //! `FRAG_SWEEP_MAX_OPS`, `FRAG_SWEEP_DEATH`,
 //! `FRAG_SWEEP_MULTI_ORDERS`, `FRAG_SWEEP_REQUESTS`,
 //! `FRAG_SWEEP_ALLOCS`, `FRAG_SWEEP_INCLUDE_DEPOT`,
@@ -63,7 +64,10 @@ mod imp {
     const DEFAULT_DEATH: usize = 30;
     const MAX_FINAL_FILL_ERROR_PP: f64 = 3.0;
     const MIN_OPERATION_SUCCESS_PCT: f64 = 95.0;
-    const MAX_BLOCK: usize = 1 << (ORDERS - 1);
+    // Region-carving granularity: the 2 MiB huge block (512 frames), not the
+    // buddy's max block (`1 << (ORDERS - 1)` = 8 MiB). Pools are carved in 2 MiB
+    // units regardless of the buddy tree's headroom above the huge page.
+    const MAX_BLOCK: usize = HUGE_FRAMES;
     const SUPPORTED_REGIONS: [usize; 5] = [1, 2, 4, 8, 16];
 
     const CSV_HEADER: &str = "alloc,wrapper,pool_frames,threads,mix,util_peak_pct,\
@@ -301,7 +305,8 @@ mod imp {
     }
 
     fn parse_mixes() -> Vec<Mix> {
-        let spec = std::env::var("FRAG_SWEEP_MIX").unwrap_or_else(|_| "base,kernel,huge".into());
+        let spec =
+            std::env::var("FRAG_SWEEP_MIX").unwrap_or_else(|_| "base,kernel,huge-heavy".into());
         let mut out = Vec::new();
         for token in spec.split(',') {
             let token = token.trim();
@@ -311,6 +316,11 @@ mod imp {
                     multi_per_mille: 0,
                     huge_per_mille: 0,
                 },
+                "multi" => Mix {
+                    name: "multi",
+                    multi_per_mille: 1000,
+                    huge_per_mille: 0,
+                },
                 "kernel" => Mix {
                     name: "kernel",
                     multi_per_mille: 150,
@@ -318,6 +328,11 @@ mod imp {
                 },
                 "huge" => Mix {
                     name: "huge",
+                    multi_per_mille: 0,
+                    huge_per_mille: 1000,
+                },
+                "huge-heavy" => Mix {
+                    name: "huge-heavy",
                     multi_per_mille: 150,
                     huge_per_mille: 100,
                 },

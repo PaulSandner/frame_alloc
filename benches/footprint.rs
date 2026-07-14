@@ -88,7 +88,7 @@ mod imp {
     use super::CSV_HEADER;
     use crate::harness::{BenchCpuId, IdentityProv, Region};
     use crate::sweep::{CAP, DEPOT_CAP, SLOTS, align_bytes};
-    use crate::workload::{BASE, BASE_BYTES, ORDERS};
+    use crate::workload::{BASE, BASE_BYTES, HUGE_FRAMES, ORDERS};
     use frame_alloc::{
         AllocatorStats, BitmapBuddyAllocator, DepotAllocator, FreeListAllocator,
         ListBuddyAllocator, MagazineAllocator, NoInterruptControl, PhysRange, RegionInit,
@@ -114,8 +114,9 @@ mod imp {
 
     /// Per-CPU slot counts swept for every magazine/depot row.
     const SLOTS_SWEEP: [usize; 3] = [4, 16, 64];
-    /// One 2 MiB max-order block in base frames, for aligned sparse/asymmetric shapes.
-    const MAX_BLOCK_FRAMES: usize = 1 << (ORDERS - 1);
+    /// One 2 MiB huge-page block in base frames, for aligned sparse/asymmetric
+    /// shapes. The 2 MiB huge block, not the buddy max block (now 8 MiB).
+    const MAX_BLOCK_FRAMES: usize = HUGE_FRAMES;
     /// Minimum hole in the sparse-envelope profile: 4 GiB at 4 KiB frames.
     const MIN_SPARSE_GAP_FRAMES: usize = 1 << 20;
     const _: () = assert!(

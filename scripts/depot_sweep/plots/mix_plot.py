@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Render workload-mix sensitivity with mix and cap as explicit x-axes.
+"""Render workload-size sensitivity with mix and cap as explicit x-axes.
 
-Headline curves compare the two workload mixes directly.  Per-machine maps
+Headline curves compare the workload mixes directly.  Per-machine maps
 retain every pool/thread cell at the shipping cap, while a separate cap figure
 shows the only other swept knob.  Excluded measured cells remain marked.
 
@@ -31,7 +31,7 @@ from common import (CAP, DCAP, FULL_COLOR, TIER_COLOR, cat_axis, cellval,
                     prepare_output_dir, relative_cell)
 
 CAP_VALS = ("64", "128", "512")
-MIX_ORDER = ("kernel", "huge")
+MIX_ORDER = ("base", "multi", "kernel", "huge", "huge-heavy")
 THREAD_REP = 8.0
 MIX_POOL = 65536.0
 
@@ -62,7 +62,7 @@ def fig_mix_sensitivity(rows, out, machine):
     """Headline: absolute performance over the thread axis, one row per mix.
 
     Pool is pinned to MIX_POOL so the thread scaling of each metric reads
-    directly; the two workload mixes stack as rows for side-by-side comparison.
+    directly; workload mixes stack as rows for side-by-side comparison.
     """
     mix_values = mixes(rows)
     threads = machine_threads(rows, machine)

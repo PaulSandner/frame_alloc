@@ -14,7 +14,9 @@
 #   * runs 7 seeds per cell at a uniform 3 ops/frame churn age;
 #   * controls around a fixed occupancy target (SEL_UTIL_CYCLES=0) and sweeps SEL_UTIL_PEAK,
 #     so the output traces fragmentation as a function of fill;
-#   * sweeps the size-mix (base/kernel/huge), the other axis that drives frag;
+#   * sweeps the size-mix (base/multi/kernel/huge-heavy), the other axis that
+#     drives frag; pure `huge` is excluded — whole-page alloc/free never splits,
+#     so it cannot fragment and its curves are flat and allocator-indistinguishable;
 #   * skips the external anchors (SEL_NO_ANCHORS=1).
 #
 # It reuses the selection_sweep bench and writes to its own data dir:
@@ -59,7 +61,7 @@ META="$DATA/$MACHINE.meta.json"
 export SEL_POOLS="${SEL_POOLS:-4096,8192,16384,32768,65536,262144,1048576}"
 export SEL_UTIL_PEAK="${SEL_UTIL_PEAK:-50,70,80,90,95,99}"
 export SEL_UTIL_CYCLES="${SEL_UTIL_CYCLES:-0}"
-export SEL_MIX="${SEL_MIX:-base,kernel,huge}"
+export SEL_MIX="${SEL_MIX:-base,multi,kernel,huge-heavy}"
 export SEL_THREADS="${SEL_THREADS:-1}"
 export SEL_CROSS="${SEL_CROSS:-0}"
 export SEL_REPS="${SEL_REPS:-7}"
@@ -133,8 +135,8 @@ run_plot() {
 # (SEL_DEATH) and the multi-frame order range (SEL_MULTI_ORDERS) — across a
 # reduced mix/fill/pool grid. Two invocations concatenated into one CSV: the
 # order axis is meaningless for the `base` mix (multi_per_mille=0), so the
-# 3-5 order perturbation is run on the multi-bearing mixes only, avoiding wasted
-# cells. Writes <machine>.sens.{csv,frag.csv,meta.json}.
+# 3-5 order perturbation is run on the multi-bearing mixes only (multi/kernel/
+# huge-heavy), avoiding wasted cells. Writes <machine>.sens.{csv,frag.csv,meta.json}.
 run_sens() {
     local sens_csv="$DATA/$MACHINE.sens.csv"
     local sens_frag="$DATA/$MACHINE.sens.frag.csv"
@@ -163,12 +165,12 @@ run_sens() {
     tmp_frag="$(mktemp "$DATA/.${MACHINE}.sens.frag.csv.XXXXXX")"
     trap 'rm -f "$tmp_csv" "$tmp_frag"' RETURN
 
-    echo "   [1/2] mix=base,kernel,huge orders=1-3 death=0,10,30,60"
-    SEL_MIX="base,kernel,huge" SEL_MULTI_ORDERS="1-3" SEL_DEATH="0,10,30,60" \
+    echo "   [1/2] mix=base,multi,kernel,huge-heavy orders=1-3 death=0,10,30,60"
+    SEL_MIX="base,multi,kernel,huge-heavy" SEL_MULTI_ORDERS="1-3" SEL_DEATH="0,10,30,60" \
         SEL_FORMAT=csv cargo bench --features stats --bench selection_sweep > "$tmp_csv"
-    echo "   [2/2] mix=kernel,huge orders=3-5 death=0,10,30,60"
+    echo "   [2/2] mix=multi,kernel,huge-heavy orders=3-5 death=0,10,30,60"
     # Drop the header row so the second invocation concatenates cleanly.
-    SEL_MIX="kernel,huge" SEL_MULTI_ORDERS="3-5" SEL_DEATH="0,10,30,60" \
+    SEL_MIX="multi,kernel,huge-heavy" SEL_MULTI_ORDERS="3-5" SEL_DEATH="0,10,30,60" \
         SEL_FORMAT=csv cargo bench --features stats --bench selection_sweep | tail -n +2 >> "$tmp_csv"
 
     project_frag "$tmp_csv" > "$tmp_frag"
@@ -182,7 +184,7 @@ run_sens() {
     # Record the two-invocation layout for provenance; the per-row death/order
     # values are self-described by the death_pct/multi_min_order/multi_max_order
     # CSV columns.
-    export SEL_MIX="base,kernel,huge | kernel,huge"
+    export SEL_MIX="base,multi,kernel,huge-heavy | multi,kernel,huge-heavy"
     export SEL_MULTI_ORDERS="1-3 | 3-5"
     export SEL_DEATH="0,10,30,60"
     local tmp_meta

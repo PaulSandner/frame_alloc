@@ -223,11 +223,18 @@ fn main() {
     let util_floor = env_usize("SEL_UTIL_FLOOR", 50);
     let util_cycles = env_usize("SEL_UTIL_CYCLES", 0);
 
-    // (label, multi_per_mille, huge_per_mille)
-    let mut mixes: [(&str, usize, usize); 3] =
-        [("base", 0, 0), ("kernel", 150, 20), ("huge", 150, 100)];
+    // (label, multi_per_mille, huge_per_mille). `base`/`multi`/`huge` are the
+    // isolated single-class primitives (every alloc is that class); `kernel` is
+    // the one illustrative realistic mix.
+    let mut mixes: [(&str, usize, usize); 5] = [
+        ("base", 0, 0),
+        ("multi", 1000, 0),
+        ("kernel", 150, 20),
+        ("huge", 0, 1000),
+        ("huge-heavy", 150, 100),
+    ];
     // Optional comma-list filter; compared by slice.
-    let mix_filter = std::env::var("SEL_MIX").unwrap_or_else(|_| "kernel,huge".to_string());
+    let mix_filter = std::env::var("SEL_MIX").unwrap_or_else(|_| "kernel".to_string());
     let active = |m: &str| mix_filter.split(',').map(str::trim).any(|x| x == m);
 
     assert!(reps > 0, "SEL_REPS must be > 0");
@@ -252,7 +259,11 @@ fn main() {
             "SEL_UTIL_FLOOR must not exceed a swept SEL_UTIL_PEAK"
         );
     }
-    validate_names("SEL_MIX", &mix_filter, &["base", "kernel", "huge"]);
+    validate_names(
+        "SEL_MIX",
+        &mix_filter,
+        &["base", "multi", "kernel", "huge", "huge-heavy"],
+    );
 
     let schedule_seed = order_seed();
     deterministic_shuffle(&mut pools, schedule_seed ^ 0x01);

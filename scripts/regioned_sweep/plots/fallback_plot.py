@@ -2,9 +2,9 @@
 """Render fallback-pressure and contiguity figures for regioned_sweep.
 
 The fallback profile deliberately uses few home threads, many regions, high
-fill, and the huge-heavy mix. The key question is whether the regioned layouts
-preserve huge-page success and avoid a latency cliff when the home region is
-depleted and allocation must walk other regions.
+fill, and the huge/huge-heavy mixes. The key question is whether the regioned
+layouts preserve huge-page success and avoid a latency cliff when the home
+region is depleted and allocation must walk other regions.
 
     python3 scripts/regioned_sweep/plots/fallback_plot.py \
         benches/data/regioned_fallback/ figures/regioned_fallback/
@@ -56,7 +56,11 @@ def fallback_points(rows, machine):
         and r.get("util_peak_pct") is not None
         and r.get("pool_frames") is not None
     }
-    mix_order = {m: i for i, m in enumerate(("base", "kernel", "huge"))}
+    mix_order = {
+        m: i for i, m in enumerate(
+            ("base", "multi", "kernel", "huge", "huge-heavy")
+        )
+    }
     return sorted(points, key=lambda p: (mix_order.get(p[0], 99),
                                          float(p[4]), float(p[1]),
                                          str(p[2]), float(p[3])))

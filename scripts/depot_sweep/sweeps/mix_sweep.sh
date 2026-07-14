@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 #
-# Depot_sweep - workload-mix sensitivity.
+# Depot_sweep - size-mix and flush-pressure attribution.
 #
 #   1. bench — run the sweep      -> benches/data/depot_mix/<machine>.csv
 #   2. meta  — capture provenance -> benches/data/depot_mix/<machine>.meta.json
 #   3. plot  — render figures     -> figures/depot_mix/
+#
+# Isolates the workload-size axis at fixed flow/fill settings. base / multi /
+# huge are isolated single-class primitives, kernel is the realistic reference,
+# and huge-heavy keeps the mixed base-frame churn plus huge-allocation pressure
+# needed to expose depot flush behavior.
 #
 # Per-machine files (named by $MACHINE, default: hostname slug) so a second
 # machine's run drops in beside the first; `plot` unions all of them.
@@ -32,11 +37,12 @@ DONE_MSG="depot_mix artifacts refreshed"
 export DEP_POOLS="${DEP_POOLS:-16384,65536,262144}"
 export DEP_CAPS="${DEP_CAPS:-64,128,512}"
 export DEP_DCAPS="${DEP_DCAPS:-512}"
-export DEP_HANDOFF="${DEP_HANDOFF:-25}"
+export DEP_HANDOFF="${DEP_HANDOFF:-50}"
 export DEP_BACKENDS="${DEP_BACKENDS:-summary}"
-export DEP_MIX="${DEP_MIX:-kernel,huge}"
+export DEP_MIX="${DEP_MIX:-base,multi,kernel,huge,huge-heavy}"
 export DEP_FLOWS="${DEP_FLOWS:-directional}"
 export DEP_UTIL_PEAK="${DEP_UTIL_PEAK:-70}"
 
 source "$SCRIPT_DIR/_lib.sh"
+KNOBS="pools=$DEP_POOLS caps=$DEP_CAPS dcap=$DEP_DCAPS mix=$DEP_MIX handoff=$DEP_HANDOFF util=$DEP_UTIL_PEAK"
 dep_dispatch "${1:-all}"

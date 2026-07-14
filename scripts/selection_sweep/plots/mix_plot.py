@@ -2,10 +2,10 @@
 """Render size-mix attribution figures for selection_sweep.
 
 The mix sweep pins pool size, target fill, and cross-CPU handoff, then runs the
-same candidate set under the base/kernel/huge workload mixes at a few contention
-regimes. These figures put the workload mix on the primary axis and keep the
-thread count visible, so the attribution reads as "which allocator changes when
-the workload starts asking for larger contiguous runs?"
+same candidate set under isolated size classes plus the realistic kernel mix at
+a few contention regimes. These figures put the workload mix on the primary
+axis and keep the thread count visible, so the attribution reads as "which
+allocator changes when the workload starts asking for larger contiguous runs?"
 
     python3 scripts/selection_sweep/plots/mix_plot.py \
         benches/data/selection_mix/ figures/selection_mix/
@@ -15,9 +15,8 @@ Figures:
       Absolute latency/throughput curves over the workload-mix axis.
   winner_map/[pX_][cX_][uY_]<machine>
       Best candidate for each mix x thread cell.
-  mix_effect/[pX_][cX_][uY_]kernel_vs_base_<machine>
-  mix_effect/[pX_][cX_][uY_]huge_vs_base_<machine>
-      Per-candidate performance change from base mix to kernel/huge mix.
+  mix_effect/[pX_][cX_][uY_]<mix>_vs_base_<machine>
+      Per-candidate performance change from base mix to each non-base mix.
   workload_health/[pX_][cX_][uY_]<machine>
       Valid reps, operation success, fill, huge success, and achieved handoff.
 """
@@ -34,7 +33,7 @@ from common import (
     status_valid_pct,
 )
 
-MIX_ORDER = ("base", "kernel", "huge")
+MIX_ORDER = ("base", "multi", "kernel", "huge", "huge-heavy")
 
 
 def mix_points(rows, machine):
@@ -332,7 +331,9 @@ def main():
                                 out["mix_sensitivity"] / tag)
             fig_winner_map(rows, machine, pool, cross, util,
                            out["winner_map"] / tag)
-            for target_mix in ("kernel", "huge"):
+            for target_mix in (m for m in axis_mixes(rows, machine, pool,
+                                                     cross, util)
+                               if m != "base"):
                 fig_mix_effect(rows, machine, pool, cross, util, target_mix,
                                out["mix_effect"] /
                                f"{target_mix}_vs_base_{tag}")

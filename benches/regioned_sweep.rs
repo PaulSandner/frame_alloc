@@ -45,7 +45,9 @@
 //! (committed pools, each a multiple of the 2 MiB max block; default
 //! `65536,262144`), `REG_THREADS`, `REG_CROSS`, `REG_FLOWS` ({symmetric,
 //! directional}, default `symmetric`), `REG_PRODUCERS` (directional producer
-//! per-mille, default 500), `REG_MIX` ({base,kernel,huge}, default `kernel,huge`),
+//! per-mille, default 500), `REG_MIX` ({base,multi,kernel,huge,huge-heavy}, where
+//! base/multi/huge are isolated single-class primitives and huge-heavy is the
+//! (150,100) fallback/contiguity stressor; default `kernel`),
 //! `REG_UTIL_PEAK` (default 70), `REG_UTIL_FLOOR` (default 50), `REG_UTIL_CYCLES`
 //! (default 0), `REG_DEATH` (default 30), `REG_RAM_CAP`, `REG_INCLUDE_BARE`
 //! (default `1`). Shared: `BENCH_MAX_THREADS`, `BENCH_CELL_BUDGET_S`,
@@ -77,16 +79,18 @@ use sweep::{
     build_in_pool, deterministic_shuffle, measure, mk_region, no_flush, order_seed, parse_list,
     parse_threads, snap_in,
 };
-use workload::{BASE, BASE_BYTES, CLASS_NAMES, Knobs, ORDERS};
+use workload::{BASE, BASE_BYTES, CLASS_NAMES, HUGE_FRAMES, Knobs, ORDERS};
 
 type Summary = SummaryBuddyAllocator<ORDERS, IdentityProv>;
 type Depot<A> = DepotAllocator<A, BenchCpuId, SLOTS, CAP, DEPOT_CAP>;
 type Regioned<const R: usize, A> = RegionedAllocator<R, A, BenchCpuId>;
 
-/// Frames in one max-order (order `ORDERS-1`) block = 512 = 2 MiB. Every region
-/// sub-span must be a multiple of this so the per-region buddy pool stays
-/// max-block aligned.
-const MAX_BLOCK: usize = 1 << (ORDERS - 1);
+/// Region-carving granularity: frames in one 2 MiB huge page (= 512). Every
+/// region sub-span must be a multiple of this so each per-region buddy pool is
+/// huge-page aligned and huge-page capable. This is the 2 MiB huge block, not the
+/// buddy's max block (`1 << (ORDERS - 1)` = 8 MiB) — the pool is carved in 2 MiB
+/// units regardless of how much headroom the buddy tree has above the huge page.
+const MAX_BLOCK: usize = HUGE_FRAMES;
 
 /// Supported region counts for the compile-time [`Regioned`] dispatch.
 const SUPPORTED_REGIONS: [usize; 5] = [1, 2, 4, 8, 16];
@@ -353,10 +357,17 @@ fn main() {
     let mut cross_list = parse_list("REG_CROSS", &[0, 20], true);
     let mut util_peaks = parse_list("REG_UTIL_PEAK", &[70], false);
 
-    // (label, multi_per_mille, huge_per_mille).
-    let mut mixes: [(&str, usize, usize); 3] =
-        [("base", 0, 0), ("kernel", 150, 20), ("huge", 150, 100)];
-    let mix_sel = std::env::var("REG_MIX").unwrap_or_else(|_| "kernel,huge".to_string());
+    // (label, multi_per_mille, huge_per_mille). `base`/`multi`/`huge` are the
+    // isolated single-class primitives (every alloc is that class); `kernel` is
+    // the one illustrative realistic mix.
+    let mut mixes: [(&str, usize, usize); 5] = [
+        ("base", 0, 0),
+        ("multi", 1000, 0),
+        ("kernel", 150, 20),
+        ("huge", 0, 1000),
+        ("huge-heavy", 150, 100),
+    ];
+    let mix_sel = std::env::var("REG_MIX").unwrap_or_else(|_| "kernel".to_string());
     let mix_active = |m: &str| mix_sel.split(',').map(str::trim).any(|x| x == m);
 
     // Flow shapes for the cross-region free routing.
@@ -402,7 +413,11 @@ fn main() {
             "REG_UTIL_FLOOR must not exceed a swept REG_UTIL_PEAK"
         );
     }
-    validate_names("REG_MIX", &mix_sel, &["base", "kernel", "huge"]);
+    validate_names(
+        "REG_MIX",
+        &mix_sel,
+        &["base", "multi", "kernel", "huge", "huge-heavy"],
+    );
     validate_names("REG_FLOWS", &flow_sel, &["symmetric", "directional"]);
 
     let schedule_seed = order_seed();

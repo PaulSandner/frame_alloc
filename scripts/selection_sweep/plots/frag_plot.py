@@ -56,7 +56,7 @@ ALLOC_MARKER = {
     "list": "^",
     "freelist": "D",
 }
-MIX_ORDER = ["base", "kernel", "huge"]
+MIX_ORDER = ["base", "multi", "kernel", "huge", "huge-heavy"]
 
 STYLES = ["-", "--", ":", "-."]  # one per machine
 
@@ -344,7 +344,7 @@ def fig_sens_orders(rows, outbase, metric, ylabel, title, allocs):
     """Paired per-seed effect of widening the multi-frame order range, as
     metric(3-5) − metric(1-3) vs task-death rate. One line per backend, faceted
     rows = size-mix (multi-bearing mixes only), cols = fill target, per pool."""
-    rows = [r for r in rows if r.get("mix") in ("kernel", "huge")]
+    rows = [r for r in rows if r.get("mix") in ("multi", "kernel", "huge-heavy")]
     allocs, mixes, pools, utils, deaths, machines, style = _sens_grid(rows, allocs)
     if not deaths or not pools:
         print(f"skip {outbase} — no sens order data for {metric}")

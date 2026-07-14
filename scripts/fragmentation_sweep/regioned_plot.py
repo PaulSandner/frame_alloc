@@ -33,7 +33,7 @@ NUM = (
     "alloc_fail", "operation_success_pct", "fill_error_pp",
 )
 
-MIX_ORDER = ["base", "kernel", "huge"]
+MIX_ORDER = ["base", "multi", "kernel", "huge", "huge-heavy"]
 LAYOUT_ORDER = ["equal", "asym"]
 REQUEST_ORDER = {"base": 0, "huge": 1}
 
