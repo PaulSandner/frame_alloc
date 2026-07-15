@@ -33,7 +33,7 @@ STUDY=selection_crosscpu
 LABEL="selection_sweep cross-CPU sensitivity"
 PLOT_SCRIPT=crosscpu_plot.py
 
-export SEL_POOLS="${SEL_POOLS:-65536}"
+export SEL_POOLS="${SEL_POOLS:-65536,10485766}"
 export SEL_CROSS="${SEL_CROSS:-0,25,50,75,100}"
 export SEL_MIX="${SEL_MIX:-kernel}"
 export SEL_UTIL_PEAK="${SEL_UTIL_PEAK:-70}"

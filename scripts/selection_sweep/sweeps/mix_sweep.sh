@@ -9,10 +9,8 @@
 # Isolates the size-mix axis at a pool-size subset and fixed cross-CPU point,
 # sampled at three contention regimes (1 thread / a quarter of the CPUs / all
 # CPUs — on Zen4 the middle point is one CCD). base / multi / huge are the
-# isolated single-class primitives (every alloc is that class); kernel is carried
-# alongside as the realistic-mix reference. bare is included and anchors are on.
-# The full pool x threads grid at the kernel mix lives in sweep.sh; this study
-# subsets pools to keep the extra mixes affordable.
+# isolated single-class primitives (every alloc is that class). bare is included
+# and anchors are on.
 #
 # Per-machine files (named by $MACHINE, default: hostname slug) so a second
 # machine's run drops in beside the first.
@@ -36,8 +34,8 @@ STUDY=selection_mix
 LABEL="selection_sweep size-mix attribution"
 PLOT_SCRIPT=mix_plot.py
 
-export SEL_POOLS="${SEL_POOLS:-65536,1048576,16777216}"
-export SEL_MIX="${SEL_MIX:-base,multi,kernel,huge}"
+export SEL_POOLS="${SEL_POOLS:-65536,10485766}"
+export SEL_MIX="${SEL_MIX:-base,multi,huge}"
 export SEL_CROSS="${SEL_CROSS:-20}"
 export SEL_UTIL_PEAK="${SEL_UTIL_PEAK:-70}"
 

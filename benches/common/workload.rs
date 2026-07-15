@@ -23,7 +23,7 @@ pub const HUGE_HEADROOM: usize = 1;
 /// Buddy size classes: order `0` = one base frame, order `ORDERS - 1` = the max
 /// block (`BASE_BYTES << (ORDERS - 1)` = 8 MiB). Decoupled from `HUGE_ORDER` so
 /// the huge page is not pinned to the top order.
-pub const ORDERS: usize = HUGE_ORDER + 1 + HUGE_HEADROOM; // 12
+pub const ORDERS: usize = HUGE_ORDER + 1 + HUGE_HEADROOM;
 
 pub const UTIL_FLOOR_PCT: usize = 50;
 pub const UTIL_PEAK_PCT: usize = 99;

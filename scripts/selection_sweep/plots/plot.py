@@ -12,8 +12,9 @@ per machine, mix, cross_cpu, and util_peak_pct operating point.
 Figures:
   performance/<mix>[_cX_uY]_<machine>_{depot,native}
       Absolute latency/throughput curves by allocator candidate, split by
-      wrapper regime: `depot` over the depot-wrapped backends, `native` over
-      the bare in-crate backends plus the lf/lk anchors.
+      wrapper regime: `depot` over the depot-wrapped backends (plus the bare
+      llfree lf anchor, same colour / dash-dot line, to show what depot adds),
+      `native` over the bare in-crate backends plus the lf/lk anchors.
   performance/<mix>[_cX_uY]_<machine>_{depot,native}_tail
       Same grid restricted to the finalist backends, with each latency panel's
       p50..p999 spread shaded behind the p99 line (exposes the tail p99 hides).

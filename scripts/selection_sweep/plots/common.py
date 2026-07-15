@@ -287,8 +287,9 @@ def candidates(rows, machine, mix, cross, util=None):
 
 
 # The primary performance figure is split by wrapper regime: one figure over the
-# depot-wrapped backends (same tier, vary the backend) and one over the native
-# forms (in-crate backends bare, plus the lf/lk anchors). `winner_map` and
+# depot-wrapped backends (same tier, vary the backend; plus the bare llfree lf
+# anchor so the depot delta over lock-free llfree is visible) and one over the
+# native forms (in-crate backends bare, plus the lf/lk anchors). `winner_map` and
 # `workload_health` stay combined so the cross-family comparison is kept intact.
 CANDIDATE_GROUPS = ("depot", "native")
 GROUP_DESC = {"depot": "depot backends", "native": "bare / native anchors"}
@@ -752,9 +753,17 @@ def fig_candidate_comparison(rows, machine, mix, cross, util, out, *,
     tail = stat == "tail"
     pools = op_pools(rows, machine, mix, cross, util)
     threads = op_threads(rows, machine, mix, cross, util)
-    cs = candidates(rows, machine, mix, cross, util)
+    all_cs = candidates(rows, machine, mix, cross, util)
+    cs = all_cs
     if group is not None:
-        cs = [c for c in cs if candidate_group(c) == group]
+        cs = [c for c in all_cs if candidate_group(c) == group]
+        if group == "depot":
+            # Draw the bare lock-free llfree anchor alongside its depot form so
+            # the depot figure exposes what the depot wrapper adds over llfree
+            # lf directly (same colour, dash-dot line via candidate_line).
+            anchor = ("llfree", "lf")
+            if anchor in all_cs and anchor not in cs:
+                cs = sorted(cs + [anchor], key=candidate_sort_key)
     if tail:
         cs = [c for c in cs if c[0] in TAIL_ALLOCS]
     if not cs:
