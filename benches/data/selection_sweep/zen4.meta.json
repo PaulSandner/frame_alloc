@@ -2,17 +2,17 @@
   "benchmark": "selection_sweep",
   "machine": "zen4",
   "hostname": "zen4-students",
-  "timestamp_utc": "2026-07-13T23:05:52+00:00",
+  "timestamp_utc": "2026-07-14T22:01:50+00:00",
   "run_window_utc": {
-    "started": "2026-07-13T20:11:23Z",
-    "finished": "2026-07-13T23:05:52Z"
+    "started": "2026-07-14T19:25:43Z",
+    "finished": "2026-07-14T22:01:50Z"
   },
   "git": {
-    "commit": "556828df194aed24855e0a02520ae9935aec88dc",
+    "commit": "72f5b8bfa57de71599550ce0e78ca4a61afa71ce",
     "branch": "master",
-    "dirty": false,
-    "describe": "thesis-bench-code-1-g556828d",
-    "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    "dirty": true,
+    "describe": "thesis-bench-code-8-g72f5b8b-dirty",
+    "diff_sha256": "951dbd7fb85806aa71ac21f9b49e76c8cfef425f668c84c324989f6ce4aa6d06"
   },
   "toolchain": {
     "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
@@ -82,9 +82,9 @@
   },
   "memory": {
     "MemTotal": "64957596 kB",
-    "MemAvailable": "63020376 kB",
+    "MemAvailable": "63056600 kB",
     "SwapTotal": "33554428 kB",
-    "SwapFree": "33265936 kB"
+    "SwapFree": "33266192 kB"
   },
   "kernel_cmdline": "BOOT_IMAGE=/boot/vmlinuz-6.8.0-100-generic root=UUID=60f094c7-d3d9-4594-88a7-ab846055282a ro",
   "bench_env": {
@@ -104,10 +104,10 @@
     "SEL_INCLUDE_BARE": "1",
     "BENCH_CPU_LIST": "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31",
     "BENCH_CELL_BUDGET_S": "90",
-    "BENCH_RUN_STARTED_UTC": "2026-07-13T20:11:23Z",
+    "BENCH_RUN_STARTED_UTC": "2026-07-14T19:25:43Z",
     "BENCH_LATENCY_SAMPLES": "10000",
     "BENCH_MIN_RUNTIME_MS": "500",
-    "BENCH_RUN_FINISHED_UTC": "2026-07-13T23:05:52Z",
+    "BENCH_RUN_FINISHED_UTC": "2026-07-14T22:01:50Z",
     "BENCH_IMPRACTICAL_SKIP": "2",
     "BENCH_ORDER_SEED": "2974628459203128626",
     "BENCH_ALLOW_UNSTABLE_CPU": "1"
