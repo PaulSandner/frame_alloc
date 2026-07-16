@@ -40,9 +40,9 @@ mod imp {
     use crate::harness::{BenchCpuId, CPU, IdentityProv, Region, n, prefault};
     use crate::stats::env_usize;
     use crate::sweep::{
-        BASE_SEED, CAP, DEFAULT_RAM_CAP_FRAMES, DEPOT_CAP, SLOTS, SLOW_POOL_CAP,
-        bitmap_prefault_bytes, build_in_pool, cell_budget, deterministic_shuffle, mk_region,
-        order_seed, parse_list, snap_in, splitmix64,
+        BASE_SEED, CAP, DEFAULT_RAM_CAP_FRAMES, DEPOT_CAP, SLOTS, bitmap_prefault_bytes,
+        build_in_pool, cell_budget, deterministic_shuffle, mk_region, order_seed, parse_list,
+        snap_in, splitmix64,
     };
     use crate::workload::{
         BASE, BASE_BYTES, FragSnapshot, HUGE_FRAMES, HUGE_ORDER, Knobs, LARGE, MeasureKind, ORDERS,
@@ -785,7 +785,6 @@ mod imp {
         let mut cell_idx = 0usize;
         for &pool in &pools {
             let committed = pool <= DEFAULT_RAM_CAP_FRAMES;
-            let slow_ok = pool <= SLOW_POOL_CAP;
             let region_bytes = pool
                 .checked_mul(BASE_BYTES)
                 .expect("pool byte size overflow");
@@ -877,8 +876,8 @@ mod imp {
 
                             candidate!("bitmap", Bitmap, true, true);
                             candidate!("summary", Summary, true, true);
-                            candidate!("list", List, false, slow_ok);
-                            candidate!("freelist", Flist, false, slow_ok);
+                            candidate!("list", List, false, committed);
+                            candidate!("freelist", Flist, false, committed);
 
                             // External anchors, opt-in through FRAG_SWEEP_ALLOCS.
                             if alloc_active(&allocs, "llfree") {

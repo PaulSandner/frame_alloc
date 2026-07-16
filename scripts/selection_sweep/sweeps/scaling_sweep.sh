@@ -7,10 +7,10 @@
 #   3. plot  — render figures     -> figures/selection_scaling/
 #
 # Isolates the thread axis at a fixed mid-fill target over two committed pools:
-# 65536 (<= SLOW_POOL_CAP, so every candidate — including the intrusive
-# freelist/list and in-header tlsf — runs; a deliberately tight 8 MiB/core at 32
-# threads, exactly one llfree tree per core) and 1048576 (realistic per-core
-# density; production candidates + anchors only). bare is included.
+# 65536 (every candidate runs; a deliberately tight 8 MiB/core at 32 threads,
+# exactly one llfree tree per core) and 1048576 (realistic per-core density;
+# intrusive freelist/list run under the same RAM cap; TLSF is skipped because its
+# doubled region would exceed the default cap). bare is included.
 #
 # Per-machine files (named by $MACHINE, default: hostname slug) so a second
 # machine's run drops in beside the first; `plot` unions all of them.

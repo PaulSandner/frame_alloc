@@ -30,8 +30,8 @@
 # cell-level frag columns are identical across the size classes) and drops every
 # latency column — the directly-plottable fragmentation-vs-fill artifact.
 #
-# Pools are pinned to the committed (<= SLOW_POOL_CAP) range so every backend —
-# including the intrusive freelist/list — runs at each cell.
+# Pools stay within the default committed RAM cap so the intrusive freelist/list
+# run at each cell.
 #
 # Before running:
 #   echo 1 | sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo

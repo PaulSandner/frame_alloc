@@ -50,8 +50,8 @@ mod workload;
 use harness::{BenchCpuId, IdentityProv};
 use stats::env_usize;
 use sweep::{
-    Agg, Cell, DEFAULT_RAM_CAP_FRAMES, MAX_OPS_TOTAL, SLOTS, SLOW_POOL_CAP, build_in_pool,
-    deterministic_shuffle, measure, no_flush, order_seed, parse_list, parse_threads, snap_in,
+    Agg, Cell, DEFAULT_RAM_CAP_FRAMES, MAX_OPS_TOTAL, SLOTS, build_in_pool, deterministic_shuffle,
+    measure, no_flush, order_seed, parse_list, parse_threads, snap_in,
 };
 use workload::{BASE, BASE_BYTES, CLASS_NAMES, Knobs, ORDERS};
 
@@ -176,7 +176,11 @@ fn main() {
     let util_floor = env_usize("DEP_UTIL_FLOOR", 50);
     let util_cycles = env_usize("DEP_UTIL_CYCLES", 0);
 
-    let default_pools: Vec<usize> = vec![SLOW_POOL_CAP / 4, SLOW_POOL_CAP, SLOW_POOL_CAP * 4];
+    let default_pools: Vec<usize> = vec![
+        DEFAULT_RAM_CAP_FRAMES / 64,
+        DEFAULT_RAM_CAP_FRAMES / 16,
+        DEFAULT_RAM_CAP_FRAMES / 4,
+    ];
     let mut pools = parse_list("DEP_POOLS", &default_pools, false);
 
     let mut threads_list = parse_threads("DEP_THREADS");
@@ -297,7 +301,6 @@ fn main() {
 
     for &pool in &pools {
         let committed = pool <= ram_cap;
-        let slow_ok = pool <= SLOW_POOL_CAP;
         let region_bytes = pool
             .checked_mul(BASE_BYTES)
             .expect("pool byte size overflow");
@@ -578,7 +581,7 @@ fn main() {
                                     "freelist",
                                     Flist,
                                     false,
-                                    want("freelist") && slow_ok,
+                                    want("freelist") && committed,
                                     reverse_order
                                 ),
                                 _ => unreachable!(),

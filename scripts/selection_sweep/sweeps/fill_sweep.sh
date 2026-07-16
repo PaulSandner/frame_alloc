@@ -10,7 +10,8 @@
 # of the CPUs / all CPUs — on Zen4 the middle point is one CCD) over two
 # committed pools: 65536 (every candidate runs, but 99% fill leaves only ~655
 # free frames — quantized headroom) and 1048576 (realistic absolute headroom at
-# the same relative pressure; production candidates + anchors only). Near-full
+# the same relative pressure; intrusive freelist/list run under the same RAM cap,
+# while TLSF is skipped because its doubled region would exceed it). Near-full
 # is llfree's reservation-churn regime and where the depot's sequestered frames
 # cost the most, so bare is included.
 #

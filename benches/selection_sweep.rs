@@ -25,8 +25,9 @@
 //! that is **prefaulted in full for every candidate**, so timed latency excludes
 //! first-touch page faults. Pools larger than RAM use a sparse `mmap(MAP_NORESERVE)`
 //! region - sound **only** for allocators whose metadata never touches handed-out
-//! frames, so at those sizes only `bitmap`/`summary`/`ext-buddy` run. The intrusive
-//! (`freelist`/`list`) and in-pool-header (`tlsf`) candidates are capped at `SLOW_POOL_CAP`.
+//! frames, so at those sizes only `bitmap`/`summary`/`ext-buddy`/`llfree` run.
+//! The intrusive (`freelist`/`list`) candidates run when the logical pool fits
+//! `SEL_RAM_CAP`; TLSF runs when its doubled backing region fits that same cap.
 //!
 //! Run:
 //! ```text
@@ -88,8 +89,8 @@ use stats::env_usize;
 use sweep::snap_in;
 use sweep::{
     CAP, CSV_HEADER, Cell, DEFAULT_RAM_CAP_FRAMES, DEPOT_CAP, MAX_OPS_TOTAL, MIN_OPS_TOTAL, SLOTS,
-    SLOW_POOL_CAP, build_in_pool, deterministic_shuffle, emit_rows, measure, mk_region, no_flush,
-    order_seed, parse_list, parse_threads, snap_in_exact, snap_in_frag, snap_none,
+    build_in_pool, deterministic_shuffle, emit_rows, measure, mk_region, no_flush, order_seed,
+    parse_list, parse_threads, snap_in_exact, snap_in_frag, snap_none,
 };
 use workload::{BASE, BASE_BYTES, HUGE_ORDER, Knobs, ORDERS};
 
@@ -100,7 +101,7 @@ type Flist = FreeListAllocator<IdentityProv, NoInterruptControl>;
 type Depot<A> = DepotAllocator<A, BenchCpuId, SLOTS, CAP, DEPOT_CAP>;
 
 /// TLSF anchor at a compile-time `FLLEN` (first-level depth) sized for the cell's
-/// pool. Always committed (it is capped at `SLOW_POOL_CAP`).
+/// pool. Always committed; the caller only runs TLSF when `2 * pool <= SEL_RAM_CAP`.
 ///
 /// TLSF is given a region **twice** the logical `pool` size. It is a byte-granular
 /// heap, not a frame allocator: each request pays a `GRANULARITY/2` header plus up
@@ -112,7 +113,9 @@ type Depot<A> = DepotAllocator<A, BenchCpuId, SLOTS, CAP, DEPOT_CAP>;
 /// inherent to the candidate and not hidden.
 fn run_tlsf<const FLLEN: usize>(cell: &Cell) {
     let pool = cell.pool;
-    let region_frames = 2 * pool;
+    let region_frames = pool
+        .checked_mul(2)
+        .expect("tlsf region frame count overflow");
     measure(
         cell,
         "tlsf",
@@ -298,7 +301,7 @@ fn main() {
 
     for &pool in &pools {
         let committed = pool <= ram_cap;
-        let slow_ok = pool <= SLOW_POOL_CAP;
+        let tlsf_committed = pool.checked_mul(2).is_some_and(|frames| frames <= ram_cap);
         let region_bytes = pool
             .checked_mul(BASE_BYTES)
             .expect("pool byte size overflow");
@@ -429,7 +432,8 @@ fn main() {
 
                                 // In-crate backends × bare/depot. The bitmap/summary buddies
                                 // run at every pool, while the intrusive-metadata backends
-                                // (list buddy, freelist) run only within SLOW_POOL_CAP.
+                                // (list buddy, freelist) run only when the logical pool is
+                                // committed by SEL_RAM_CAP.
                                 let mut order = [0usize, 1, 2, 3, 4, 5, 6, 7];
                                 let olen = order.len();
                                 order.rotate_left(cell_idx % olen);
@@ -457,7 +461,7 @@ fn main() {
                                             List,
                                             false,
                                             snap_in_frag,
-                                            slow_ok
+                                            committed
                                         ),
                                         3 => {
                                             sweep_backend!(
@@ -465,7 +469,7 @@ fn main() {
                                                 Flist,
                                                 false,
                                                 snap_in_exact,
-                                                slow_ok
+                                                committed
                                             )
                                         }
                                         4 if anchors => measure(
@@ -485,7 +489,7 @@ fn main() {
                                             no_flush,
                                             emit_rows,
                                         ),
-                                        5 if anchors && slow_ok => {
+                                        5 if anchors && tlsf_committed => {
                                             if pool <= 4096 {
                                                 run_tlsf::<20>(&ctx);
                                             } else {

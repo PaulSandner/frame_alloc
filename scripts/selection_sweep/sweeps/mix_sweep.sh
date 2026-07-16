@@ -35,7 +35,7 @@ LABEL="selection_sweep size-mix attribution"
 PLOT_SCRIPT=mix_plot.py
 
 export SEL_POOLS="${SEL_POOLS:-65536,1048576}"
-export SEL_MIX="${SEL_MIX:-base,multi,huge}"
+export SEL_MIX="${SEL_MIX:-base,multi,huge,kernel,huge-heavy}"
 export SEL_CROSS="${SEL_CROSS:-20}"
 export SEL_UTIL_PEAK="${SEL_UTIL_PEAK:-70}"
 

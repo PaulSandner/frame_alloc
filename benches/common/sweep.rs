@@ -24,10 +24,6 @@ pub const BASE_SEED: u64 = 0x2948_00D2_C991_ED32;
 pub const MIN_OPS_TOTAL: usize = 200_000;
 pub const MAX_OPS_TOTAL: usize = 4_000_000;
 
-/// Intrusive/in-header allocators (`freelist`/`list`/`tlsf`) run only at or below
-/// this pool.
-pub const SLOW_POOL_CAP: usize = 65536;
-
 /// Target number of mid-run fragmentation snapshots across the sampling window
 /// (the last third of a frag-only run).
 const FRAG_WINDOW_SAMPLES: usize = 24;

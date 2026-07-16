@@ -10,7 +10,7 @@ by the ignored `spurious_oom_retry_sweep` cargo test via
 Figures:
   * retry_rate_all      all allocators, mean rate with min/max tail whiskers
   * retry_rate_focus    bitmap/summary only
-  * retries8_scaling    bitmap/summary mean residual rate at max_retries=8
+  * retries<N>_scaling  bitmap/summary mean residual rate at production retries
 """
 import csv
 import os
@@ -27,10 +27,13 @@ os.environ.setdefault(
 import matplotlib
 
 matplotlib.use("Agg")
+import matplotlib.patheffects as pe
 import matplotlib.pyplot as plt
 
 NUM = ("threads", "slack", "n_alloc", "retries", "rep", "iter", "spurious_oom")
 ALLOC_ORDER = ("free_list", "list_buddy", "bitmap_buddy", "summary_buddy")
+PRODUCTION_ALLOCATORS = ("bitmap_buddy", "summary_buddy")
+PRODUCTION_RETRIES = 8
 ALLOC_COLOR = {
     "free_list": "#7f7f7f",
     "list_buddy": "#ff7f0e",
@@ -44,6 +47,7 @@ ALLOC_MARKER = {
     "summary_buddy": "s",
 }
 STYLES = ["-", "--", ":", "-."]
+MEDIAN_PATH_EFFECTS = [pe.Stroke(linewidth=3.2, foreground="white"), pe.Normal()]
 
 
 def load(path):
@@ -123,6 +127,21 @@ def finish(fig, out):
     print(f"wrote {out}.svg / .pdf")
 
 
+def plot_medians(ax, xs, ys):
+    ax.plot(
+        xs,
+        ys,
+        marker="_",
+        ms=9,
+        mew=1.7,
+        color="0.05",
+        ls="none",
+        alpha=0.95,
+        zorder=6,
+        path_effects=MEDIAN_PATH_EFFECTS,
+    )
+
+
 def plot_retry_rate(stats, out, allocs, title):
     machines = distinct(stats, "machine")
     slacks = distinct(stats, "slack")
@@ -172,18 +191,10 @@ def plot_retry_rate(stats, out, allocs, title):
                         color=ALLOC_COLOR.get(alloc),
                         ls=style[machine],
                         label=label,
+                        zorder=2,
                     )
-                    ax.plot(
-                        xs,
-                        med,
-                        marker=ALLOC_MARKER.get(alloc, "o"),
-                        ms=4.5,
-                        markerfacecolor="white",
-                        markeredgecolor=ALLOC_COLOR.get(alloc),
-                        ls="none",
-                        alpha=0.9,
-                    )
-            ax.axvline(4, color="0.45", lw=0.9, ls=":")
+                    plot_medians(ax, xs, med)
+            ax.axvline(PRODUCTION_RETRIES, color="0.45", lw=0.9, ls=":", zorder=1)
             ax.set_yscale("symlog", linthresh=0.1)
             ax.grid(True, which="both", ls=":", lw=0.5, alpha=0.6)
             if ri == 0:
@@ -205,17 +216,18 @@ def plot_retry_rate(stats, out, allocs, title):
                 )
 
     axes[0][0].legend(fontsize=6.5, frameon=False)
-    fig.suptitle(f"{title}: mean line, hollow median, min..max tail", fontsize=10)
+    fig.suptitle(f"{title}: mean line, median tick, min..max tail", fontsize=10)
     finish(fig, out)
 
 
-def plot_retries8_scaling(stats, out):
+def plot_production_retry_scaling(stats, out):
     rows = [
         r for r in stats
-        if r["retries"] == 8 and r["allocator"] in ("bitmap_buddy", "summary_buddy")
+        if r["retries"] == PRODUCTION_RETRIES
+        and r["allocator"] in PRODUCTION_ALLOCATORS
     ]
     if not rows:
-        print(f"skip {out} — no max_retries=8 rows")
+        print(f"skip {out} — no max_retries={PRODUCTION_RETRIES} rows")
         return
     machines = distinct(rows, "machine")
     slacks = distinct(rows, "slack")
@@ -231,7 +243,7 @@ def plot_retries8_scaling(stats, out):
     for ri, slack in enumerate(slacks):
         ax = axes[ri][0]
         for machine in machines:
-            for alloc in ("bitmap_buddy", "summary_buddy"):
+            for alloc in PRODUCTION_ALLOCATORS:
                 pts = sorted(
                     (
                         r for r in rows
@@ -260,17 +272,9 @@ def plot_retries8_scaling(stats, out):
                     lw=1.2,
                     capsize=2,
                     label=label,
+                    zorder=2,
                 )
-                ax.plot(
-                    xs,
-                    med,
-                    marker=ALLOC_MARKER[alloc],
-                    ms=5,
-                    markerfacecolor="white",
-                    markeredgecolor=ALLOC_COLOR[alloc],
-                    ls="none",
-                    alpha=0.9,
-                )
+                plot_medians(ax, xs, med)
         ax.set_xscale("log", base=2)
         ax.set_yscale("symlog", linthresh=0.1)
         ax.grid(True, which="both", ls=":", lw=0.5, alpha=0.6)
@@ -278,7 +282,10 @@ def plot_retries8_scaling(stats, out):
         if ri == len(slacks) - 1:
             ax.set_xlabel("threads", fontsize=8)
     axes[0][0].legend(fontsize=6.5, frameon=False)
-    fig.suptitle("Residual spurious OOM at max_retries=8", fontsize=10)
+    fig.suptitle(
+        f"Residual spurious OOM at production max_retries={PRODUCTION_RETRIES}",
+        fontsize=10,
+    )
     finish(fig, out)
 
 
@@ -317,11 +324,14 @@ def main():
     plot_retry_rate(
         stats,
         outdir / "retry_rate_focus",
-        [a for a in ("bitmap_buddy", "summary_buddy")
+        [a for a in PRODUCTION_ALLOCATORS
          if any(r["allocator"] == a for r in stats)],
         "Bitmap vs summary buddy retry sweep",
     )
-    plot_retries8_scaling(stats, outdir / "retries8_scaling")
+    plot_production_retry_scaling(
+        stats,
+        outdir / f"retries{PRODUCTION_RETRIES}_scaling",
+    )
 
 
 if __name__ == "__main__":
