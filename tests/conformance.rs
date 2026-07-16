@@ -154,6 +154,20 @@ macro_rules! conformance_suite {
             }
 
             #[test]
+            fn second_successful_init_returns_already_initialized() {
+                let fs = PS_64.bytes();
+                let frames = 16;
+                let region = OwnedRegion::new(fs * frames, PS_256.bytes());
+                let a = ($make)(PS_64);
+
+                let first = unsafe { a.try_init_region(region.addr(), fs * frames) };
+                assert_eq!(first, Ok(()));
+
+                let second = unsafe { a.try_init_region(region.addr(), fs * frames) };
+                assert_eq!(second, Err(InitError::AlreadyInitialized));
+            }
+
+            #[test]
             fn holes_are_never_handed_out() {
                 let fb = PS_64.bytes();
                 let region = OwnedRegion::new(fb * 16, PS_256.bytes());

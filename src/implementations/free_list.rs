@@ -8,6 +8,7 @@ use core::marker::PhantomData;
 use core::num::NonZeroUsize;
 use core::ptr;
 use core::ptr::NonNull;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Metadata stored *inside* the head (lowest-address) frame of a free run.
 ///
@@ -30,6 +31,8 @@ struct FreeNode {
 /// [`NoInterruptControl`].
 pub struct FreeListAllocator<P: Provenance, I: InterruptControl = NoInterruptControl> {
     base: PageSize,
+    /// Set after the one successful `RegionInit::try_init`.
+    initialized: AtomicBool,
     head: UnsafeCell<*mut FreeNode>,
     lock: Lock<I>,
     /// Total base-frames ever registered, for [`AllocatorStats::total_bytes`].
@@ -51,6 +54,7 @@ impl<P: Provenance, I: InterruptControl> FreeListAllocator<P, I> {
         );
         Self {
             base,
+            initialized: AtomicBool::new(false),
             head: UnsafeCell::new(ptr::null_mut()),
             lock: Lock::new(),
             #[cfg(any(feature = "stats", test))]
@@ -76,6 +80,10 @@ impl<P: Provenance, I: InterruptControl> FreeListAllocator<P, I> {
         usable: &[PhysRange],
     ) -> Result<(), InitError> {
         let frame_bytes = self.base.bytes();
+
+        if self.initialized.load(Ordering::Relaxed) {
+            return Err(InitError::AlreadyInitialized);
+        }
 
         if span_len == 0 || !span_len.is_multiple_of(frame_bytes) {
             return Err(InitError::InvalidSpan);
@@ -112,6 +120,7 @@ impl<P: Provenance, I: InterruptControl> FreeListAllocator<P, I> {
         for r in usable {
             unsafe { self.add_region(r.base, r.len) };
         }
+        self.initialized.store(true, Ordering::Relaxed);
         Ok(())
     }
 
@@ -137,8 +146,7 @@ impl<P: Provenance, I: InterruptControl> FreeListAllocator<P, I> {
             "add_region: base + len overflows"
         );
         #[cfg(any(feature = "stats", test))]
-        self.capacity_frames
-            .fetch_add(len / fs, core::sync::atomic::Ordering::Relaxed);
+        self.capacity_frames.fetch_add(len / fs, Ordering::Relaxed);
         self.lock.acquire();
         // SAFETY: caller guarantees the region is valid and exclusively owned;
         // lock held.

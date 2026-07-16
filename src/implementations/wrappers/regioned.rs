@@ -78,9 +78,9 @@ impl<const REGIONS: usize, A, S> RegionedAllocator<REGIONS, A, S> {
     /// the backend's [`RegionInit::try_init`] and records the span for address
     /// routing.
     ///
-    /// Call at most once *successfully* per region index, single-threaded, before
-    /// any concurrent use. On `Err` the region is left untouched — its bounds stay
-    /// `(0, 0)` and a corrected retry is permitted.
+    /// Call at most once *successfully* per region index, single-threaded and
+    /// before publishing the allocator to concurrent users. On `Err` the region
+    /// is left untouched - a corrected retry is permitted.
     ///
     /// # Errors
     ///
@@ -98,8 +98,9 @@ impl<const REGIONS: usize, A, S> RegionedAllocator<REGIONS, A, S> {
     /// # Safety
     ///
     /// The `(phys_base, span_len, usable)` arguments must satisfy the backend's
-    /// [`RegionInit::try_init`] safety contract, and the spans of distinct regions
-    /// must be disjoint.
+    /// [`RegionInit::try_init`] safety contract, including the single-threaded
+    /// pre-publication requirement. The spans of distinct regions must be
+    /// disjoint, and no two `try_init_at` calls may race with each other.
     pub unsafe fn try_init_at(
         &self,
         idx: usize,
@@ -152,13 +153,16 @@ impl<const REGIONS: usize, A, S> RegionedAllocator<REGIONS, A, S> {
 
     /// As [`try_init_at`](Self::try_init_at) but panic on any [`InitError`].
     ///
-    /// Call once per region index, single-threaded, before any concurrent use.
+    /// Call once per region index, single-threaded, before publishing the
+    /// allocator to concurrent users. (Same as [`try_init_at`](Self::try_init_at)).
     ///
     /// # Safety
     ///
     /// `idx < REGIONS`. The `(phys_base, span_len, usable)` arguments must satisfy
-    /// the backend's [`RegionInit::try_init`] contract, and the spans of distinct
-    /// regions must be disjoint.
+    /// the backend's [`RegionInit::try_init`] contract, including the
+    /// single-threaded pre-publication requirement. The spans of distinct regions
+    /// must be disjoint, and no two `init_at`/`try_init_at` calls may race with
+    /// each other.
     ///
     /// # Panics
     ///

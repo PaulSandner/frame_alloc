@@ -8,7 +8,7 @@ use core::marker::PhantomData;
 use core::num::NonZeroUsize;
 use core::ptr;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 /// Intrusive node stored inside a free block.
 /// The order is implicit from which order-level list the node lives in.
@@ -118,6 +118,8 @@ pub struct ListBuddyAllocator<
     I: InterruptControl = NoInterruptControl,
 > {
     base: PageSize,
+    /// Set after the one successful `RegionInit::try_init`.
+    initialized: AtomicBool,
     lists: [CachePadded<OrderList<I>>; ORDERS],
     /// Total base-frames ever registered, for [`AllocatorStats::total_bytes`].
     /// Written single-threaded at init; read for diagnostics. Stats-only.
@@ -153,6 +155,7 @@ impl<const ORDERS: usize, P: Provenance, I: InterruptControl> ListBuddyAllocator
         );
         Self {
             base,
+            initialized: AtomicBool::new(false),
             lists: [const { CachePadded::new(OrderList::new()) }; ORDERS],
             #[cfg(any(feature = "stats", test, audit))]
             capacity_frames: core::sync::atomic::AtomicUsize::new(0),
@@ -177,6 +180,10 @@ impl<const ORDERS: usize, P: Provenance, I: InterruptControl> ListBuddyAllocator
         usable: &[PhysRange],
     ) -> Result<(), InitError> {
         let frame_bytes = self.base.bytes();
+
+        if self.initialized.load(Ordering::Relaxed) {
+            return Err(InitError::AlreadyInitialized);
+        }
 
         if span_len == 0 || !span_len.is_multiple_of(frame_bytes) {
             return Err(InitError::InvalidSpan);
@@ -213,6 +220,7 @@ impl<const ORDERS: usize, P: Provenance, I: InterruptControl> ListBuddyAllocator
         for r in usable {
             unsafe { self.add_region(r.base, r.len) };
         }
+        self.initialized.store(true, Ordering::Relaxed);
         Ok(())
     }
 
