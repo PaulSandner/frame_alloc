@@ -27,7 +27,7 @@ cd "$SCRIPT_DIR/../../.."
 STUDY=depot_sweep
 DONE_MSG="depot_sweep artifacts refreshed"
 
-export DEP_POOLS="${DEP_POOLS:-16384,65536,262144}"
+export DEP_POOLS="${DEP_POOLS:-16384,65536,262144,1048576}"
 export DEP_CAPS="${DEP_CAPS:-64,128,256,512}"
 export DEP_DCAPS="${DEP_DCAPS:-256,512,1024,2048}"
 export DEP_HANDOFF="${DEP_HANDOFF:-50}"

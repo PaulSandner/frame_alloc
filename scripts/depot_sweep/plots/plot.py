@@ -13,8 +13,9 @@ Shared loading/grading/rendering come from `common`; this file holds only the
 depot_sweep headline figures.
 
 Figures (each `_<mix>` and `_<machine>` when >1 machine):
-        latency/{alloc,free,tail}_comparison (tail = base/multi p99.9),
-        throughput/throughput_comparison, workload_health/workload_health,
+        performance/{alloc,free}_comparison,
+        performance/{alloc,free}_tail (p99 line with p50..p999 band),
+        performance/throughput_comparison, workload_health/workload_health,
         footprint/footprint, scaling/{speedup,throughput}_heatmap,
         tuning/{depot_cap,mag_cap,dcap}_sensitivity, tuning/flush_comparison,
         tuning/knee (per-knob throughput knees across flow variants),
@@ -78,18 +79,17 @@ def flow_variants(rows, machine, mix):
 
 
 def fig_class_comparison(rows, machine, mix, out, classes, op,
-                         metric="p99_ns", metric_label="p99"):
+                         metric="p99_ns", metric_label="p99", tail=False):
     """`metric` vs threads, one line per tier, faceted by pool, one row per size
     class.
 
     Log y: the tail spans the ~40 ns instrument floor to the multi-microsecond
     stalls `bare` hits under contention, so on a linear axis bare's blow-up
     flattens the cache tiers onto the floor and the mag-vs-depot difference
-    vanishes. `p99` reads the typical tail; `p99.9` the deep tail, which exposes
-    the cached tiers' rare-refill cost that the cache-hit-dominated p99 hides — so
-    it is restricted to base/multi, the classes that reach its sample floor (huge
-    is too rare; its deep tail lives in `max`). Empirical values below the
-    comparison-grade sample floor stay visible as open, low-confidence markers."""
+    vanishes. `p99` reads the headline tail. With `tail=True`, the p99 line gets
+    the same p50..p999 shaded band used by selection_sweep's tail plots: p50
+    shows the cache-hit floor, p999 exposes rare refill/flush stalls, and
+    undersampled bands simply drop out where the grader cannot support them."""
     pools = mix_pools(rows, machine, mix)
     threads = mix_threads(rows, machine, mix)
     tiers = [("bare", "bare"), ("mag", f"mag-c{CAP}"),
@@ -104,11 +104,20 @@ def fig_class_comparison(rows, machine, mix, out, classes, op,
             base = {"class": cls, "flow": FLOW, "mix": mix,
                     "handoff_pct": HANDOFF, "pool_frames": pool, "machine": machine}
             for label, wrapper in tiers:
+                eq = dict(wrapper=wrapper, **base)
                 cells = [graded_cell(rows, metric, wrapper=wrapper,
                                      threads=t, **base) for t in threads]
                 had_data |= any(c[1] == c[1] for c in cells)
+                if tail:
+                    lo = [graded_cell(rows, "p50_ns", threads=t, **eq)[1]
+                          for t in threads]
+                    hi = [graded_cell(rows, "p999_ns", threads=t, **eq)[1]
+                          for t in threads]
+                    ax.fill_between(list(range(len(threads))), lo, hi,
+                                    color=TIER_COLOR[label], alpha=0.13,
+                                    lw=0, zorder=1)
                 plot_graded(ax, range(len(threads)), cells, TIER_COLOR[label],
-                            label=label, show_spread=True)
+                            label=label, show_spread=not tail)
             if had_data:
                 ax.set_yscale("log")
             cat_axis(ax, [int(t) for t in threads])
@@ -118,11 +127,21 @@ def fig_class_comparison(rows, machine, mix, out, classes, op,
                 ax.set_xlabel("threads")
             if ci == 0:
                 ax.set_ylabel(f"{cls}\n{metric_label} (ns)")
-    axes[0][0].legend(handles=axes[0][0].get_legend_handles_labels()[0]
-                      + grade_proxies(), fontsize=7, frameon=False)
+    handles, _ = axes[0][0].get_legend_handles_labels()
+    extra = (
+        [plt.Rectangle((0, 0), 1, 1, facecolor="#888", alpha=0.3,
+                       edgecolor="none", label="p50-p999 spread")]
+        if tail else grade_proxies()
+    )
+    axes[0][0].legend(handles=handles + extra, fontsize=7, frameon=False)
+    legend_note = (
+        "line = p99; shaded band = p50 (typical) to p999 (deep tail)"
+        if tail else
+        "solid = healthy, dashed = low-confidence, x = saturated"
+    )
     fig.suptitle(f"Tier comparison ({op}): successful-call {metric_label} latency, "
-                 f"pool and size class (log y; solid = healthy, dashed = "
-                 f"low-confidence, x = saturated; {FLOW}, cap={CAP}, dcap={DCAP}, "
+                 f"pool and size class (log y; {legend_note}; "
+                 f"{FLOW}, cap={CAP}, dcap={DCAP}, "
                  f"{mix}, handoff={HANDOFF:g}%, {machine})", fontsize=11)
     finish(fig, out)
 
@@ -742,8 +761,7 @@ def main():
     outdir = Path(sys.argv[2] if len(sys.argv) > 2 else "figures/depot_sweep")
     prepare_output_dir(outdir)
     out = {
-        "latency": outdir / "latency",
-        "throughput": outdir / "throughput",
+        "performance": outdir / "performance",
         "workload_health": outdir / "workload_health",
         "footprint": outdir / "footprint",
         "scaling": outdir / "scaling",
@@ -760,21 +778,20 @@ def main():
         for mix in mixes([r for r in rows if r.get("machine") == m]):
             tag = f"{mix}" + ("" if len(machines) == 1 else f"_{m}")
             fig_class_comparison(rows, m, mix,
-                                 out["latency"] / f"alloc_comparison_{tag}",
+                                 out["performance"] / f"alloc_comparison_{tag}",
                                  alloc_classes, "alloc")
             fig_class_comparison(rows, m, mix,
-                                 out["latency"] / f"free_comparison_{tag}",
+                                 out["performance"] / f"free_comparison_{tag}",
                                  free_classes, "free")
-            # Deep-tail companion: p99.9 exposes the cached tiers' rare-refill
-            # cost that the cache-hit-dominated p99 hides. base/multi only —
-            # huge is too rare to reach the p99.9 sample floor (its deep tail
-            # lives in `max`).
             fig_class_comparison(rows, m, mix,
-                                 out["latency"] / f"tail_comparison_{tag}",
-                                 ["base alloc", "multi alloc"], "alloc",
-                                 metric="p999_ns", metric_label="p99.9")
+                                 out["performance"] / f"alloc_tail_{tag}",
+                                 alloc_classes, "alloc", tail=True)
+            fig_class_comparison(rows, m, mix,
+                                 out["performance"] / f"free_tail_{tag}",
+                                 free_classes, "free", tail=True)
             fig_throughput_comparison(
-                rows, m, mix, out["throughput"] / f"throughput_comparison_{tag}")
+                rows, m, mix,
+                out["performance"] / f"throughput_comparison_{tag}")
             fig_quality_comparison(
                 rows, m, mix, out["workload_health"] / f"workload_health_{tag}")
             fig_footprint(rows, m, mix, out["footprint"] / f"footprint_{tag}")

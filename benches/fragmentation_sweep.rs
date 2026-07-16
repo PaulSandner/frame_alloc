@@ -14,10 +14,16 @@
 //! isolated single-class primitives), `FRAG_SWEEP_REPS`, `FRAG_SWEEP_OPS_PER_FRAME`,
 //! `FRAG_SWEEP_MAX_OPS`, `FRAG_SWEEP_DEATH`,
 //! `FRAG_SWEEP_MULTI_ORDERS`, `FRAG_SWEEP_REQUESTS`,
-//! `FRAG_SWEEP_ALLOCS`, `FRAG_SWEEP_INCLUDE_DEPOT`,
+//! `FRAG_SWEEP_ALLOCS` (in-crate cores, plus the opt-in external anchors
+//! `llfree` — bare and depot-wrapped — and `ext-buddy`; `all` stays in-crate),
+//! `FRAG_SWEEP_INCLUDE_DEPOT`,
 //! `FRAG_SWEEP_INCLUDE_REGIONED`, `FRAG_SWEEP_REGIONS`,
 //! `FRAG_SWEEP_LAYOUT`. Requires `--features stats`.
 
+#[path = "common/extern_buddy.rs"]
+mod extern_buddy;
+#[path = "common/extern_llfree.rs"]
+mod extern_llfree;
 #[path = "common/harness.rs"]
 mod harness;
 #[path = "common/stats.rs"]
@@ -29,6 +35,8 @@ mod workload;
 
 #[cfg(feature = "stats")]
 mod imp {
+    use crate::extern_buddy::LockedExternBuddy;
+    use crate::extern_llfree::ExternLlfree;
     use crate::harness::{BenchCpuId, CPU, IdentityProv, Region, n, prefault};
     use crate::stats::env_usize;
     use crate::sweep::{
@@ -41,9 +49,9 @@ mod imp {
         RunOptions,
     };
     use frame_alloc::{
-        AllocatorStats, BitmapBuddyAllocator, DepotAllocator, FreeListAllocator,
-        ListBuddyAllocator, NoInterruptControl, PhysRange, PhysicalAllocator, RegionInit,
-        RegionedAllocator, SummaryBuddyAllocator,
+        BitmapBuddyAllocator, DepotAllocator, FreeListAllocator, ListBuddyAllocator,
+        NoInterruptControl, PhysRange, PhysicalAllocator, RegionInit, RegionedAllocator,
+        SummaryBuddyAllocator,
     };
     use std::cell::Cell;
     use std::time::Duration;
@@ -156,7 +164,11 @@ mod imp {
 
     #[derive(Clone, Copy)]
     struct ProbeResult {
-        snap: FragSnapshot,
+        /// Stats snapshot at the quiescent barrier; `None` for candidates without
+        /// comparable counters (external anchors). The probe columns never need it.
+        snap: Option<FragSnapshot>,
+        /// The workload's own live-frame count at the barrier.
+        live_frames: usize,
         probe_successes: usize,
         usable_frames: usize,
     }
@@ -188,25 +200,31 @@ mod imp {
 
     impl Row<'_> {
         fn write(&self) {
-            let free_frames = self.result.snap.free_bytes / BASE_BYTES;
-            let live_frames = self.result.snap.live_frames;
-            let int_frag = self.result.snap.internal_frag_bytes();
-            let int_frag_ratio = self.result.snap.internal_frag_ratio();
-            let usable_pct_free = if free_frames == 0 {
-                String::new()
-            } else {
-                format!(
-                    "{:.1}",
-                    100.0 * self.result.usable_frames as f64 / free_frames as f64
-                )
+            let live_frames = self.result.live_frames;
+            // Stats-derived columns stay blank for candidates without a snapshot.
+            let (free_frames, int_frag, int_frag_ratio) = match &self.result.snap {
+                Some(snap) => (
+                    Some(snap.free_bytes / BASE_BYTES),
+                    snap.internal_frag_bytes().to_string(),
+                    format!("{:.4}", snap.internal_frag_ratio()),
+                ),
+                None => (None, String::new(), String::new()),
             };
+            let usable_pct_free = match free_frames {
+                Some(free) if free > 0 => format!(
+                    "{:.1}",
+                    100.0 * self.result.usable_frames as f64 / free as f64
+                ),
+                _ => String::new(),
+            };
+            let free_frames = free_frames.map_or_else(String::new, |v| v.to_string());
             let usable_pct_pool = 100.0 * self.result.usable_frames as f64 / self.pool as f64;
             println!(
                 "{alloc},{wrapper},{pool},{threads},{mix},{util_peak},{kind},{request_frames},\
                  {rep},{seed},{status},\
                  {prefill_fill:.1},{mean_fill:.1},{p50_fill:.1},{p95_fill:.1},\
                  {peak_fill:.1},{final_fill:.1},\
-                 {free_frames},{live_frames},{int_frag},{int_frag_ratio:.4},\
+                 {free_frames},{live_frames},{int_frag},{int_frag_ratio},\
                  {probe_successes},{usable_frames},{usable_pct_free},{usable_pct_pool:.1},\
                  {ba},{bs},{ma},{ms},{ha},{hs},{hp},{alloc_fail},{op_success:.1},{fill_error:.1}",
                 alloc = self.alloc,
@@ -362,6 +380,8 @@ mod imp {
                 "summary" => "summary",
                 "list" => "list",
                 "freelist" => "freelist",
+                "llfree" => "llfree",
+                "ext-buddy" => "ext-buddy",
                 "all" => panic!("FRAG_SWEEP_ALLOCS=all must be used by itself"),
                 _ => panic!("FRAG_SWEEP_ALLOCS contains unsupported value {token:?}"),
             };
@@ -490,12 +510,15 @@ mod imp {
         (a, r)
     }
 
-    fn capacity_probe<A>(a: &A, live: usize, request: Request) -> ProbeResult
+    fn capacity_probe<A>(
+        a: &A,
+        snap: Option<FragSnapshot>,
+        live: usize,
+        request: Request,
+    ) -> ProbeResult
     where
-        A: PhysicalAllocator + AllocatorStats,
+        A: PhysicalAllocator,
     {
-        CPU.set(0);
-        let snap = snap_in(a, live).expect("stats-gated allocator snapshot missing");
         let mut held = Vec::new();
         while let Ok(addr) = request.allocate(a) {
             held.push(addr);
@@ -508,13 +531,14 @@ mod imp {
         }
         ProbeResult {
             snap,
+            live_frames: live,
             probe_successes,
             usable_frames: probe_successes * request.frames,
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn run_candidate<A, Build>(
+    fn run_candidate<A, Build, Snap>(
         csv: bool,
         alloc: &str,
         wrapper: &str,
@@ -526,9 +550,11 @@ mod imp {
         k: Knobs,
         request: Request,
         build: Build,
+        snap: Snap,
     ) where
-        A: PhysicalAllocator + AllocatorStats + Sync,
+        A: PhysicalAllocator + Sync,
         Build: FnOnce() -> (A, Region),
+        Snap: Fn(&A, usize) -> Option<FragSnapshot>,
     {
         let (a, region) = build();
         let result = Cell::new(None);
@@ -546,7 +572,10 @@ mod imp {
             options,
             cell_budget(),
             None,
-            |al, live| result.set(Some(capacity_probe(al, live, request))),
+            |al, live| {
+                CPU.set(0);
+                result.set(Some(capacity_probe(al, snap(al, live), live, request)))
+            },
         );
         drop(a);
         drop(region);
@@ -615,7 +644,9 @@ mod imp {
             }
             .write();
         } else {
-            let free_frames = result.snap.free_bytes / BASE_BYTES;
+            let free_frames = result
+                .snap
+                .map_or_else(|| "-".into(), |s| (s.free_bytes / BASE_BYTES).to_string());
             eprintln!(
                 "    {alloc:>8}/{wrapper:<21} rep={rep} req={kind}:{frames:<4} \
                  fill={fill:.1}% free={free_frames} usable={usable} status={status}",
@@ -644,7 +675,7 @@ mod imp {
     ) {
         let spans = region_spans(pool, R, layout);
         let summary_wrap = format!("regioned-r{R}-{}", layout.tag());
-        run_candidate::<Regioned<R, Summary>, _>(
+        run_candidate::<Regioned<R, Summary>, _, _>(
             csv,
             "summary",
             &summary_wrap,
@@ -656,10 +687,11 @@ mod imp {
             k,
             request,
             || build_regioned::<R, Summary>(region_bytes, committed, &spans, || Summary::new(BASE)),
+            snap_in,
         );
         if include_depot {
             let depot_wrap = format!("regioned-r{R}-{}+depot", layout.tag());
-            run_candidate::<Regioned<R, Depot<Summary>>, _>(
+            run_candidate::<Regioned<R, Depot<Summary>>, _, _>(
                 csv,
                 "summary",
                 &depot_wrap,
@@ -675,6 +707,7 @@ mod imp {
                         DepotAllocator::new(BASE, Summary::new(BASE))
                     })
                 },
+                snap_in,
             );
         }
     }
@@ -787,7 +820,7 @@ mod imp {
                             macro_rules! candidate {
                                 ($alloc:literal, $ty:ty, $buddy:literal, $run:expr) => {{
                                     if $run && alloc_active(&allocs, $alloc) {
-                                        run_candidate::<$ty, _>(
+                                        run_candidate::<$ty, _, _>(
                                             csv,
                                             $alloc,
                                             "bare",
@@ -807,9 +840,10 @@ mod imp {
                                                     || <$ty>::new(BASE),
                                                 )
                                             },
+                                            snap_in,
                                         );
                                         if include_depot {
-                                            run_candidate::<Depot<$ty>, _>(
+                                            run_candidate::<Depot<$ty>, _, _>(
                                                 csv,
                                                 $alloc,
                                                 &depot_wrapper,
@@ -834,6 +868,7 @@ mod imp {
                                                         },
                                                     )
                                                 },
+                                                snap_in,
                                             );
                                         }
                                     }
@@ -844,6 +879,92 @@ mod imp {
                             candidate!("summary", Summary, true, true);
                             candidate!("list", List, false, slow_ok);
                             candidate!("freelist", Flist, false, slow_ok);
+
+                            // External anchors, opt-in through FRAG_SWEEP_ALLOCS.
+                            if alloc_active(&allocs, "llfree") {
+                                // LLFree's own quiescent free-frame counters stand in
+                                // for `AllocatorStats`: rounding on live blocks is
+                                // already reflected, so `int_frag*` stays comparable.
+                                let llfree_snap = move |a: &ExternLlfree, live: usize| {
+                                    Some(FragSnapshot {
+                                        total_bytes: pool * BASE_BYTES,
+                                        free_bytes: a.free_bytes(),
+                                        largest_free_bytes: 0,
+                                        exact_largest_free: false,
+                                        live_frames: live,
+                                        huge_free: None,
+                                        depot_occ_pct: None,
+                                        sequestered_frames: None,
+                                        frag_index: None,
+                                        fragmentation_index: None,
+                                    })
+                                };
+                                run_candidate::<ExternLlfree, _, _>(
+                                    csv,
+                                    "llfree",
+                                    "bare",
+                                    pool,
+                                    mix,
+                                    util_peak,
+                                    rep,
+                                    seed,
+                                    k,
+                                    request,
+                                    || {
+                                        let r = mk_region(region_bytes, committed);
+                                        let a = ExternLlfree::new(r.addr(), BASE, pool);
+                                        (a, r)
+                                    },
+                                    llfree_snap,
+                                );
+                                if include_depot {
+                                    run_candidate::<Depot<ExternLlfree>, _, _>(
+                                        csv,
+                                        "llfree",
+                                        &depot_wrapper,
+                                        pool,
+                                        mix,
+                                        util_peak,
+                                        rep,
+                                        seed,
+                                        k,
+                                        request,
+                                        || {
+                                            let r = mk_region(region_bytes, committed);
+                                            let a: Depot<ExternLlfree> = DepotAllocator::new(
+                                                BASE,
+                                                ExternLlfree::new(r.addr(), BASE, pool),
+                                            );
+                                            (a, r)
+                                        },
+                                        // The wrapper hides the backend counters; the
+                                        // probe columns stay complete regardless.
+                                        |_a: &Depot<ExternLlfree>, _live| None,
+                                    );
+                                }
+                            }
+                            if alloc_active(&allocs, "ext-buddy") {
+                                run_candidate::<LockedExternBuddy<ORDERS>, _, _>(
+                                    csv,
+                                    "ext-buddy",
+                                    "bare",
+                                    pool,
+                                    mix,
+                                    util_peak,
+                                    rep,
+                                    seed,
+                                    k,
+                                    request,
+                                    || {
+                                        let r = mk_region(region_bytes, committed);
+                                        let a = LockedExternBuddy::<ORDERS>::new(r.addr(), BASE);
+                                        a.add_frames(pool);
+                                        (a, r)
+                                    },
+                                    // No comparable counters (BTreeSet heap metadata).
+                                    |_a: &LockedExternBuddy<ORDERS>, _live| None,
+                                );
+                            }
 
                             if include_regioned {
                                 for &regions in &region_counts {

@@ -1,39 +1,110 @@
 #!/usr/bin/env python3
 """Render size-mix attribution figures for selection_sweep.
 
-The mix sweep pins pool size, target fill, and cross-CPU handoff, then runs the
-same candidate set under isolated size classes plus the realistic kernel mix at
-a few contention regimes. These figures put the workload mix on the primary
-axis and keep the thread count visible, so the attribution reads as "which
-allocator changes when the workload starts asking for larger contiguous runs?"
+The mix sweep pins target fill and cross-CPU handoff, then runs the same
+candidate set under isolated base-, multi-, and huge-allocation workloads at the
+measured pool sizes. The main figures are now per workload mix: each one keeps
+the two measured pools next to each other and splits candidates into the same
+depot/native groups as plot.py.
+
+Quantiles follow plot.py: the headline performance figures use p99 latency,
+while the matching *_tail figures keep the p99 line and shade p50..p999 for the
+finalist backends. That keeps the main comparison legible without hiding the
+typical-vs-tail spread.
 
     python3 scripts/selection_sweep/plots/mix_plot.py \
         benches/data/selection_mix/ figures/selection_mix/
 
 Figures:
-  mix_sensitivity/[pX_][cX_][uY_]<machine>
-      Absolute latency/throughput curves over the workload-mix axis.
+  performance/<mix>_performance[_cX][_uY][_machine]_{depot,native}
+      Mix-specific alloc/free latency and throughput curves over threads, with
+      the measured pool sizes shown side by side.
+  performance/<mix>_performance[_cX][_uY][_machine]_{depot,native}_tail
+      Same shape, restricted to finalists, with p50..p999 shaded around p99.
   winner_map/[pX_][cX_][uY_]<machine>
-      Best candidate for each mix x thread cell.
-  mix_effect/[pX_][cX_][uY_]<mix>_vs_base_<machine>
-      Per-candidate performance change from base mix to each non-base mix.
+      Best candidate for each mix x thread cell; latency winners are shown for
+      p50, p99, and p999.
   workload_health/[pX_][cX_][uY_]<machine>
       Valid reps, operation success, fill, huge success, and achieved handoff.
 """
 import sys
-from math import nan
 from pathlib import Path
 
 from common import (
-    MAX_TARGET_FILL_ERROR_PP, MIN_OPERATION_SUCCESS_PCT, PERF_METRICS,
-    candidate_color, candidate_label, candidate_line, candidate_sort_key,
-    cat_axis, cellval, distinct, finish, fmt_num, grade_proxies, graded_cell,
-    instant_floor_ns, load, mark_relative_excluded_cell, plot_graded, plt,
-    prepare_output_dir, relative_cell, render_winner_map, safe_num,
-    status_valid_pct,
+    CANDIDATE_GROUPS, GROUP_DESC, LATENCY_FIELDS, MAX_TARGET_FILL_ERROR_PP,
+    MIN_OPERATION_SUCCESS_PCT, TAIL_ALLOCS, candidate_color, candidate_group,
+    candidate_label, candidate_line, candidate_sort_key, candidates, cat_axis,
+    cellval, distinct, finish, fmt_num, grade_proxies, graded_cell,
+    instant_floor_ns, load, op_pools, op_threads, plot_graded, plt,
+    prepare_output_dir, render_winner_map, safe_num, status_valid_pct,
 )
 
-MIX_ORDER = ("base", "multi", "kernel", "huge", "huge-heavy")
+MIX_ORDER = ("base", "multi", "huge")
+PERFORMANCE_MIXES = ("base", "multi", "huge")
+MIX_LATENCY_CLASSES = {
+    "base": ("base",),
+    "multi": ("multi",),
+    "huge": ("huge",),
+}
+ACTIVE_WINNER_METRICS = [
+    ("active alloc p99", "active alloc", "p99_ns", "ns", False, True),
+    ("active free p99", "active free", "p99_ns", "ns", False, True),
+    ("successful throughput", "throughput", "success_mops",
+     "million ops/s", True, False),
+]
+
+
+def throughput_class(mix):
+    if mix == "multi":
+        return "multi alloc"
+    if mix == "huge":
+        return "huge alloc"
+    return "base alloc"
+
+
+def performance_metrics_for_mix(mix):
+    metrics = []
+    for prefix in MIX_LATENCY_CLASSES.get(mix, ("base", "multi", "huge")):
+        metrics.append((f"{prefix} alloc p99", f"{prefix} alloc",
+                        "p99_ns", "ns", False, True))
+        metrics.append((f"{prefix} free p99", f"{prefix} free",
+                        "p99_ns", "ns", False, True))
+    metrics.append(("successful throughput", throughput_class(mix),
+                    "success_mops", "million ops/s", True, False))
+    return metrics
+
+
+def metric_available(rows, metric, machine, mix, cross, util, cls):
+    return any(
+        r.get(metric) is not None
+        for r in rows
+        if r.get("machine") == machine
+        and r.get("mix") == mix
+        and r.get("cross_cpu") == cross
+        and r.get("util_peak_pct") == util
+        and r.get("class") == cls
+    )
+
+
+def available_performance_metrics(rows, machine, mix, cross, util):
+    return [
+        spec for spec in performance_metrics_for_mix(mix)
+        if metric_available(rows, spec[2], machine, mix, cross, util, spec[1])
+    ]
+
+
+def mix_performance_points(rows, machine):
+    points = {
+        (r.get("mix"), r.get("cross_cpu"), r.get("util_peak_pct"))
+        for r in rows
+        if r.get("machine") == machine
+        and r.get("mix") in PERFORMANCE_MIXES
+        and r.get("cross_cpu") is not None
+        and r.get("util_peak_pct") is not None
+    }
+    rank = {m: i for i, m in enumerate(PERFORMANCE_MIXES)}
+    return sorted(points, key=lambda p: (rank.get(p[0], 99),
+                                         float(p[1]), float(p[2])))
 
 
 def mix_points(rows, machine):
@@ -86,6 +157,13 @@ def mix_pin(machine, pool, cross, util, mix, thread=None, cls=None):
     return pin
 
 
+def active_class(mix, kind):
+    prefix = {"base": "base", "multi": "multi", "huge": "huge"}.get(mix)
+    if prefix is None:
+        prefix = "base"
+    return f"{prefix} {kind}"
+
+
 def tag_for_mix(rows, machines, machine, pool, cross, util):
     parts = []
     if len(distinct(rows, "pool_frames")) > 1:
@@ -99,147 +177,156 @@ def tag_for_mix(rows, machines, machine, pool, cross, util):
     return "_".join(parts) if parts else "mix"
 
 
-def fig_mix_sensitivity(rows, machine, pool, cross, util, out):
-    """Headline: absolute performance over the workload-mix axis."""
-    mixes = axis_mixes(rows, machine, pool, cross, util)
-    threads = axis_threads(rows, machine, pool, cross, util)
-    cs = mix_candidates(rows, machine, pool, cross, util)
-    if not mixes or not threads or not cs:
+def tag_for_performance(rows, machines, machine, mix, cross, util):
+    parts = [f"{mix}_performance"]
+    if len(distinct(rows, "cross_cpu")) > 1:
+        parts.append(f"c{safe_num(cross)}")
+    if len(distinct(rows, "util_peak_pct")) > 1:
+        parts.append(f"u{safe_num(util)}")
+    if len(machines) > 1:
+        parts.append(str(machine))
+    return "_".join(parts)
+
+
+def fig_mix_performance(rows, machine, mix, cross, util, out, *,
+                        group=None, stat="p99"):
+    """Mix-specific alloc/free latency and throughput over threads."""
+    tail = stat == "tail"
+    pools = op_pools(rows, machine, mix, cross, util)
+    threads = op_threads(rows, machine, mix, cross, util)
+    metrics = available_performance_metrics(rows, machine, mix, cross, util)
+    all_cs = candidates(rows, machine, mix, cross, util)
+    cs = all_cs
+    if group is not None:
+        cs = [c for c in all_cs if candidate_group(c) == group]
+        if group == "depot":
+            anchor = ("llfree", "lf")
+            if anchor in all_cs and anchor not in cs:
+                cs = sorted(cs + [anchor], key=candidate_sort_key)
+    if tail:
+        cs = [c for c in cs if c[0] in TAIL_ALLOCS]
+    if not pools or not threads or not metrics or not cs:
         print(f"skip {out} - no data")
         return
 
-    xs = range(len(mixes))
-    fig, axes = plt.subplots(len(PERF_METRICS), len(threads),
-                             figsize=(3.0 * len(threads) + 1.0,
-                                      2.45 * len(PERF_METRICS) + 0.7),
+    xs = range(len(threads))
+    fig, axes = plt.subplots(len(metrics), len(pools),
+                             figsize=(3.25 * len(pools) + 1.0,
+                                      2.35 * len(metrics) + 0.8),
                              squeeze=False, sharex=True)
-    for ri, (label, cls, metric, unit, _, logy) in enumerate(PERF_METRICS):
-        for ci, thread in enumerate(threads):
+    for ri, (label, cls, metric, unit, _, logy) in enumerate(metrics):
+        band = tail and metric in LATENCY_FIELDS
+        for ci, pool in enumerate(pools):
             ax = axes[ri][ci]
             had_positive = False
             for cand in cs:
                 alloc, wrapper = cand
-                cells = [
-                    graded_cell(rows, metric, alloc=alloc, wrapper=wrapper,
-                                **mix_pin(machine, pool, cross, util, mix,
-                                          thread, cls))
-                    for mix in mixes
-                ]
-                had_positive |= any(c[1] == c[1] and c[1] > 0 for c in cells)
+                eq = dict(alloc=alloc, wrapper=wrapper, pool_frames=pool,
+                          machine=machine, mix=mix, cross_cpu=cross,
+                          util_peak_pct=util, **{"class": cls})
+                cells = [graded_cell(rows, metric, threads=t, **eq)
+                         for t in threads]
+                had_positive |= any(c[1] == c[1] and c[1] > 0
+                                    for c in cells)
+                if band:
+                    lo = [graded_cell(rows, "p50_ns", threads=t, **eq)[1]
+                          for t in threads]
+                    hi = [graded_cell(rows, "p999_ns", threads=t, **eq)[1]
+                          for t in threads]
+                    ax.fill_between(list(xs), lo, hi,
+                                    color=candidate_color(cand), alpha=0.13,
+                                    lw=0, zorder=1)
                 plot_graded(ax, xs, cells, candidate_color(cand),
                             ls=candidate_line(cand),
-                            label=candidate_label(cand), show_spread=True)
+                            label=candidate_label(cand),
+                            show_spread=not band)
             if logy and had_positive:
                 ax.set_yscale("log")
-            cat_axis(ax, mixes)
+            cat_axis(ax, [int(t) for t in threads])
             if ri == 0:
-                ax.set_title(f"threads: {int(thread)}", fontsize=9)
-            if ri == len(PERF_METRICS) - 1:
-                ax.set_xlabel("workload mix")
+                ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
+            if ri == len(metrics) - 1:
+                ax.set_xlabel("threads")
             if ci == 0:
                 unit_note = f"{unit}, log" if logy else unit
                 ax.set_ylabel(f"{label}\n{unit_note}", fontsize=8)
+
     handles, _ = axes[0][0].get_legend_handles_labels()
-    axes[0][0].legend(handles=handles + grade_proxies(), fontsize=5.3,
+    extra = grade_proxies()
+    legend_note = (
+        "Solid = comparison-grade; dashed/open = low-confidence; "
+        "x = saturated; triangle = measured but unavailable metric."
+    )
+    if tail:
+        extra = [plt.Rectangle((0, 0), 1, 1, facecolor="#888", alpha=0.3,
+                               edgecolor="none", label="p50-p999 spread")]
+        legend_note = (
+            "Line = p99; shaded band = p50 (typical) to p999 (deep tail)."
+        )
+    axes[0][0].legend(handles=handles + extra, fontsize=5.7,
                       frameon=False, ncol=2)
+    scope = f" - {GROUP_DESC[group]}" if group is not None else ""
     fig.suptitle(
-        f"Size-mix sensitivity ({machine}, pool={int(pool)} frames, "
-        f"cross={fmt_num(cross)}%, target fill={fmt_num(util)}%). Solid = "
-        "comparison-grade; dashed/open = low-confidence; x = saturated; "
-        "triangle = measured but unavailable metric.",
+        f"Mix performance: {mix}{scope} ({machine}, "
+        f"cross={fmt_num(cross)}%, target fill={fmt_num(util)}%). "
+        + legend_note,
         fontsize=10,
     )
     finish(fig, out)
 
 
 def fig_winner_map(rows, machine, pool, cross, util, out):
-    """Best candidate for each mix x thread cell."""
+    """Best candidate for each active isolated class x thread cell."""
     mixes = axis_mixes(rows, machine, pool, cross, util)
     threads = axis_threads(rows, machine, pool, cross, util)
     cs = mix_candidates(rows, machine, pool, cross, util)
     if not mixes or not threads or not cs:
         print(f"skip {out} - no data")
         return
+    def active_winners(rows, cs, metric, cls, higher, pin):
+        mix = pin["mix"]
+        if cls == "active alloc":
+            cls = active_class(mix, "alloc")
+        elif cls == "active free":
+            cls = active_class(mix, "free")
+        elif cls == "throughput":
+            cls = throughput_class(mix)
+        winners, best_value = [], None
+        for cand in cs:
+            alloc, wrapper = cand
+            value = cellval(rows, metric, alloc=alloc, wrapper=wrapper,
+                            **pin, **{"class": cls})
+            if value != value:
+                continue
+            if best_value is None:
+                winners, best_value = [cand], value
+            elif value == best_value:
+                winners.append(cand)
+            elif higher and value > best_value:
+                winners, best_value = [cand], value
+            elif not higher and value < best_value:
+                winners, best_value = [cand], value
+        return winners, best_value if best_value is not None else float("nan")
+
     render_winner_map(
         rows, cs, mixes, threads, out,
         pin_fn=lambda mix, thread: mix_pin(machine, pool, cross, util, mix,
                                            thread),
         y_ticklabels=mixes, y_axis_note="workload mix",
         floor_ns=instant_floor_ns(rows, machine),
+        winner_fn=active_winners,
+        metrics=ACTIVE_WINNER_METRICS,
+        percentiles=[("p50_ns", "p50"), ("p99_ns", "p99"),
+                     ("p999_ns", "p999")],
         suptitle=(
             f"Winner map over workload mix ({machine}, pool={int(pool)} frames, "
-            f"cross={fmt_num(cross)}%, target fill={fmt_num(util)}%). Gray "
-            "cells have no comparison-grade candidate; split cells are exact "
-            "ties; floor = latency at or below 2x the measured timer floor."),
+            f"cross={fmt_num(cross)}%, target fill={fmt_num(util)}%). "
+            "Latency rows use each mix's active allocation/free class, with "
+            "p50 / p99 / p999 columns. Gray cells have no comparison-grade "
+            "candidate; split cells are exact ties; floor = latency at or "
+            "below 2x the measured timer floor."),
         fig_width=7.2, row_height=2.05,
     )
-
-
-def fig_mix_effect(rows, machine, pool, cross, util, target_mix, out):
-    """Per-candidate change from base mix to `target_mix` over threads."""
-    mixes = axis_mixes(rows, machine, pool, cross, util)
-    threads = axis_threads(rows, machine, pool, cross, util)
-    cs = mix_candidates(rows, machine, pool, cross, util)
-    if "base" not in mixes or target_mix not in mixes or not threads or not cs:
-        print(f"skip {out} - no paired base/{target_mix} data")
-        return
-
-    clamp = 150.0
-    cmap = plt.get_cmap("RdYlGn").copy()
-    cmap.set_bad("#e6e6e6")
-    fig, axes = plt.subplots(len(PERF_METRICS), 1,
-                             figsize=(7.6, 2.25 * len(PERF_METRICS) + 1.0),
-                             squeeze=False)
-    for ri, (label, cls, metric, _, higher, _) in enumerate(PERF_METRICS):
-        ax = axes[ri][0]
-        grid = [[nan for _ in threads] for _ in cs]
-        for yi, cand in enumerate(cs):
-            alloc, wrapper = cand
-            for xi, thread in enumerate(threads):
-                common = dict(alloc=alloc, wrapper=wrapper, threads=thread,
-                              **mix_pin(machine, pool, cross, util, "base",
-                                        cls=cls))
-                target = dict(common, mix=target_mix)
-                grid[yi][xi] = relative_cell(
-                    rows, metric, common, target, higher)
-        im = ax.imshow(grid, cmap=cmap, vmin=-clamp, vmax=clamp,
-                       aspect="auto", interpolation="nearest")
-        ax.set_xticks(range(len(threads)))
-        ax.set_xticklabels([int(t) for t in threads])
-        ax.set_yticks(range(len(cs)))
-        ax.set_yticklabels([candidate_label(c) for c in cs], fontsize=6.2)
-        if ri == len(PERF_METRICS) - 1:
-            ax.set_xlabel("threads")
-        ax.set_ylabel(label, fontsize=8)
-        ax.set_title(f"{target_mix} vs base mix performance change (%)",
-                     fontsize=9)
-        for yi, cand in enumerate(cs):
-            alloc, wrapper = cand
-            for xi, thread in enumerate(threads):
-                value = grid[yi][xi]
-                common = dict(alloc=alloc, wrapper=wrapper, threads=thread,
-                              **mix_pin(machine, pool, cross, util, "base",
-                                        cls=cls))
-                target = dict(common, mix=target_mix)
-                if value == value:
-                    ax.text(xi, yi, f"{value:+.0f}", ha="center", va="center",
-                            fontsize=6,
-                            color="white" if abs(value) > 0.55 * clamp
-                            else "black")
-                else:
-                    mark_relative_excluded_cell(
-                        ax, xi, yi, rows, metric, common, target, higher)
-        fig.colorbar(im, ax=ax, fraction=0.035, pad=0.02,
-                     label="change vs base mix (%)")
-    fig.suptitle(
-        f"Size-mix effect ({target_mix} vs base, {machine}, "
-        f"pool={int(pool)} frames, cross={fmt_num(cross)}%, "
-        f"target fill={fmt_num(util)}%). Positive means the target mix is "
-        "faster/higher-throughput than base for that candidate; hatched cells "
-        "were measured but are not comparison-grade.",
-        fontsize=10,
-    )
-    finish(fig, out)
 
 
 def fig_workload_health(rows, machine, pool, cross, util, out):
@@ -312,9 +399,8 @@ def main():
     outdir = Path(sys.argv[2] if len(sys.argv) > 2 else "figures/selection_mix")
     prepare_output_dir(outdir)
     out = {
-        "mix_sensitivity": outdir / "mix_sensitivity",
+        "performance": outdir / "performance",
         "winner_map": outdir / "winner_map",
-        "mix_effect": outdir / "mix_effect",
         "workload_health": outdir / "workload_health",
     }
     for path in out.values():
@@ -325,18 +411,20 @@ def main():
         sys.exit(f"no rows found in {src}")
     machines = distinct(rows, "machine")
     for machine in machines:
+        for mix, cross, util in mix_performance_points(rows, machine):
+            tag = tag_for_performance(rows, machines, machine, mix, cross, util)
+            for group in CANDIDATE_GROUPS:
+                fig_mix_performance(rows, machine, mix, cross, util,
+                                    out["performance"] / f"{tag}_{group}",
+                                    group=group)
+                fig_mix_performance(
+                    rows, machine, mix, cross, util,
+                    out["performance"] / f"{tag}_{group}_tail",
+                    group=group, stat="tail")
         for pool, cross, util in mix_points(rows, machine):
             tag = tag_for_mix(rows, machines, machine, pool, cross, util)
-            fig_mix_sensitivity(rows, machine, pool, cross, util,
-                                out["mix_sensitivity"] / tag)
             fig_winner_map(rows, machine, pool, cross, util,
                            out["winner_map"] / tag)
-            for target_mix in (m for m in axis_mixes(rows, machine, pool,
-                                                     cross, util)
-                               if m != "base"):
-                fig_mix_effect(rows, machine, pool, cross, util, target_mix,
-                               out["mix_effect"] /
-                               f"{target_mix}_vs_base_{tag}")
             fig_workload_health(rows, machine, pool, cross, util,
                                 out["workload_health"] / tag)
 

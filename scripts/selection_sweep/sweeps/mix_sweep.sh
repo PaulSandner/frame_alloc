@@ -22,7 +22,7 @@
 # Run all steps:     ./scripts/selection_sweep/sweeps/mix_sweep.sh            (or: all)
 # One step:          ./scripts/selection_sweep/sweeps/mix_sweep.sh bench|plot
 # Override machine:  MACHINE=desktop ./scripts/selection_sweep/sweeps/mix_sweep.sh all
-# Override any axis:  SEL_MIX=base,kernel ./scripts/selection_sweep/sweeps/mix_sweep.sh
+# Override any axis:  SEL_MIX=base,huge ./scripts/selection_sweep/sweeps/mix_sweep.sh
 #
 # Honors every SEL_* knob (see benches/selection_sweep.rs) and BENCH_MAX_THREADS /
 # BENCH_CELL_BUDGET_S.

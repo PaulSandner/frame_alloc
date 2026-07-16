@@ -624,7 +624,8 @@ def render_winner_map(rows, cs, ys, threads, out, *, pin_fn, y_ticklabels,
                       y_axis_note, suptitle, floor_ns,
                       winner_fn=winner_candidates, fig_width=6.9,
                       row_height=2.15, cell_fontsize=6, legend_fontsize=6,
-                      y_ticklabel_fontsize=None, percentiles=None):
+                      y_ticklabel_fontsize=None, percentiles=None,
+                      metrics=None):
     """Categorical best-candidate heatmap over a swept `ys` axis x threads.
 
     `pin_fn(y, thread)` builds the cell pin; `winner_fn` scores the candidates
@@ -634,7 +635,11 @@ def render_winner_map(rows, cs, ys, threads, out, *, pin_fn, y_ticklabels,
     each latency panel is repeated once per entry as a column (e.g. p50, p99,
     p999 side by side), overriding the metric baked into `PERF_METRICS`.
     Defaults to a single column that uses each metric's own field.
+
+    `metrics` optionally overrides the default PERF_METRICS row set while
+    keeping the same tuple shape.
     """
+    metric_specs = metrics or PERF_METRICS
     cols = percentiles or [(None, None)]
     ncols = len(cols)
     cmap = ListedColormap([candidate_color(c) for c in cs])
@@ -643,9 +648,9 @@ def render_winner_map(rows, cs, ys, threads, out, *, pin_fn, y_ticklabels,
     panel_w = fig_width if ncols == 1 else 3.6
     fig = plt.figure(
         figsize=(panel_w * ncols + (1.4 if ncols > 1 else 0),
-                 row_height * len(PERF_METRICS) + 1.0))
-    gs = fig.add_gridspec(len(PERF_METRICS), ncols)
-    last_ri = len(PERF_METRICS) - 1
+                 row_height * len(metric_specs) + 1.0))
+    gs = fig.add_gridspec(len(metric_specs), ncols)
+    last_ri = len(metric_specs) - 1
 
     def draw_panel(ax, metric, cls, higher, *, show_yticklabels, ylabel,
                    title, xlabel):
@@ -697,7 +702,7 @@ def render_winner_map(rows, cs, ys, threads, out, *, pin_fn, y_ticklabels,
             ax.set_title(title, fontsize=9)
 
     legend_ax = None
-    for ri, (label, cls, base_metric, unit, higher, _) in enumerate(PERF_METRICS):
+    for ri, (label, cls, base_metric, unit, higher, _) in enumerate(metric_specs):
         direction = "higher" if higher else "lower"
         is_latency = base_metric in LATENCY_FIELDS
         if is_latency and ncols > 1:

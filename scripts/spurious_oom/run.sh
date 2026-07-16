@@ -59,7 +59,7 @@ run_bench() {
     export OOM_SLACKS="${OOM_SLACKS:-${OOM_SLACK:-2,4,8}}"
     export OOM_REPS="${OOM_REPS:-50}"
     export OOM_ITER="${OOM_ITER:-10000}"
-    export OOM_RETRIES="${OOM_RETRIES:-0,1,2,3,4,6,8,16}"
+    export OOM_RETRIES="${OOM_RETRIES:-0,1,2,3,4,6,8,16,24,32}"
     export OOM_FORMAT=csv
 
     local tmp_csv tmp_log

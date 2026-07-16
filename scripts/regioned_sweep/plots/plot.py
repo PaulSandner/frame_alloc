@@ -12,7 +12,11 @@ pools compared with the matching non-regioned baseline.
 
 Figures:
   performance/<mix>[_cX]_<machine>
-      Absolute latency/throughput curves by wrapper over the thread axis.
+      Summary latency/throughput curves comparing depot-backed and native
+      wrappers together over the thread axis.
+  performance/<mix>[_cX]_<machine>_{depot,native}
+      Absolute latency/throughput curves by wrapper over the thread axis,
+      split by wrapper regime: depot-backed wrappers and native wrappers.
   winner_map/<mix>[_cX]_<machine>
       Best wrapper for each pool x thread cell.
   region_effect/<mix>[_cX]_p<pool>_<machine>
@@ -24,7 +28,7 @@ import sys
 from pathlib import Path
 
 from common import (
-    context_pools, distinct, fig_candidate_comparison,
+    CANDIDATE_GROUPS, context_pools, distinct, fig_candidate_comparison,
     fig_relative_region_map, fig_winner_map, fig_workload_health, load,
     operating_points, prepare_output_dir, safe_num, tag_for,
 )
@@ -52,6 +56,11 @@ def main():
             tag = tag_for(rows, machines, machine, mix, cross, flow, util)
             fig_candidate_comparison(rows, machine, mix, cross, flow, util,
                                      out["performance"] / tag)
+            for group in CANDIDATE_GROUPS:
+                fig_candidate_comparison(
+                    rows, machine, mix, cross, flow, util,
+                    out["performance"] / f"{tag}_{group}",
+                    group=group)
             fig_winner_map(rows, machine, mix, cross, flow, util,
                            out["winner_map"] / tag)
             fig_workload_health(rows, machine, mix, cross, flow, util,

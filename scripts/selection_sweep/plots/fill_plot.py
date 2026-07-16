@@ -10,8 +10,9 @@ thread plane matters.
         benches/data/selection_fill/ figures/selection_fill/
 
 Figures:
-  fill_sensitivity/<mix>[_cX]_<machine>
-      Absolute latency/throughput vs target fill at a representative thread.
+  fill_sensitivity/<mix>[_cX]_<machine>_pX_{depot,native}
+      Absolute latency/throughput vs target fill for one pool, with thread
+      counts shown side by side and candidates split by wrapper regime.
   winner_map/<mix>[_cX]_<machine>
       Best candidate for each pool x fill x thread cell.
   capacity_cliff/<mix>[_cX]_<machine>
@@ -23,11 +24,12 @@ import sys
 from pathlib import Path
 
 from common import (
-    MAX_TARGET_FILL_ERROR_PP, MIN_OPERATION_SUCCESS_PCT, PERF_METRICS,
-    candidates, candidate_color, candidate_label, candidate_line, cellval,
-    common_pin, distinct, finish, fmt_num, grade_proxies, graded_cell,
-    instant_floor_ns, load, plot_graded, plt, prepare_output_dir,
-    render_winner_map, safe_num, status_valid_pct,
+    CANDIDATE_GROUPS, GROUP_DESC, MAX_TARGET_FILL_ERROR_PP,
+    MIN_OPERATION_SUCCESS_PCT, PERF_METRICS, candidates, candidate_color,
+    candidate_group, candidate_label, candidate_line, candidate_sort_key,
+    cellval, common_pin, distinct, finish, fmt_num, grade_proxies,
+    graded_cell, instant_floor_ns, load, plot_graded, plt,
+    prepare_output_dir, render_winner_map, safe_num, status_valid_pct,
 )
 
 PREFERRED_THREADS = (16.0, 8.0, 4.0)
@@ -63,8 +65,35 @@ def axis_threads(rows, machine, mix, cross):
     return distinct(axis_rows(rows, machine, mix, cross), "threads")
 
 
+def axis_pool_threads(rows, machine, mix, cross, pool):
+    return distinct(
+        [r for r in axis_rows(rows, machine, mix, cross)
+         if r.get("pool_frames") == pool],
+        "threads",
+    )
+
+
 def axis_fills(rows, machine, mix, cross):
     return distinct(axis_rows(rows, machine, mix, cross), "util_peak_pct")
+
+
+def axis_pool_fills(rows, machine, mix, cross, pool):
+    return distinct(
+        [r for r in axis_rows(rows, machine, mix, cross)
+         if r.get("pool_frames") == pool],
+        "util_peak_pct",
+    )
+
+
+def fill_candidates(rows, machine, mix, cross, pool):
+    cs = {
+        (r["alloc"], r["wrapper"])
+        for r in axis_rows(rows, machine, mix, cross)
+        if r.get("pool_frames") == pool
+        and r.get("alloc")
+        and r.get("wrapper")
+    }
+    return sorted(cs, key=candidate_sort_key)
 
 
 def representative_thread(rows, machine, mix, cross):
@@ -84,23 +113,29 @@ def tag_for_fill(rows, machines, machine, mix, cross):
     return "_".join(parts)
 
 
-def fig_fill_sensitivity(rows, machine, mix, cross, out):
-    """Headline: performance over the target-fill axis."""
-    pools = axis_pools(rows, machine, mix, cross)
-    fills = axis_fills(rows, machine, mix, cross)
-    thread = representative_thread(rows, machine, mix, cross)
-    cs = candidates(rows, machine, mix, cross)
-    if thread is None or not pools or not fills or not cs:
+def fig_fill_sensitivity(rows, machine, mix, cross, pool, out, *, group=None):
+    """Headline: performance over the target-fill axis for one pool."""
+    fills = axis_pool_fills(rows, machine, mix, cross, pool)
+    threads = axis_pool_threads(rows, machine, mix, cross, pool)
+    all_cs = fill_candidates(rows, machine, mix, cross, pool)
+    cs = all_cs
+    if group is not None:
+        cs = [c for c in all_cs if candidate_group(c) == group]
+        if group == "depot":
+            anchor = ("llfree", "lf")
+            if anchor in all_cs and anchor not in cs:
+                cs = sorted(cs + [anchor], key=candidate_sort_key)
+    if not fills or not threads or not cs:
         print(f"skip {out} - no data")
         return
 
     x = [float(fill) for fill in fills]
-    fig, axes = plt.subplots(len(PERF_METRICS), len(pools),
-                             figsize=(3.35 * len(pools) + 1.0,
+    fig, axes = plt.subplots(len(PERF_METRICS), len(threads),
+                             figsize=(2.85 * len(threads) + 1.0,
                                       2.55 * len(PERF_METRICS) + 0.7),
                              squeeze=False, sharex=True)
     for ri, (label, cls, metric, unit, _, logy) in enumerate(PERF_METRICS):
-        for ci, pool in enumerate(pools):
+        for ci, thread in enumerate(threads):
             ax = axes[ri][ci]
             had_positive = False
             for cand in cs:
@@ -120,7 +155,7 @@ def fig_fill_sensitivity(rows, machine, mix, cross, out):
                 ax.set_yscale("log")
             ax.grid(True, ls=":", lw=0.5, alpha=0.6)
             if ri == 0:
-                ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
+                ax.set_title(f"threads: {int(thread)}", fontsize=9)
             if ri == len(PERF_METRICS) - 1:
                 ax.set_xlabel("target fill (%)")
             if ci == 0:
@@ -129,9 +164,10 @@ def fig_fill_sensitivity(rows, machine, mix, cross, out):
     handles, _ = axes[0][0].get_legend_handles_labels()
     axes[0][0].legend(handles=handles + grade_proxies(), fontsize=5.5,
                       frameon=False, ncol=2)
+    scope = f" - {GROUP_DESC[group]}" if group is not None else ""
     fig.suptitle(
-        f"Target-fill sensitivity ({machine}, mix={mix}, "
-        f"cross={fmt_num(cross)}%, threads={int(thread)}). Solid = "
+        f"Target-fill sensitivity{scope} ({machine}, mix={mix}, "
+        f"cross={fmt_num(cross)}%, pool={int(pool)} frames). Solid = "
         "comparison-grade; dashed/open = low-confidence; x = saturated; "
         "triangle = measured but unavailable metric.",
         fontsize=10,
@@ -309,8 +345,13 @@ def main():
     for machine in machines:
         for mix, cross in fill_points(rows, machine):
             tag = tag_for_fill(rows, machines, machine, mix, cross)
-            fig_fill_sensitivity(rows, machine, mix, cross,
-                                 out["fill_sensitivity"] / tag)
+            for pool in axis_pools(rows, machine, mix, cross):
+                pool_tag = f"{tag}_p{safe_num(pool)}"
+                for group in CANDIDATE_GROUPS:
+                    fig_fill_sensitivity(
+                        rows, machine, mix, cross, pool,
+                        out["fill_sensitivity"] / f"{pool_tag}_{group}",
+                        group=group)
             fig_winner_map(rows, machine, mix, cross,
                            out["winner_map"] / tag)
             fig_capacity_cliff(rows, machine, mix, cross,

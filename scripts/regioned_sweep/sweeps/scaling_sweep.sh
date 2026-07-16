@@ -6,12 +6,8 @@
 #   2. meta  — capture provenance -> benches/data/regioned_scaling/<machine>.meta.json
 #   3. plot  — render figures     -> figures/regioned_scaling/
 #
-# Isolates the region axis at a fixed mid-fill target and the kernel mix, over the
-# full thread ladder and one symmetric cross-region-free point. Answers the core
-# question: does splitting the allocator into regions reduce contention enough to
-# pay for routing and smaller per-region pools? Total usable capacity is held fixed
-# across region counts (equal layout), so more regions == smaller per-region pools.
-# `bare` and `depot` baselines are the R=1 reference curves.
+# Isolates the region axis at a fixed mid-fill target and the kernel mix + base/multi/huge
+# single class mixes, over the full thread ladder and one symmetric cross-region-free point.
 #
 # Per-machine files (named by $MACHINE, default: hostname slug).
 #
@@ -33,8 +29,8 @@ cd "$SCRIPT_DIR/../../.."
 STUDY=regioned_scaling
 export REG_REGIONS="${REG_REGIONS:-1,2,4,8}"
 export REG_LAYOUT="${REG_LAYOUT:-equal}"
-export REG_POOLS="${REG_POOLS:-65536,262144}"
-export REG_MIX="${REG_MIX:-kernel}"
+export REG_POOLS="${REG_POOLS:-262144}"
+export REG_MIX="${REG_MIX:-kernel,base,multi,huge}"
 export REG_CROSS="${REG_CROSS:-0,20}"
 export REG_FLOWS="${REG_FLOWS:-symmetric}"
 export REG_UTIL_PEAK="${REG_UTIL_PEAK:-70}"

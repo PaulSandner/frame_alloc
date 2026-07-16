@@ -10,7 +10,7 @@ by the ignored `spurious_oom_retry_sweep` cargo test via
 Figures:
   * retry_rate_all      all allocators, mean rate with min/max tail whiskers
   * retry_rate_focus    bitmap/summary only
-  * retries4_scaling    bitmap/summary mean residual rate at max_retries=4
+  * retries8_scaling    bitmap/summary mean residual rate at max_retries=8
 """
 import csv
 import os
@@ -209,13 +209,13 @@ def plot_retry_rate(stats, out, allocs, title):
     finish(fig, out)
 
 
-def plot_retries4_scaling(stats, out):
+def plot_retries8_scaling(stats, out):
     rows = [
         r for r in stats
-        if r["retries"] == 4 and r["allocator"] in ("bitmap_buddy", "summary_buddy")
+        if r["retries"] == 8 and r["allocator"] in ("bitmap_buddy", "summary_buddy")
     ]
     if not rows:
-        print(f"skip {out} — no max_retries=4 rows")
+        print(f"skip {out} — no max_retries=8 rows")
         return
     machines = distinct(rows, "machine")
     slacks = distinct(rows, "slack")
@@ -278,7 +278,7 @@ def plot_retries4_scaling(stats, out):
         if ri == len(slacks) - 1:
             ax.set_xlabel("threads", fontsize=8)
     axes[0][0].legend(fontsize=6.5, frameon=False)
-    fig.suptitle("Residual spurious OOM at max_retries=4", fontsize=10)
+    fig.suptitle("Residual spurious OOM at max_retries=8", fontsize=10)
     finish(fig, out)
 
 
@@ -321,7 +321,7 @@ def main():
          if any(r["allocator"] == a for r in stats)],
         "Bitmap vs summary buddy retry sweep",
     )
-    plot_retries4_scaling(stats, outdir / "retries4_scaling")
+    plot_retries8_scaling(stats, outdir / "retries8_scaling")
 
 
 if __name__ == "__main__":

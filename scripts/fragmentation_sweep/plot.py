@@ -44,12 +44,14 @@ NUM = (
     "alloc_fail", "operation_success_pct", "fill_error_pp",
 )
 
-ALLOC_ORDER = ["bitmap", "summary", "list", "freelist"]
+ALLOC_ORDER = ["bitmap", "summary", "list", "freelist", "llfree", "ext-buddy"]
 ALLOC_COLOR = {
     "bitmap": "#1f77b4",
     "summary": "#2ca02c",
     "list": "#ff7f0e",
     "freelist": "#d62728",
+    "llfree": "#9467bd",
+    "ext-buddy": "#8c564b",
 }
 MIX_ORDER = ["base", "multi", "kernel", "huge", "huge-heavy"]
 MIX_COLOR = {

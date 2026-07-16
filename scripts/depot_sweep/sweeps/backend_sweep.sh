@@ -29,7 +29,7 @@ LABEL="depot_sweep backend sensitivity"
 PLOT_SCRIPT=backend_plot.py
 
 export DEP_BACKENDS="${DEP_BACKENDS:-summary,freelist,bitmap}"
-export DEP_POOLS="${DEP_POOLS:-16384,32768,65536,131072,262144}"
+export DEP_POOLS="${DEP_POOLS:-16384,65536,262144,1048576}"
 export DEP_UTIL_PEAK="${DEP_UTIL_PEAK:-50,70}"
 export DEP_CAPS="${DEP_CAPS:-128}"
 export DEP_DCAPS="${DEP_DCAPS:-512}"

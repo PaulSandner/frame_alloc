@@ -30,7 +30,7 @@ PLOT_SCRIPT=util_plot.py
 DONE_MSG="depot_util (phase B) artifacts written"
 
 export DEP_BACKENDS="${DEP_BACKENDS:-summary}"
-export DEP_POOLS="${DEP_POOLS:-16384,32768,65536,131072,262144}"
+export DEP_POOLS="${DEP_POOLS:-16384,65536,262144,1048576}"
 export DEP_UTIL_PEAK="${DEP_UTIL_PEAK:-30,50,70,85}"
 export DEP_CAPS="${DEP_CAPS:-128}"
 export DEP_DCAPS="${DEP_DCAPS:-512}"

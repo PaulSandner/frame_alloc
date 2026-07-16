@@ -34,7 +34,7 @@ cd "$SCRIPT_DIR/../../.."
 STUDY=regioned_sweep
 export REG_REGIONS="${REG_REGIONS:-1,2,4,8}"
 export REG_LAYOUT="${REG_LAYOUT:-equal}"
-export REG_POOLS="${REG_POOLS:-65536,262144}"
+export REG_POOLS="${REG_POOLS:-65536,262144,1048576}"
 export REG_MIX="${REG_MIX:-kernel}"
 export REG_CROSS="${REG_CROSS:-0,20}"
 export REG_FLOWS="${REG_FLOWS:-symmetric}"

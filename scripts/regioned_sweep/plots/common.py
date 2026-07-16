@@ -136,6 +136,14 @@ FALLBACK_COLORS = (
     "#17becf", "#bcbd22", "#e377c2", "#4c78a8", "#f58518", "#54a24b",
 )
 
+# Match selection_sweep's primary performance split: keep same-wrapper-regime
+# comparisons readable while winner maps and relative-region maps stay combined.
+CANDIDATE_GROUPS = ("depot", "native")
+GROUP_DESC = {
+    "depot": "depot-backed wrappers",
+    "native": "native wrappers",
+}
+
 
 def load_instant_floor_ns(csv_path):
     meta = csv_path.with_suffix(".meta.json")
@@ -283,6 +291,10 @@ def regioned_wrappers(rows, **pin):
         w for w in candidate_wrappers(rows, **pin)
         if parse_wrapper(w)[0].startswith("regioned")
     ]
+
+
+def candidate_group(wrapper):
+    return "depot" if parse_wrapper(wrapper)[3] else "native"
 
 
 def baseline_wrapper(rows, wants_depot, **pin):
@@ -682,12 +694,23 @@ def status_valid_pct(rows, **cell_pin):
 
 
 def fig_candidate_comparison(rows, machine, mix, cross, flow, util, out,
-                             metrics=PERF_METRICS):
+                             metrics=PERF_METRICS, *, group=None,
+                             stat="p99"):
+    """Absolute performance curves over the primary pool x thread grid.
+
+    With `group` set ("depot" or "native"), only that wrapper regime's
+    candidates are drawn. With `stat="tail"`, latency panels keep the p99 line
+    and shade each candidate's p50..p999 spread behind it.
+    """
+    tail = stat == "tail"
     pools = context_pools(rows, machine, mix, cross, flow, util)
     threads = context_threads(rows, machine, mix, cross, flow, util)
-    wrappers = candidate_wrappers(rows, machine=machine, mix=mix,
-                                  cross_cpu=cross, flow=flow,
-                                  util_peak_pct=util)
+    all_wrappers = candidate_wrappers(rows, machine=machine, mix=mix,
+                                      cross_cpu=cross, flow=flow,
+                                      util_peak_pct=util)
+    wrappers = all_wrappers
+    if group is not None:
+        wrappers = [w for w in all_wrappers if candidate_group(w) == group]
     if not pools or not threads or not wrappers:
         print(f"skip {out} - no data")
         return
@@ -697,20 +720,37 @@ def fig_candidate_comparison(rows, machine, mix, cross, flow, util, out,
                              squeeze=False, sharex=True)
     xs = range(len(threads))
     for ri, (label, cls, metric, unit, _, logy) in enumerate(metrics):
+        band = tail and unit == "ns"
         for ci, pool in enumerate(pools):
             ax = axes[ri][ci]
             had_positive = False
             for wrapper in wrappers:
+                cell_pin = dict(
+                    alloc="summary", wrapper=wrapper,
+                    **pin(machine, mix, cross, flow, util, pool, cls=cls))
                 cells = [
-                    graded_cell(rows, metric, alloc="summary", wrapper=wrapper,
-                                **pin(machine, mix, cross, flow, util, pool,
-                                      thread, cls))
+                    graded_cell(rows, metric, threads=thread, **cell_pin)
                     for thread in threads
                 ]
                 had_positive |= any(c[1] == c[1] and c[1] > 0 for c in cells)
+                if band:
+                    lo = [
+                        graded_cell(rows, "p50_ns", threads=thread,
+                                    **cell_pin)[1]
+                        for thread in threads
+                    ]
+                    hi = [
+                        graded_cell(rows, "p999_ns", threads=thread,
+                                    **cell_pin)[1]
+                        for thread in threads
+                    ]
+                    ax.fill_between(list(xs), lo, hi,
+                                    color=candidate_color(wrapper), alpha=0.13,
+                                    lw=0, zorder=1)
                 plot_graded(ax, xs, cells, candidate_color(wrapper),
                             ls=candidate_line(wrapper),
-                            label=candidate_label(wrapper), show_spread=True)
+                            label=candidate_label(wrapper),
+                            show_spread=not band)
             if logy and had_positive:
                 ax.set_yscale("log")
             cat_axis(ax, [int(t) for t in threads])
@@ -722,13 +762,23 @@ def fig_candidate_comparison(rows, machine, mix, cross, flow, util, out,
                 unit_note = f"{unit}, log" if logy else unit
                 ax.set_ylabel(f"{label}\n{unit_note}", fontsize=8)
     handles, _ = axes[0][0].get_legend_handles_labels()
-    axes[0][0].legend(handles=handles + grade_proxies(), fontsize=5.6,
+    extra = grade_proxies()
+    if tail:
+        extra = [plt.Rectangle((0, 0), 1, 1, facecolor="#888", alpha=0.3,
+                               edgecolor="none", label="p50-p999 spread")]
+    axes[0][0].legend(handles=handles + extra, fontsize=5.6,
                       frameon=False, ncol=2)
-    fig.suptitle(
-        f"Regioned-wrapper performance ({machine}, mix={mix}, "
-        f"cross={fmt_num(cross)}%, flow={flow}, target fill={fmt_num(util)}%). "
+    scope = f" - {GROUP_DESC[group]}" if group is not None else ""
+    legend_note = (
+        "Line = p99; shaded band = p50 (typical) to p999 (deep tail)."
+        if tail else
         "Solid = comparison-grade; dashed/open = low-confidence; x = "
-        "saturated; triangle = measured but unavailable metric.",
+        "saturated; triangle = measured but unavailable metric."
+    )
+    fig.suptitle(
+        f"Regioned-wrapper performance{scope} ({machine}, mix={mix}, "
+        f"cross={fmt_num(cross)}%, flow={flow}, target fill={fmt_num(util)}%). "
+        + legend_note,
         fontsize=10,
     )
     finish(fig, out)
