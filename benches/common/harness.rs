@@ -192,6 +192,23 @@ pub fn pin_to_core(slot: usize) {
 #[cfg(not(target_os = "linux"))]
 pub fn pin_to_core(_core: usize) {}
 
+/// Number of CPUs in the benchmark budget (`BENCH_CPU_LIST`, or the process's
+/// allowed affinity mask), captured before any `pin_to_core` narrows the calling
+/// thread. Contention sweeps must size their thread ladder from this, not from
+/// `available_parallelism()`: once `micro::announce` pins the bench thread to one
+/// CPU, `available_parallelism()` (and `core_affinity::get_core_ids`) collapse to
+/// that single CPU, silently reducing every sweep to one thread on one core.
+#[cfg(target_os = "linux")]
+pub fn benchmark_cpu_count() -> usize {
+    benchmark_cpus().len()
+}
+#[cfg(not(target_os = "linux"))]
+pub fn benchmark_cpu_count() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+}
+
 /// Cache-line-aligned wrapper to stop false sharing between per-thread cells.
 #[repr(align(128))]
 pub struct CachePad<T>(pub T);

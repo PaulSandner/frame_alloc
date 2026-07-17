@@ -242,9 +242,8 @@ fn cursor_scan(c: &mut Criterion) {
 /// Thread counts swept by the contention benches: powers of two from 1 up to the
 /// machine's logical-core count, capped by `BENCH_MAX_THREADS`.
 fn thread_counts() -> Vec<usize> {
-    let hw = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(8);
+    // Read the CPU budget from the harness.
+    let hw = harness::benchmark_cpu_count();
     let cap = std::env::var("BENCH_MAX_THREADS")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
@@ -261,16 +260,13 @@ fn thread_counts() -> Vec<usize> {
 /// workers against the shared `a`; return the wall time (for `iter_custom`). Workers
 /// spin if the small free remainder is momentarily exhausted.
 fn run_concurrent<A: PhysicalAllocator + Sync>(a: &A, n_threads: usize, iters: u64) -> Duration {
-    let cores = core_affinity::get_core_ids().unwrap_or_default();
     let barrier = Barrier::new(n_threads + 1);
     std::thread::scope(|s| {
         for i in 0..n_threads {
             let barrier = &barrier;
-            let cores = &cores;
             s.spawn(move || {
-                if let Some(c) = cores.get(i % cores.len().max(1)).copied() {
-                    core_affinity::set_for_current(c);
-                }
+                // Pin from the harness CPU budget.
+                harness::pin_to_core(i);
                 let n1 = n(1);
                 barrier.wait();
                 for _ in 0..iters {
