@@ -211,9 +211,7 @@ fn summary_scan_cold(c: &mut Criterion) {
     g.finish();
 }
 
-/// Cursor gate — warm single-threaded scan. Single-threaded the cursor is only a
-/// start-hint, so this mostly confirms it adds no overhead and shows whether the hint
-/// begins to help at large `S`.
+/// Cursor gate — warm single-threaded scan.
 fn cursor_scan(c: &mut Criterion) {
     micro::announce();
     let mut g = c.benchmark_group("cursor_scan");
@@ -258,7 +256,7 @@ fn thread_counts() -> Vec<usize> {
 
 /// Run `iters` single-frame alloc+dealloc cycles on each of `n_threads` pinned
 /// workers against the shared `a`; return the wall time (for `iter_custom`). Workers
-/// spin if the small free remainder is momentarily exhausted.
+/// spin if the free remainder is momentarily exhausted.
 fn run_concurrent<A: PhysicalAllocator + Sync>(a: &A, n_threads: usize, iters: u64) -> Duration {
     let barrier = Barrier::new(n_threads + 1);
     std::thread::scope(|s| {
@@ -314,34 +312,37 @@ fn bench_contention<G: GateConfig>(
     drop((a, region));
 }
 
-/// Fixed-width pool for the summary maintenance guard.
-const SUMMARY_CONTENTION_POOL: usize = 70_000;
+/// Order-0 L1 widths swept by the summary maintenance guard.
+const SUMMARY_CONTENTION_WIDTHS: [usize; 3] = [128, 2048, 32768];
 
 /// Summary maintenance under contention. `sync_summary`'s writes to the shared
 /// summary words become a hotspot, against the deeper scan summary-off pays. Swept
-/// over fill × threads at a fixed representative width.
+/// over width × fill × threads.
 fn summary_contention(c: &mut Criterion) {
     micro::announce();
     let mut g = c.benchmark_group("summary_contention");
     g.measurement_time(Duration::from_secs(5));
     for &fill_pct in &FILLS {
-        let fill = SUMMARY_CONTENTION_POOL * fill_pct / 100;
-        for nt in thread_counts() {
-            g.throughput(Throughput::Elements(nt as u64));
-            bench_contention::<SummaryOff>(
-                &mut g,
-                &format!("summary_off_f{fill_pct}"),
-                nt,
-                SUMMARY_CONTENTION_POOL,
-                fill,
-            );
-            bench_contention::<SummaryOn>(
-                &mut g,
-                &format!("summary_on_f{fill_pct}"),
-                nt,
-                SUMMARY_CONTENTION_POOL,
-                fill,
-            );
+        for &w in &SUMMARY_CONTENTION_WIDTHS {
+            let pool = w * WORD_BITS;
+            let fill = pool * fill_pct / 100;
+            for nt in thread_counts() {
+                g.throughput(Throughput::Elements(nt as u64));
+                bench_contention::<SummaryOff>(
+                    &mut g,
+                    &format!("summary_off_f{fill_pct}_w{w}"),
+                    nt,
+                    pool,
+                    fill,
+                );
+                bench_contention::<SummaryOn>(
+                    &mut g,
+                    &format!("summary_on_f{fill_pct}_w{w}"),
+                    nt,
+                    pool,
+                    fill,
+                );
+            }
         }
     }
     g.finish();

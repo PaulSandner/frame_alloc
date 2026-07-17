@@ -24,7 +24,7 @@ COLOR = {"off": "#d62728", "on": "#1f77b4"}
 MARKER = {"off": "o", "on": "s"}
 STYLES = ["-", "--", ":", "-."]  # one per machine
 PALETTE = ["#1f77b4", "#ff7f0e", "#2ca02c", "#9467bd"]
-NUM = ("x", "median_ns", "mean_ns", "p95_ns", "p99_ns", "max_ns", "fill", "s")
+NUM = ("x", "median_ns", "mean_ns", "p95_ns", "p99_ns", "max_ns", "fill", "s", "w")
 
 
 def load(path):
@@ -149,6 +149,28 @@ def break_even(rows, *, x, col, col_order, lines, line_order, line_label="{}",
     print(f"wrote {out}.svg / .pdf")
 
 
+def plot_summary_contention(rows, outdir):
+    rows = [r for r in rows if r["group"] == "summary_contention"]
+    if any(r.get("w") is not None for r in rows):
+        facet(rows,
+              x="x", y="median_ns", band="p99_ns", col="w", row="fill",
+              col_order=[128.0, 2048.0, 32768.0],
+              row_order=[50.0, 90.0, 99.0],
+              col_label="W={:.0f}", row_label="fill {:.0f}%",
+              logx=False, xlabel="threads",
+              ylabel="op latency (ns), median→p99",
+              suptitle="Summary maintenance by width (shaded band: median→p99)",
+              out=outdir / "summary_contention")
+    else:
+        facet(rows,
+              x="x", y="median_ns", band="p99_ns", col="fill",
+              col_order=[50.0, 90.0, 99.0],
+              col_label="fill {:.0f}%", logx=False, xlabel="threads",
+              ylabel="op latency (ns), median→p99",
+              suptitle="Summary maintenance (shaded band: median→p99)",
+              out=outdir / "summary_contention")
+
+
 def main():
     src = sys.argv[1] if len(sys.argv) > 1 else "benches/data/summary_gate"
     outdir = Path(sys.argv[2] if len(sys.argv) > 2 else "figures/summary_gate")
@@ -189,12 +211,7 @@ def main():
           suptitle="Cursor gate under contention (shaded band: median→p99)",
           out=outdir / "cursor_gate_contention")
 
-    facet([r for r in rows if r["group"] == "summary_contention"],
-          x="x", y="median_ns", band="p99_ns", col="fill", col_order=[50.0, 90.0, 99.0],
-          col_label="fill {:.0f}%", logx=False, xlabel="threads",
-          ylabel="op latency (ns), median→p99",
-          suptitle="Summary maintenance (shaded band: median→p99)",
-          out=outdir / "summary_contention")
+    plot_summary_contention(rows, outdir)
 
 
 if __name__ == "__main__":

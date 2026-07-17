@@ -30,12 +30,13 @@ def slug(s):
 
 
 def parse_fn(name):
-    """variant, placement, fill, s  from the encoded function name."""
+    """variant, placement, fill, s, w from the encoded function name."""
     variant = "on" if "_on" in name else "off"
     placement = next((p for p in ("start", "mid", "end") if p in name), "")
     fill = (re.search(r"_f(\d+)", name) or [None, ""])[1] if "_f" in name else ""
     s = (re.search(r"_s(\d+)", name) or [None, ""])[1] if "_s" in name else ""
-    return variant, placement, fill, s
+    w = (re.search(r"_w(\d+)", name) or [None, ""])[1] if "_w" in name else ""
+    return variant, placement, fill, s, w
 
 
 def pct(vals, q):
@@ -66,7 +67,7 @@ def main():
     root = Path(args.criterion_dir)
     machine = args.machine or slug(socket.gethostname())
 
-    cols = ["machine", "group", "gate", "variant", "temp", "placement", "fill", "s",
+    cols = ["machine", "group", "gate", "variant", "temp", "placement", "fill", "s", "w",
             "x_name", "x", "median_ns", "mean_ns", "ci_lo_ns", "ci_hi_ns",
             "p50_ns", "p95_ns", "p99_ns", "max_ns", "n_samples"]
     w = csv.DictWriter(sys.stdout, fieldnames=cols, lineterminator="\n")
@@ -79,13 +80,13 @@ def main():
         for fdir in sorted(gdir.iterdir()):
             if not fdir.is_dir() or fdir.name == "report":
                 continue
-            variant, placement, fill, s = parse_fn(fdir.name)
+            variant, placement, fill, s, w_value = parse_fn(fdir.name)
             for xdir in sorted(fdir.iterdir()):
                 est, smp = xdir / "new" / "estimates.json", xdir / "new" / "sample.json"
                 if not est.exists() or not smp.exists():
                     continue
                 row = {"machine": machine, "group": gname, "gate": gate, "variant": variant,
-                       "temp": temp, "placement": placement, "fill": fill, "s": s,
+                       "temp": temp, "placement": placement, "fill": fill, "s": s, "w": w_value,
                        "x_name": x_name, "x": xdir.name}
                 row.update(point(est, smp))
                 w.writerow(row)
