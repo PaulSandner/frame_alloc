@@ -173,14 +173,14 @@ pub fn flush_addrs(_addrs: &[usize]) {}
 
 /// Bitmap byte length of an in-pool-bitmap buddy over `total_frames`, per
 /// order-`k` L1 words plus (when `summary_min = Some(gate)`) the summary words
-/// the `SummaryBuddyAllocator` adds above the gate.
+/// the `SummaryBuddyAllocator` adds at or above the gate.
 pub fn bitmap_bytes(total_frames: usize, orders: usize, summary_min: Option<usize>) -> usize {
     let mut words = 0usize;
     for k in 0..orders {
         let l1 = total_frames.div_ceil(1 << k).div_ceil(WORD_BITS);
         words += l1;
         if let Some(gate) = summary_min
-            && l1 > gate
+            && l1 >= gate
         {
             words += l1.div_ceil(WORD_BITS);
         }

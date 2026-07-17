@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicPtr, AtomicUsize};
 
 /// Number of times the allocator [`BitmapBuddyAllocator`] retries an
 /// allocation that failed with a *spurious* `OutOfMemory` before giving up.
-const SPURIOUS_OOM_RETRIES: usize = 8;
+const SPURIOUS_OOM_RETRIES: usize = 4;
 
 /// `ceil(total_frames / 2^k)` — number of blocks at order `k`. Overflow-safe.
 #[inline(always)]

@@ -17,6 +17,8 @@ use std::collections::HashSet;
 const PS_64: PageSize = PageSize::from_log2(6);
 const PS_256: PageSize = PageSize::from_log2(8);
 const ORDERS: usize = 3;
+const SUMMARY_ACTIVE_FRAMES: usize = 9_000;
+const CURSOR_ACTIVE_FRAMES: usize = 132_000;
 
 // `new` must be `const fn`.
 static _STATIC_SUMMARY: SummaryBuddyAllocator<ORDERS, TestProvenance> =
@@ -647,8 +649,8 @@ fn allocate_physical_rejects_page_above_max_page() {
 #[cfg_attr(audit, ignore = "audit builds are sequential-only")]
 #[test]
 fn summary_multiword_scan() {
-    let (alloc, _region) = pool(5000);
-    let n_alloc = 5000 - alloc.reserved_frames();
+    let (alloc, _region) = pool(SUMMARY_ACTIVE_FRAMES);
+    let n_alloc = SUMMARY_ACTIVE_FRAMES - alloc.reserved_frames();
 
     let addrs: Vec<usize> = (0..n_alloc)
         .map(|_| alloc.allocate_physical(PS_64, N1).expect("drain failed"))
@@ -673,8 +675,8 @@ fn summary_multiword_scan() {
 
 #[test]
 fn stale_positive_summary_bit_is_repaired_on_probe() {
-    let (alloc, region) = pool(5000);
-    let n_alloc = 5000 - alloc.reserved_frames();
+    let (alloc, region) = pool(SUMMARY_ACTIVE_FRAMES);
+    let n_alloc = SUMMARY_ACTIVE_FRAMES - alloc.reserved_frames();
 
     let addrs: Vec<usize> = (0..n_alloc)
         .map(|_| alloc.allocate_physical(PS_64, N1).expect("drain failed"))
@@ -721,8 +723,8 @@ fn stale_positive_summary_bit_is_repaired_on_probe() {
 #[cfg_attr(audit, ignore = "audit builds are sequential-only")]
 #[test]
 fn cursor_active_drain_refill() {
-    let (alloc, _region) = pool(70000);
-    let n_alloc = 70000 - alloc.reserved_frames();
+    let (alloc, _region) = pool(CURSOR_ACTIVE_FRAMES);
+    let n_alloc = CURSOR_ACTIVE_FRAMES - alloc.reserved_frames();
 
     let addrs: Vec<usize> = (0..n_alloc)
         .map(|_| alloc.allocate_physical(PS_64, N1).expect("drain failed"))

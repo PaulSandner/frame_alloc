@@ -351,13 +351,12 @@ fn summary_contention(c: &mut Criterion) {
     g.finish();
 }
 
-/// Cursor under contention: Swept over `S` (via pool size) × threads at the high
-/// fill levels (90/99%) where the frontier actually converges.
+/// Cursor under contention: Swept over `S` (via pool size) × threads for `FILLS`.
 fn cursor_contention(c: &mut Criterion) {
     micro::announce();
     let mut g = c.benchmark_group("cursor_contention");
     g.measurement_time(Duration::from_secs(5));
-    for &fill_pct in &[90usize, 99] {
+    for &fill_pct in &FILLS {
         for &s in &CURSOR_S {
             let pool = s * WORD_BITS * WORD_BITS;
             let fill = pool * fill_pct / 100;

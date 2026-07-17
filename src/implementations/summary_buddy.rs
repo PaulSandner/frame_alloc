@@ -14,7 +14,7 @@ const SPURIOUS_OOM_RETRIES: usize = 8;
 ///
 /// The production allocator uses [`DefaultGates`].
 pub trait GateConfig {
-    /// Minimum L1 words an order must have before it is given a summary segment.
+    /// Minimum L1 words an order must have to be given a summary segment.
     const SUMMARY_MIN_L1_WORDS: usize;
     /// Minimum summary words an order must have before the frontier cursor is used.
     const CURSOR_MIN_SUMMARY_WORDS: usize;
@@ -23,8 +23,8 @@ pub trait GateConfig {
 /// Default, production gate values.
 pub struct DefaultGates;
 impl GateConfig for DefaultGates {
-    const SUMMARY_MIN_L1_WORDS: usize = 64;
-    const CURSOR_MIN_SUMMARY_WORDS: usize = 128;
+    const SUMMARY_MIN_L1_WORDS: usize = 128;
+    const CURSOR_MIN_SUMMARY_WORDS: usize = 32;
 }
 
 /// `ceil(total_frames / 2^k)` - number of blocks at order `k`. Overflow-safe.
@@ -51,7 +51,7 @@ const fn alloc_bitmap_words_for(
     let mut k = 0;
     while k < orders {
         let l1 = words_for_bits(blocks_at_order(total_frames, k));
-        let summary = if l1 > summary_min_l1_words {
+        let summary = if l1 >= summary_min_l1_words {
             words_for_bits(l1)
         } else {
             0
@@ -315,7 +315,7 @@ impl<const ORDERS: usize, P: Provenance, G: GateConfig> SummaryBuddyAllocator<OR
         for k in 0..ORDERS {
             self.summary_word_offsets[k].store(off, Relaxed);
             let l1_words = self.bitmap_lens[k].load(Relaxed);
-            let words = if l1_words > G::SUMMARY_MIN_L1_WORDS {
+            let words = if l1_words >= G::SUMMARY_MIN_L1_WORDS {
                 words_for_bits(l1_words)
             } else {
                 0
@@ -478,7 +478,7 @@ impl<const ORDERS: usize, P: Provenance, G: GateConfig> SummaryBuddyAllocator<OR
             // Fast path: Summary scan.
             if n_sum != 0 {
                 let sum_off = self.summary_word_offsets[k].load(Relaxed);
-                let use_cursor = n_sum > G::CURSOR_MIN_SUMMARY_WORDS;
+                let use_cursor = n_sum >= G::CURSOR_MIN_SUMMARY_WORDS;
                 let cur = if use_cursor {
                     self.summary_cursor[k].load(Relaxed)
                 } else {
