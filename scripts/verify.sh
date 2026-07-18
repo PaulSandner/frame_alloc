@@ -71,7 +71,7 @@ run_miri() {
 
 run_miri_concurrent() {
     echo "== Miri (concurrent) — weak-memory emulation + schedule exploration =="
-    MIRIFLAGS="-Zmiri-permissive-provenance -Zmiri-many-seeds=0..8" \
+    MIRIFLAGS="-Zmiri-permissive-provenance -Zmiri-many-seeds=0..16" \
         cargo +nightly miri test --features stats --lib --test conformance \
         -- concurrent mutual_exclusion_under_contention
 }

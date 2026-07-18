@@ -16,7 +16,7 @@ use std::{
     thread,
 };
 
-const SPURIOUS_OOM_RETRIES: usize = 4;
+const SPURIOUS_OOM_RETRIES: usize = 8;
 const BASE: PageSize = PageSize::from_log2(6);
 const ORDERS: usize = 3;
 const SLACK: usize = 4;

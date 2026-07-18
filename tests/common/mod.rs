@@ -87,17 +87,17 @@ unsafe impl Provenance for HhdmProvenance {
     }
 }
 
-#[cfg(feature = "stats")]
 #[allow(unused_imports)]
 pub use regioned::Regioned1;
 
 /// Single-region `RegionedAllocator` adapter used to drive the wrapper through
 /// the black-box conformance suite.
-#[cfg(feature = "stats")]
 mod regioned {
     use core::num::NonZeroUsize;
+    #[cfg(feature = "stats")]
+    use frame_alloc::AllocatorStats;
     use frame_alloc::{
-        AllocError, AllocatorStats, InitError, PageSize, PhysRange, PhysicalAllocator, RegionInit,
+        AllocError, InitError, PageSize, PhysRange, PhysicalAllocator, RegionInit,
         RegionedAllocator,
     };
 
@@ -144,6 +144,7 @@ mod regioned {
         }
     }
 
+    #[cfg(feature = "stats")]
     impl<A: AllocatorStats> AllocatorStats for Regioned1<A> {
         fn total_bytes(&self) -> usize {
             self.0.total_bytes()

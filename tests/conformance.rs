@@ -10,16 +10,19 @@
 //! carve metadata out of the managed pool (e.g. the bitmap buddy's in-pool
 //! bitmap) pass without special-casing.
 //!
-//! `AllocatorStats` is gated behind the `stats` feature, so this whole file is
-//! too; run with `cargo test --features stats`. Implementation-specific
-//! behaviour lives in the white-box unit tests under `src/tests`.
-#![cfg(feature = "stats")]
+//! `AllocatorStats` is gated behind the `stats` feature, so the report-derived
+//! tests are too; run with `cargo test --features stats` for the full suite.
+//! The contract-error tests (`InitError` taxonomy, request validation) need no
+//! stats and run in every build. Implementation-specific behaviour lives in
+//! the white-box unit tests under `src/tests`.
 
 mod common;
 
 use common::{N1, OwnedRegion, PS_64, PS_256, Regioned1, TestProvenance, n};
+#[cfg(feature = "stats")]
+use frame_alloc::AllocatorStats;
 use frame_alloc::{
-    AllocError, AllocatorStats, BitmapBuddyAllocator, DepotAllocator, FreeListAllocator, InitError,
+    AllocError, BitmapBuddyAllocator, DepotAllocator, FreeListAllocator, InitError,
     ListBuddyAllocator, MagazineAllocator, NoCpuId, PageSize, PhysRange, PhysicalAllocator,
     RegionInit, SummaryBuddyAllocator,
 };
@@ -34,10 +37,15 @@ macro_rules! conformance_suite {
     ($name:ident, $make:expr) => {
         mod $name {
             use super::*;
+            #[cfg(feature = "stats")]
             use core::sync::atomic::{AtomicUsize, Ordering};
+            #[cfg(feature = "stats")]
             use std::collections::HashSet;
+            #[cfg(feature = "stats")]
             use std::sync::Arc;
+            #[cfg(feature = "stats")]
             use std::thread;
+            #[cfg(feature = "stats")]
             use std::vec::Vec;
 
             /// Build an `$frames`-frame, fully-usable pool aligned to the max
@@ -53,6 +61,7 @@ macro_rules! conformance_suite {
                 };
             }
 
+            #[cfg(feature = "stats")]
             #[test]
             fn alloc_is_frame_aligned_and_roundtrips() {
                 let fs = PS_64.bytes();
@@ -71,6 +80,7 @@ macro_rules! conformance_suite {
                 assert_eq!(a.free_bytes(), before, "free pool restored after dealloc");
             }
 
+            #[cfg(feature = "stats")]
             #[test]
             fn total_bytes_stable_across_alloc() {
                 pool!(a, _region, 8);
@@ -91,6 +101,7 @@ macro_rules! conformance_suite {
                 assert_eq!(a.total_bytes(), total, "total_bytes unaffected by dealloc");
             }
 
+            #[cfg(feature = "stats")]
             #[test]
             fn drain_to_empty_then_recover() {
                 let fs = PS_64.bytes();
@@ -141,9 +152,11 @@ macro_rules! conformance_suite {
 
                 // phys_base + 1 is not base-frame aligned — a checkable failure.
                 let bad = unsafe { a.try_init_region(region.addr() + 1, fs * frames) };
-                assert!(
-                    matches!(bad, Err(InitError::Misaligned { .. })),
-                    "expected Misaligned, got {bad:?}"
+                assert_eq!(
+                    bad,
+                    Err(InitError::Misaligned {
+                        required: PS_64.bytes()
+                    })
                 );
 
                 // Untouched: the once was not consumed, so a corrected retry works.
@@ -167,6 +180,106 @@ macro_rules! conformance_suite {
                 assert_eq!(second, Err(InitError::AlreadyInitialized));
             }
 
+            // ---- InitError taxonomy: uniform, checkable preconditions ----
+            // Moved out of the per-backend white-box suites: these provoke the
+            // contract-level `InitError` variants, so every implementation is
+            // held to the identical validation spec (including the wrappers'
+            // error forwarding).
+
+            #[test]
+            fn unsorted_usable_errors() {
+                let fb = PS_64.bytes();
+                let region = OwnedRegion::new(16 * fb, PS_256.bytes());
+                let base = region.addr();
+                let usable = [
+                    PhysRange {
+                        base: base + 8 * fb,
+                        len: 4 * fb,
+                    },
+                    PhysRange { base, len: 4 * fb },
+                ];
+                let a = ($make)(PS_64);
+                let e = unsafe { a.try_init(base, 16 * fb, &usable) };
+                assert_eq!(e, Err(InitError::InvalidUsable { index: 1 }));
+            }
+
+            #[test]
+            fn overlapping_usable_errors() {
+                let fb = PS_64.bytes();
+                let region = OwnedRegion::new(16 * fb, PS_256.bytes());
+                let base = region.addr();
+                let usable = [
+                    PhysRange { base, len: 8 * fb },
+                    PhysRange {
+                        base: base + 4 * fb,
+                        len: 8 * fb,
+                    },
+                ];
+                let a = ($make)(PS_64);
+                let e = unsafe { a.try_init(base, 16 * fb, &usable) };
+                assert_eq!(e, Err(InitError::InvalidUsable { index: 1 }));
+            }
+
+            #[test]
+            fn out_of_span_usable_errors() {
+                let fb = PS_64.bytes();
+                let region = OwnedRegion::new(16 * fb, PS_256.bytes());
+                let base = region.addr();
+                // 20 frames of usable range in a 16-frame span.
+                let usable = [PhysRange { base, len: 20 * fb }];
+                let a = ($make)(PS_64);
+                let e = unsafe { a.try_init(base, 16 * fb, &usable) };
+                assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
+            }
+
+            #[test]
+            fn empty_range_errors() {
+                let fb = PS_64.bytes();
+                let region = OwnedRegion::new(16 * fb, PS_256.bytes());
+                let base = region.addr();
+                let usable = [PhysRange { base, len: 0 }];
+                let a = ($make)(PS_64);
+                let e = unsafe { a.try_init(base, 16 * fb, &usable) };
+                assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
+            }
+
+            #[test]
+            fn unaligned_range_base_errors() {
+                let fb = PS_64.bytes();
+                let region = OwnedRegion::new(16 * fb, PS_256.bytes());
+                let base = region.addr();
+                let usable = [PhysRange {
+                    base: base + 1,
+                    len: 4 * fb,
+                }];
+                let a = ($make)(PS_64);
+                let e = unsafe { a.try_init(base, 16 * fb, &usable) };
+                assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
+            }
+
+            #[test]
+            fn unaligned_range_len_errors() {
+                let fb = PS_64.bytes();
+                let region = OwnedRegion::new(16 * fb, PS_256.bytes());
+                let base = region.addr();
+                let usable = [PhysRange {
+                    base,
+                    len: 4 * fb + 1,
+                }];
+                let a = ($make)(PS_64);
+                let e = unsafe { a.try_init(base, 16 * fb, &usable) };
+                assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
+            }
+
+            #[test]
+            fn init_zero_total_frames_errors() {
+                let region = OwnedRegion::new(PS_256.bytes(), PS_256.bytes());
+                let a = ($make)(PS_64);
+                let e = unsafe { a.try_init_region(region.addr(), 0) };
+                assert_eq!(e, Err(InitError::InvalidSpan));
+            }
+
+            #[cfg(feature = "stats")]
             #[test]
             fn holes_are_never_handed_out() {
                 let fb = PS_64.bytes();
@@ -210,6 +323,7 @@ macro_rules! conformance_suite {
                 );
             }
 
+            #[cfg(feature = "stats")]
             #[test]
             fn add_usable_grows_free_pool() {
                 let fb = PS_64.bytes();
@@ -259,6 +373,7 @@ macro_rules! conformance_suite {
                 );
             }
 
+            #[cfg(feature = "stats")]
             #[cfg_attr(audit, ignore = "audit builds are sequential-only")]
             #[test]
             fn concurrent_alloc_no_duplicates() {
@@ -314,6 +429,7 @@ macro_rules! conformance_suite {
                 assert_eq!(a.free_bytes(), capacity * fs, "pool fully reassembled");
             }
 
+            #[cfg(feature = "stats")]
             #[cfg_attr(audit, ignore = "audit builds are sequential-only")]
             #[test]
             fn concurrent_alloc_dealloc_churn() {

@@ -7,10 +7,7 @@
 extern crate std;
 
 use crate::tests::common::{HhdmProvenance, N1, OwnedRegion, TestProvenance, n};
-use crate::{
-    AllocatorStats, FreeListAllocator, InitError, PageSize, PhysRange, PhysicalAllocator,
-    RegionInit,
-};
+use crate::{AllocatorStats, FreeListAllocator, PageSize, PhysicalAllocator, RegionInit};
 use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
@@ -396,127 +393,6 @@ fn invariant_holds_after_random_ops() {
     }
     assert_eq!(alloc.free_run_count(), 1, "pool must reassemble to one run");
     assert_eq!(alloc.free_bytes(), FRAMES * fs);
-}
-
-#[test]
-fn unsorted_usable_errors() {
-    let fb = PS_64.bytes();
-    let region = OwnedRegion::new(16 * fb, PS_256.bytes());
-    let base = region.addr();
-    let usable = [
-        PhysRange {
-            base: base + 8 * fb,
-            len: 4 * fb,
-        },
-        PhysRange { base, len: 4 * fb },
-    ];
-    let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    let e = unsafe { alloc.try_init(base, 16 * fb, &usable) };
-    assert_eq!(e, Err(InitError::InvalidUsable { index: 1 }));
-}
-
-#[test]
-fn overlapping_usable_errors() {
-    let fb = PS_64.bytes();
-    let region = OwnedRegion::new(16 * fb, PS_256.bytes());
-    let base = region.addr();
-    let usable = [
-        PhysRange { base, len: 8 * fb },
-        PhysRange {
-            base: base + 4 * fb,
-            len: 8 * fb,
-        },
-    ];
-    let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    let e = unsafe { alloc.try_init(base, 16 * fb, &usable) };
-    assert_eq!(e, Err(InitError::InvalidUsable { index: 1 }));
-}
-
-#[test]
-fn empty_range_errors() {
-    let fb = PS_64.bytes();
-    let region = OwnedRegion::new(16 * fb, PS_256.bytes());
-    let base = region.addr();
-    let usable = [PhysRange { base, len: 0 }];
-    let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    let e = unsafe { alloc.try_init(base, 16 * fb, &usable) };
-    assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
-}
-
-#[test]
-fn unaligned_range_base_errors() {
-    let fb = PS_64.bytes();
-    let region = OwnedRegion::new(16 * fb, PS_256.bytes());
-    let base = region.addr();
-    let usable = [PhysRange {
-        base: base + 1,
-        len: 4 * fb,
-    }];
-    let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    let e = unsafe { alloc.try_init(base, 16 * fb, &usable) };
-    assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
-}
-
-#[test]
-fn unaligned_range_len_errors() {
-    let fb = PS_64.bytes();
-    let region = OwnedRegion::new(16 * fb, PS_256.bytes());
-    let base = region.addr();
-    let usable = [PhysRange {
-        base,
-        len: 4 * fb + 1,
-    }];
-    let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    let e = unsafe { alloc.try_init(base, 16 * fb, &usable) };
-    assert_eq!(e, Err(InitError::InvalidUsable { index: 0 }));
-}
-
-#[test]
-fn init_unaligned_phys_base_errors() {
-    let fb = PS_64.bytes();
-    let region = OwnedRegion::new(16 * fb, PS_256.bytes());
-    let base = region.addr();
-    let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    let e = unsafe { alloc.try_init(base + 1, 16 * fb, &[]) };
-    assert_eq!(
-        e,
-        Err(InitError::Misaligned {
-            required: PS_64.bytes()
-        })
-    );
-}
-
-#[test]
-fn init_zero_total_frames_errors() {
-    let region = OwnedRegion::new(PS_256.bytes(), PS_256.bytes());
-    let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-    let e = unsafe { alloc.try_init_region(region.addr(), 0) };
-    assert_eq!(e, Err(InitError::InvalidSpan));
-}
-
-#[test]
-fn err_leaves_allocator_reusable() {
-    // A failed try_init must not consume the one-time init: a corrected retry
-    // succeeds and the allocator works.
-    let fb = PS_64.bytes();
-    let region = OwnedRegion::new(16 * fb, PS_256.bytes());
-    let base = region.addr();
-    let alloc = FreeListAllocator::<TestProvenance>::new(PS_64);
-
-    let bad = unsafe { alloc.try_init(base + 1, 16 * fb, &[]) };
-    assert_eq!(
-        bad,
-        Err(InitError::Misaligned {
-            required: PS_64.bytes()
-        })
-    );
-
-    let ok = unsafe { alloc.try_init_region(base, 16 * fb) };
-    assert_eq!(ok, Ok(()));
-    let p = alloc
-        .allocate_physical(PS_64, N1)
-        .expect("alloc after retry");
-    unsafe { alloc.deallocate_physical(PS_64, N1, p) };
 }
 
 #[cfg(audit)]
