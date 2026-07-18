@@ -35,7 +35,7 @@ PLOT_SCRIPT=mix_plot.py
 DONE_MSG="depot_mix artifacts refreshed"
 
 export DEP_POOLS="${DEP_POOLS:-16384,65536,262144}"
-export DEP_CAPS="${DEP_CAPS:-64,128,512}"
+export DEP_CAPS="${DEP_CAPS:-64,128,256,512}"
 export DEP_DCAPS="${DEP_DCAPS:-512}"
 export DEP_HANDOFF="${DEP_HANDOFF:-50}"
 export DEP_BACKENDS="${DEP_BACKENDS:-summary}"
