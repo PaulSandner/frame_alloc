@@ -2,13 +2,13 @@
   "benchmark": "selection_mix",
   "machine": "zen4",
   "hostname": "zen4-students",
-  "timestamp_utc": "2026-07-14T12:36:02+00:00",
+  "timestamp_utc": "2026-07-15T09:29:22+00:00",
   "run_window_utc": {
-    "started": "2026-07-14T12:15:02Z",
-    "finished": "2026-07-14T12:36:02Z"
+    "started": "2026-07-15T08:29:25Z",
+    "finished": "2026-07-15T09:29:22Z"
   },
   "git": {
-    "commit": "9ea6657a401bf5206f48ba6223380351d5b0425f",
+    "commit": "79d41179dcedc92a7d89b8b93dcc08db7c269dd3",
     "branch": "HEAD",
     "dirty": false,
     "describe": "thesis-bench-code",
@@ -82,9 +82,9 @@
   },
   "memory": {
     "MemTotal": "64957596 kB",
-    "MemAvailable": "60485044 kB",
+    "MemAvailable": "62988784 kB",
     "SwapTotal": "33554428 kB",
-    "SwapFree": "33265936 kB"
+    "SwapFree": "33269520 kB"
   },
   "kernel_cmdline": "BOOT_IMAGE=/boot/vmlinuz-6.8.0-100-generic root=UUID=60f094c7-d3d9-4594-88a7-ab846055282a ro",
   "bench_env": {
@@ -92,8 +92,8 @@
     "SEL_REPS": "7",
     "SEL_UTIL_CYCLES": "0",
     "SEL_CROSS": "20",
-    "SEL_MIX": "base,kernel,huge",
-    "SEL_POOLS": "65536",
+    "SEL_MIX": "base,multi,huge",
+    "SEL_POOLS": "65536,1048576",
     "SEL_UTIL_FLOOR": "50",
     "SEL_UTIL_PEAK": "70",
     "SEL_OPS_PER_FRAME": "2",
@@ -104,16 +104,16 @@
     "SEL_INCLUDE_BARE": "1",
     "BENCH_CPU_LIST": "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31",
     "BENCH_CELL_BUDGET_S": "90",
-    "BENCH_RUN_STARTED_UTC": "2026-07-14T12:15:02Z",
+    "BENCH_RUN_STARTED_UTC": "2026-07-15T08:29:25Z",
     "BENCH_LATENCY_SAMPLES": "10000",
     "BENCH_MIN_RUNTIME_MS": "500",
-    "BENCH_RUN_FINISHED_UTC": "2026-07-14T12:36:02Z",
+    "BENCH_RUN_FINISHED_UTC": "2026-07-15T09:29:22Z",
     "BENCH_IMPRACTICAL_SKIP": "2",
     "BENCH_ORDER_SEED": "2974628459203128626",
     "BENCH_ALLOW_UNSTABLE_CPU": "1"
   },
   "measurement": {
-    "instant_floor_ns": 30
+    "instant_floor_ns": 40
   },
   "harness_versions": {
     "criterion": "0.8.2"
