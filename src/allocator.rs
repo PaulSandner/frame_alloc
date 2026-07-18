@@ -150,8 +150,8 @@ pub struct PhysRange {
 /// [`InitError`]):
 ///
 /// * Backends reach the managed memory through a [`Provenance`](crate::Provenance)
-///   strategy of their own, minting pointers from the physical addresses they are
-///   given; the caller supplies no mapping pointer. Each backend's `Provenance`
+///   strategy of their own, recovering pointers for the physical addresses they
+///   are given; the caller supplies no mapping pointer. Each backend's `Provenance`
 ///   `# Safety` contract states what it requires of that mapping.
 /// * Each `usable` range's memory must be exclusively owned and not aliased while
 ///   registered.

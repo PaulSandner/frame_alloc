@@ -2,9 +2,9 @@
 
 A minimal x86-64 kernel that boots the library's production allocator under QEMU
 and exercises the actual boot path: a real BIOS memory map, a higher-half direct
-map with forged compiler provenance, a `static SummaryBuddyAllocator`, and a
-`DepotAllocator` composed over it. It allocates, writes through a frame, frees,
-and prints utilisation over the serial port.
+map with allocations created and destroyed over it, a `static SummaryBuddyAllocator`, 
+and a `DepotAllocator` composed over it. It allocates, writes through a frame, 
+frees, and prints utilisation over the serial port.
 
 ## What it demonstrates
 
@@ -17,9 +17,11 @@ into a kernel unchanged. A kernel only supplies glue, all of it visible in
    allocator over the span.
 2. **A `Provenance` strategy for the direct map** - `SummaryBuddyAllocator` keeps
    metadata in-pool, so it needs a pointer to reach it. It carries a `Provenance`
-   generic (`HhdmProv` here) and mints that pointer itself: `create(phys)` adds the
-   HHDM offset and forges fresh compiler provenance over the direct map (an opaque
-   asm block), rather than an unsound bare `addr as *mut u8`. 
+   generic (`HhdmProv` here) and obtains that pointer itself: `create(phys)` adds
+   the HHDM offset and *creates an allocation* at the result, via an asm block
+   that is a runtime no-op but opaque to the compiler, rather than an unsound bare
+   `addr as *mut u8`. `destroy` ends that allocation before the frame is handed
+   out, so the recipient's own allocation over the same memory cannot alias it.
 3. **`CpuId`** - `current_cpu()`, here `0` for a uniprocessor toy.
 4. **`InterruptControl`** - the magazine's lock is made interrupt-safe with an
    `X86Irq` strategy (`pushfq; cli` to enter, `popfq` to leave). *Scope:* this toy

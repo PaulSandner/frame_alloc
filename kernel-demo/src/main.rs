@@ -2,7 +2,8 @@
 //! QEMU-emulated hardware and exercises the real boot path:
 //!
 //! * a genuine BIOS/E820 memory map (from the bootloader),
-//! * a higher-half direct map (HHDM) with correctly forged compiler provenance,
+//! * a higher-half direct map (HHDM) over which allocations are created and
+//!   destroyed to give the compiler a story for the memory it does not know about,
 //! * a concurrency-safe `static SummaryBuddyAllocator`,
 //! * allocation, freeing, and `DepotAllocator` composition,
 //! * the `InterruptControl` arch-hook (x86 `pushfq`/`cli`) wired into the
@@ -164,12 +165,20 @@ unsafe impl InterruptControl for X86Irq {
 // Provenance over the direct map:
 //
 // Every backend reaches physical memory through a `Provenance` strategy that
-// mints a pointer from a bare physical address. `SummaryBuddyAllocator` calls it
+// obtains a pointer for a bare physical address. `SummaryBuddyAllocator` calls it
 // exactly once, at `init`, to reach the bitmap it carves from the pool; the
 // intrusive free-list backends would call it per frame in `create`/`destroy`.
+//
 // A bare `addr as *mut u8` is unsound — a physical frame was never the subject of
-// a Rust allocation — so `create` forges fresh compiler provenance over the
-// direct-mapped virtual address instead.
+// a Rust allocation — so the story told here is that `create` *creates* an
+// allocation at the direct-mapped address and `destroy` ends it again before the
+// frame is handed out. Both are no-ops at runtime but opaque to the compiler.
+// Ending the allocation is not optional: the caller will establish its own
+// allocation over the same frame, and two live allocations covering one range
+// would let the compiler assume they cannot alias.
+//
+// The bitmap this demo reaches is accessed atomically, so the volatile alternative
+// to an allocation is unavailable — there are no volatile atomic accesses.
 //
 // The HHDM offset is a boot-time runtime value, so we stash it in a global set
 // once in `kmain` before the first `create` call.
@@ -178,34 +187,53 @@ unsafe impl InterruptControl for X86Irq {
 /// `kmain` before any allocator init; read by [`HhdmProv`].
 static HHDM_OFFSET: AtomicUsize = AtomicUsize::new(0);
 
-/// Launder a direct-map virtual address into a pointer the compiler treats as a
-/// freshly created allocation, rather than a provenance-free integer cast.
+/// Create an allocation at direct-mapped `virt`, returning a pointer carrying
+/// its fresh provenance. A runtime no-op that the compiler cannot see through.
+///
+/// No `nomem`: the story this block tells is that it allocates, which is a memory
+/// effect. `assert_unchecked` gives the address back to the compiler, which the
+/// laundering deliberately took away, so alignment reasoning still works.
 #[inline]
-fn forge_provenance(virt: usize) -> *mut u8 {
+fn create_allocation(virt: usize) -> *mut u8 {
     let mut p = core::ptr::without_provenance_mut::<u8>(virt);
-    // SAFETY: pure data-flow fence — neither reads nor writes memory.
+    // SAFETY: empty asm; the pointer round-trips through a register unchanged.
     unsafe {
-        core::arch::asm!("/* {0} */", inout(reg) p, options(nomem, nostack, preserves_flags));
+        core::arch::asm!("/* {0} */", inout(reg) p, options(nostack, preserves_flags));
+        core::hint::assert_unchecked(p.addr() == virt);
     }
     p
 }
 
-/// Higher-half direct-map provenance: `phys` maps to `phys + HHDM_OFFSET`, with
-/// freshly forged provenance over the contiguous direct map.
+/// End the allocation `ptr` belongs to, so the frame can be handed out and the
+/// recipient can establish its own allocation over it without the two aliasing.
+#[inline]
+fn destroy_allocation<T>(ptr: NonNull<T>) -> usize {
+    let addr = ptr.addr().get();
+    let raw = ptr.as_ptr();
+    // SAFETY: empty asm; consumes the pointer so the compiler cannot carry
+    // provenance past this point.
+    unsafe {
+        core::arch::asm!("/* {0} */", in(reg) raw, options(nostack, preserves_flags));
+    }
+    addr
+}
+
+/// Higher-half direct-map provenance: `phys` maps to `phys + HHDM_OFFSET`, with a
+/// fresh allocation created over the contiguous direct map for each `create`.
 struct HhdmProv;
 
 // SAFETY: the bootloader's `map_physical_memory` maps all RAM contiguously at
-// `HHDM_OFFSET`, so the forged pointer is valid over the whole run at `phys`;
-// `destroy` reverses the offset exactly.
+// `HHDM_OFFSET`, so the created allocation is valid over the whole run at `phys`;
+// `destroy` ends it and reverses the offset exactly.
 unsafe impl Provenance for HhdmProv {
     unsafe fn create(phys: usize) -> NonNull<u8> {
         let virt = phys + HHDM_OFFSET.load(Relaxed);
         // SAFETY: `virt` is a live direct-map address, hence non-null.
-        unsafe { NonNull::new_unchecked(forge_provenance(virt)) }
+        unsafe { NonNull::new_unchecked(create_allocation(virt)) }
     }
 
     unsafe fn destroy<T>(ptr: NonNull<T>) -> usize {
-        (ptr.as_ptr() as usize) - HHDM_OFFSET.load(Relaxed)
+        destroy_allocation(ptr) - HHDM_OFFSET.load(Relaxed)
     }
 }
 

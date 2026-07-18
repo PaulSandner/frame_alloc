@@ -43,7 +43,7 @@ const fn alloc_bitmap_words_for(total_frames: usize, orders: usize) -> usize {
 /// (`base.bytes() << (ORDERS - 1)`).
 ///
 /// `P` is the [`Provenance`] strategy. This allocator only touches the managed
-/// memory at init - to mint a pointer to the carved bitmap - and never reaches
+/// memory at init - to recover a pointer to the carved bitmap - and never reaches
 /// into the frames it hands out; so `P::create` is called exactly once, for the
 /// bitmap, and `P::destroy` is never needed (the bitmap is permanent).
 pub struct BitmapBuddyAllocator<const ORDERS: usize, P: Provenance> {
@@ -206,8 +206,8 @@ impl<const ORDERS: usize, P: Provenance> BitmapBuddyAllocator<ORDERS, P> {
             .position(|r| r.len >= required_bytes)
             .ok_or(InitError::MetadataWontFit { required_bytes })?;
         let bitmap_phys = usable[host_idx].base;
-        // Mint provenance for the carved bitmap ourselves rather than trusting a
-        // caller-supplied span pointer: the bitmap is a contiguous, exclusively-
+        // Recover provenance for the carved bitmap ourselves rather than trusting
+        // a caller-supplied span pointer: the bitmap is a contiguous, exclusively-
         // owned run of `reserved` frames, exactly what `P::create` covers.
         // SAFETY: `bitmap_phys` is the base of the validated host range, which the
         // caller guarantees is exclusively owned and reachable through `P::create`.

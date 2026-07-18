@@ -88,7 +88,7 @@ struct InitPlan {
 /// (`base.bytes() << (ORDERS - 1)`).
 ///
 /// `P` is the [`Provenance`] strategy. Unlike the intrusive backends, this
-/// allocator only touches the managed memory at init - to mint a pointer to the
+/// allocator only touches the managed memory at init - to recover a pointer to the
 /// carved bitmap - and never reaches into the frames it hands out; so `P::create`
 /// is called exactly once, for the bitmap, and `P::destroy` is never needed (the
 /// bitmap is permanent).
