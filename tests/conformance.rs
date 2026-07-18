@@ -180,12 +180,6 @@ macro_rules! conformance_suite {
                 assert_eq!(second, Err(InitError::AlreadyInitialized));
             }
 
-            // ---- InitError taxonomy: uniform, checkable preconditions ----
-            // Moved out of the per-backend white-box suites: these provoke the
-            // contract-level `InitError` variants, so every implementation is
-            // held to the identical validation spec (including the wrappers'
-            // error forwarding).
-
             #[test]
             fn unsorted_usable_errors() {
                 let fb = PS_64.bytes();
