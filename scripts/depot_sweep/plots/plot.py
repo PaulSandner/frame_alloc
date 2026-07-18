@@ -435,12 +435,11 @@ def fig_footprint(rows, machine, mix, out):
 def fig_flush_comparison(rows, machine, mix, out):
     """Depot flush policy at the shipping cap/dcap: LazyFlush vs FullFlush.
 
-    The policy governs the contiguous-flush path. Rows expose the trade it makes:
-    whole-run throughput; peak depot occupancy (the mechanism — lazy keeps the
-    shared depot near-full, full drains it); the common-path stable tail (base
-    p99.9 — flush should not disturb it); the huge worst-case (max, where eager
-    compaction is paid — a single-sample extreme, so its rep spread is drawn); and
-    `flush_per_huge` (frames drained per huge). p99.9 rides the base class because
+    The policy governs recovery after a multi-frame backend OOM. Rows expose the
+    trade it makes: whole-run throughput; peak depot occupancy; the common-path
+    stable tail (base p99.9); the huge worst-case (max, where recovery is paid — a
+    single-sample extreme, so its rep spread is drawn); and `flush_per_huge`
+    (cached frames reclaimed across all tiers per huge attempt). p99.9 rides the base class because
     huge allocations are too rare to fill the p99.9 reservoir. Cols = pool. Both
     policies are graded (solid healthy / dashed low-confidence / x saturated)."""
     pools = mix_pools(rows, machine, mix)
@@ -452,7 +451,7 @@ def fig_flush_comparison(rows, machine, mix, out):
                ("depot occupancy", "depot_occ_pct", "base alloc", "% of dcap", False),
                ("base p99.9", "p999_ns", "base alloc", "p99.9 (ns)", True),
                ("huge worst-case", "max_ns", "huge alloc", "max (ns)", True),
-               ("flush per huge", "flush_per_huge", "base alloc", "frames", False)]
+               ("cached frames reclaimed / huge", "flush_per_huge", "base alloc", "frames", False)]
     fig, axes = plt.subplots(len(metrics), len(pools),
                              figsize=(3.4 * len(pools), 2.4 * len(metrics)),
                              squeeze=False, sharex=True)

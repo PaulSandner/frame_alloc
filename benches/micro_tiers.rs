@@ -17,9 +17,9 @@
 //!   from / drains to the depot (the depot self-establishes at BATCH frames
 //!   after two warm-up periods), so `mag − depot` isolates
 //!   (backend refill+drain) − (depot refill+drain).
-//! * **`depot_flush`** - `flush()` cost vs. depot occupancy `d` (the
-//!   explicit-reclaim / contiguous-path drain): per-op, with an untimed
-//!   exact-occupancy reload between ops. `d = 0` is the empty-flush baseline.
+//! * **`depot_flush`** - complete-wrapper `flush()` cost vs. total cached
+//!   occupancy (magazine plus depot): per-op, with an untimed exact-occupancy
+//!   reload between ops. Zero is the empty-flush baseline.
 //!
 //! Run with:
 //! ```text
@@ -146,8 +146,16 @@ fn tier_period(c: &mut Criterion) {
     g.finish();
 }
 
-/// Depot occupancies swept; multiples of BATCH so the loader lands exactly.
-const FLUSH_OCC: [usize; 5] = [0, 64, 128, 256, 512];
+/// `(magazine, depot)` occupancies swept. Non-zero depot occupancies are batch
+/// multiples so the loader lands exactly.
+const FLUSH_STATES: [(usize, usize); 6] = [
+    (0, 0),
+    (CAP, 0),
+    (CAP, 64),
+    (CAP, 128),
+    (CAP, 256),
+    (CAP, 512),
+];
 
 /// Drives the real allocator while mirroring the wrapper's mag/depot
 /// arithmetic, so states are exact without `--features stats` (and asserted
@@ -212,7 +220,14 @@ impl<'a> DepotDriver<'a> {
         assert_eq!(self.depot, d);
         assert_eq!(self.mag, CAP);
         #[cfg(feature = "stats")]
-        assert_eq!(self.a.depot_len(), d, "model diverged from allocator");
+        {
+            assert_eq!(self.a.depot_len(), d, "model diverged from allocator");
+            assert_eq!(
+                self.a.cached_frames(),
+                CAP + d,
+                "total cached occupancy diverged from allocator"
+            );
+        }
     }
 }
 
@@ -220,7 +235,8 @@ fn depot_flush(c: &mut Criterion) {
     announce();
     let mut g = c.benchmark_group("depot_flush");
     g.sample_size(30);
-    for &d in &FLUSH_OCC {
+    for &(mag, depot) in &FLUSH_STATES {
+        let cached = mag + depot;
         let a = Dep::new(BASE, Backend::new(BASE));
         let _r = build(&a);
         let alloc_ref = &a;
@@ -228,11 +244,14 @@ fn depot_flush(c: &mut Criterion) {
         bench_per_op(
             &mut g,
             "flush",
-            d,
+            cached,
             move || {
-                // The previous op emptied the depot; mirror it, then reload.
+                // The previous op emptied every cache; mirror it, then reload.
+                driver.mag = 0;
                 driver.depot = 0;
-                driver.load_depot(d);
+                if mag > 0 {
+                    driver.load_depot(depot);
+                }
             },
             || alloc_ref.flush(),
         );

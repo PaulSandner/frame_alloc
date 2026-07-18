@@ -9,21 +9,21 @@ use core::num::NonZeroUsize;
 
 const N1: NonZeroUsize = NonZeroUsize::MIN;
 
-/// Selects how a [`DepotAllocator`] returns depot-cached frames to the backend
-/// ahead of a contiguous request larger than one magazine.
+/// Selects how a [`DepotAllocator`] reclaims cached frames after the backend
+/// reports [`AllocError::OutOfMemory`] for a multi-frame request.
 pub trait FlushPolicy {
-    /// `true` to drain incrementally on demand; `false` to drain the whole depot
-    /// up front.
+    /// `true` to drain incrementally on demand; `false` to drain all wrapper
+    /// caches at once.
     const LAZY: bool;
 }
 
-/// Eager full-drain flush policy: the contiguous path returns the entire depot to
-/// the backend before allocating. Opt-in via the `P` parameter.
+/// Full-drain recovery policy: after a backend OOM, return every cached frame to
+/// the backend and retry once. Opt-in via the `P` parameter.
 pub struct FullFlush;
 
-/// Demand-driven incremental flush policy: the contiguous path returns only as many
-/// depot frames as the request needs, preserving the rest of the cache. The default
-/// for [`DepotAllocator`].
+/// Demand-driven recovery policy: after a backend OOM, return cached frames in
+/// chunks and retry as progress is made, preserving unused cache contents. The
+/// default for [`DepotAllocator`].
 pub struct LazyFlush;
 
 impl FlushPolicy for FullFlush {
@@ -42,8 +42,9 @@ impl FlushPolicy for LazyFlush {
 /// modulo `SLOTS`. `CAP` defaults to 128, `DEPOT_CAP` to 512.
 /// `I` is the [`InterruptControl`] strategy for the magazine and depot locks; it
 /// defaults to [`NoInterruptControl`].
-/// `P` is the flush policy for the contiguous path — [`FullFlush`] or
-/// [`LazyFlush`] (the default).
+/// `P` is the OOM-recovery policy for multi-frame requests — [`FullFlush`] or
+/// [`LazyFlush`] (the default). Both policies leave caches untouched when the
+/// backend satisfies the initial request.
 pub struct DepotAllocator<
     A,
     S,
@@ -57,8 +58,8 @@ pub struct DepotAllocator<
     mags: [CachePadded<Lifo<CAP, I>>; SLOTS],
     depot: CachePadded<Lifo<DEPOT_CAP, I>>,
     base_frame: PageSize,
-    /// Total base frames returned to the backend by the contiguous-path drain,
-    /// across the allocator's life. Diagnostic only.
+    /// Total cached base frames returned to the backend by explicit flushes or
+    /// OOM recovery across the allocator's life. Diagnostic only.
     #[cfg(any(feature = "stats", test))]
     frames_flushed: core::sync::atomic::AtomicUsize,
     /// Maximum number of frames simultaneously held by the shared depot.
@@ -158,9 +159,9 @@ impl<
             .load(core::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Total base frames returned to the backend by the contiguous-path drain over
-    /// this allocator's life (every [`flush`](Self::flush) / lazy drain). Monotonic;
-    /// safe to read concurrently.
+    /// Total cached base frames returned to the backend by [`flush`](Self::flush)
+    /// or OOM recovery over this allocator's life. Includes depot and magazine
+    /// frames. Monotonic and safe to read concurrently.
     #[cfg(any(feature = "stats", test))]
     pub fn frames_flushed(&self) -> usize {
         self.frames_flushed
@@ -183,17 +184,6 @@ impl<
     #[inline(always)]
     const fn batch() -> usize {
         CAP / 2
-    }
-
-    /// Number of base frames a `(ps, count)` request spans, or 0 if `ps` is smaller
-    /// than the base frame (an error the backend will reject without a flush).
-    #[inline]
-    fn request_frames(&self, ps: PageSize, count: NonZeroUsize) -> usize {
-        if ps.bytes() < self.base_frame.bytes() {
-            return 0;
-        }
-        let per = ps.bytes() >> self.base_frame.log2();
-        per.saturating_mul(count.get())
     }
 
     /// Move up to `want` frames from the shared depot into `mag`, returning the
@@ -226,33 +216,48 @@ impl<
     }
 
     fn alloc_one(&self) -> Result<usize, AllocError> {
-        let mut mag = self.mags[S::current_cpu() % SLOTS].lock();
-        if let Some(addr) = mag.pop() {
-            return Ok(addr);
-        }
+        let current = S::current_cpu() % SLOTS;
+        {
+            let mut mag = self.mags[current].lock();
+            if let Some(addr) = mag.pop() {
+                return Ok(addr);
+            }
 
-        // Empty — pull a batch from the shared depot, then hand out one of them.
-        if self.depot_to_mag(&mut mag, Self::batch()) > 0 {
-            // We moved at least one frame in, so this pop always succeeds.
+            // Empty — pull a batch from the shared depot, then hand out one.
+            if self.depot_to_mag(&mut mag, Self::batch()) > 0
+                && let Some(addr) = mag.pop()
+            {
+                return Ok(addr);
+            }
+
+            // Depot empty — refill a batch from the backend, then hand out one.
+            let mut filled = 0usize;
+            while filled < Self::batch() {
+                match self.backend.allocate_physical(self.base_frame, N1) {
+                    Ok(addr) => {
+                        mag.push(addr);
+                        filled += 1;
+                    }
+                    Err(AllocError::OutOfMemory) => break,
+                    Err(e) => return Err(e),
+                }
+            }
+
             if let Some(addr) = mag.pop() {
                 return Ok(addr);
             }
         }
 
-        // Depot empty — refill a batch from the backend, then hand out one of them.
-        let mut filled = 0usize;
-        while filled < Self::batch() {
-            match self.backend.allocate_physical(self.base_frame, N1) {
-                Ok(addr) => {
-                    mag.push(addr);
-                    filled += 1;
-                }
-                Err(AllocError::OutOfMemory) => break,
-                Err(e) => return Err(e),
+        // A sibling magazine can still own a free frame after the shared tiers
+        // are exhausted. Reuse it directly for an order-0 request.
+        for offset in 1..SLOTS {
+            let slot = (current + offset) % SLOTS;
+            if let Some(addr) = self.mags[slot].lock().pop() {
+                return Ok(addr);
             }
         }
 
-        mag.pop().ok_or(AllocError::OutOfMemory)
+        Err(AllocError::OutOfMemory)
     }
 
     /// # Safety
@@ -310,33 +315,102 @@ impl<
         moved
     }
 
-    /// Return **every** depot-cached frame to the backend. Used by [`FullFlush`] before
-    /// a contiguous request bigger than one magazine; also exposed for explicit reclaim
-    /// under memory pressure.
-    pub fn flush(&self) {
-        self.drain_chunk(DEPOT_CAP);
+    /// Return up to `want` frames from one magazine to the backend. Backend calls
+    /// happen only after releasing the magazine lock.
+    fn drain_magazine(&self, slot: usize, want: usize) -> usize {
+        let mut moved = 0;
+        let mut batch = [0usize; CAP];
+        while moved < want {
+            let take = (want - moved).min(CAP);
+            let n = {
+                let mut mag = self.mags[slot].lock();
+                let mut got = 0;
+                while got < take {
+                    match mag.pop() {
+                        Some(addr) => {
+                            batch[got] = addr;
+                            got += 1;
+                        }
+                        None => break,
+                    }
+                }
+                got
+            };
+            if n == 0 {
+                break;
+            }
+            for &addr in &batch[..n] {
+                // SAFETY: the frame was owned by this magazine until it was
+                // popped into `batch` above.
+                unsafe { self.backend.deallocate_physical(self.base_frame, N1, addr) };
+            }
+            moved += n;
+        }
+        #[cfg(any(feature = "stats", test))]
+        self.frames_flushed
+            .fetch_add(moved, core::sync::atomic::Ordering::Relaxed);
+        moved
     }
 
-    /// Satisfy a contiguous request larger than one magazine under [`LazyFlush`].
-    fn alloc_contiguous_lazy(
-        &self,
-        ps: PageSize,
-        count: NonZeroUsize,
-    ) -> Result<usize, AllocError> {
-        match self.backend.allocate_physical(ps, count) {
-            Err(AllocError::OutOfMemory) => {}
-            other => return other,
+    /// Return the current bounded snapshot of every cache tier to the backend.
+    /// No cache lock is held while invoking the backend. Concurrent frees may
+    /// repopulate a tier after its snapshot is taken.
+    pub fn flush(&self) {
+        let depot = self.depot.lock().len();
+        self.drain_chunk(depot);
+        for slot in 0..SLOTS {
+            let magazine = self.mags[slot].lock().len();
+            self.drain_magazine(slot, magazine);
         }
+    }
+
+    /// Continue a multi-frame allocation after its initial backend attempt OOMed,
+    /// draining the shared depot first and then the per-CPU magazines.
+    fn recover_lazy(&self, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError> {
         let mut chunk = Self::batch();
         loop {
-            if self.drain_chunk(chunk) == 0 {
-                return self.backend.allocate_physical(ps, count);
+            let moved = self.drain_chunk(chunk);
+            if moved == 0 {
+                break;
             }
             match self.backend.allocate_physical(ps, count) {
                 Err(AllocError::OutOfMemory) => {}
                 other => return other,
             }
             chunk = chunk.saturating_mul(2);
+        }
+
+        let current = S::current_cpu() % SLOTS;
+        for offset in 0..SLOTS {
+            let slot = (current + offset) % SLOTS;
+            let mut remaining = self.mags[slot].lock().len();
+            while remaining > 0 {
+                let moved = self.drain_magazine(slot, remaining.min(Self::batch()));
+                if moved == 0 {
+                    break;
+                }
+                remaining -= moved;
+                match self.backend.allocate_physical(ps, count) {
+                    Err(AllocError::OutOfMemory) => {}
+                    other => return other,
+                }
+            }
+        }
+
+        Err(AllocError::OutOfMemory)
+    }
+
+    fn alloc_multiframe(&self, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError> {
+        match self.backend.allocate_physical(ps, count) {
+            Err(AllocError::OutOfMemory) => {}
+            other => return other,
+        }
+
+        if P::LAZY {
+            self.recover_lazy(ps, count)
+        } else {
+            self.flush();
+            self.backend.allocate_physical(ps, count)
         }
     }
 }
@@ -355,13 +429,7 @@ unsafe impl<
         if ps == self.base_frame && count == N1 {
             return self.alloc_one();
         }
-        if self.request_frames(ps, count) > CAP {
-            if P::LAZY {
-                return self.alloc_contiguous_lazy(ps, count);
-            }
-            self.flush();
-        }
-        self.backend.allocate_physical(ps, count)
+        self.alloc_multiframe(ps, count)
     }
 
     unsafe fn deallocate_physical(&self, ps: PageSize, count: NonZeroUsize, phys: usize) {

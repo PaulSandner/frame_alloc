@@ -28,9 +28,12 @@
 //! `BENCH_CELL_BUDGET_S`, `BENCH_IMPRACTICAL_SKIP`.
 //!
 //! Build with `--features stats` to populate the fragmentation, `flush_per_huge`
-//! and `depot_occ_pct` columns. Throughput runs are uninstrumented; fresh latency
-//! runs bracket each call with `Instant::now()` (~20–40 ns floor), so read
-//! p99/p99.9 rather than p50. The floor is emitted as `instant_floor_ns=<n>`.
+//! and `depot_occ_pct` columns. `flush_per_huge` is the total number of frames
+//! reclaimed from all wrapper tiers, normalized by huge-allocation attempts; it
+//! is not restricted to frames formerly held in the shared depot. Throughput runs
+//! are uninstrumented; fresh latency runs bracket each call with `Instant::now()`
+//! (~20–40 ns floor), so read p99/p99.9 rather than p50. The floor is emitted as
+//! `instant_floor_ns=<n>`.
 
 use frame_alloc::{
     BitmapBuddyAllocator, DepotAllocator, FreeListAllocator, FullFlush, LazyFlush,
@@ -355,8 +358,8 @@ fn main() {
 
                         // One depot variant: backend `$bty` (named `$alloc`), magazine
                         // depth `$cap`, depot depth `$dcap`, flush policy `$pol`
-                        // (tag ``). The peak `depot_occ_pct` and `flush_per_huge`
-                        // counter both need the concrete type,
+                        // (tag ``). The peak `depot_occ_pct` and total wrapper
+                        // reclamation counter behind `flush_per_huge` both need the concrete type,
                         // so the snap/flush closures are annotated via `DepotT`.
                         macro_rules! depot_one {
                             ($alloc:literal, $bty:ty, $buddy:literal, $cap:literal, $dcap:literal, $pol:ty, $tag:literal) => {{

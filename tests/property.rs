@@ -518,10 +518,9 @@ fn regioned_over_magazine_matches_occupancy_oracle() {
 
 /// A magazine over a single contiguous span.
 ///
-/// `NoCpuId` pins every request to slot 0. The oracle's conservation check drains
-/// the pool by allocating until OOM, and `alloc_one` only ever refills from the
-/// current slot (it never steals from a sibling magazine), so a multi-slot
-/// selector could strand cached frames in an idle slot and trip a false leak.
+/// `NoCpuId` keeps the randomized trace deterministic by pinning requests to
+/// slot 0. Cross-slot stealing and multi-frame OOM reclamation are exercised by
+/// the wrapper-specific white-box tests.
 fn magazine_pool() -> MagazineAllocator<BitmapBuddyAllocator<ORDERS, TestProvenance>, NoCpuId, 4, 8>
 {
     MagazineAllocator::new(

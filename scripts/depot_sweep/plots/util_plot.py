@@ -232,7 +232,7 @@ def fig_flush_sensitivity(rows, machines, style, out):
          False),
         ("huge alloc p99", "p99_ns", "huge alloc", "p99 (ns)", True),
         ("huge alloc worst case", "max_ns", "huge alloc", "max (ns)", True),
-        ("frames flushed / huge", "flush_per_huge", "base alloc", "frames",
+        ("cached frames reclaimed / huge", "flush_per_huge", "base alloc", "frames",
          False),
     ]
     fig, axes = plt.subplots(len(metrics), len(pools),

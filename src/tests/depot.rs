@@ -6,6 +6,7 @@
 
 extern crate std;
 
+use crate::implementations::wrappers::depot::FlushPolicy;
 use crate::tests::common::{N1, OwnedRegion, TestProvenance};
 use crate::{
     BitmapBuddyAllocator, CpuId, DepotAllocator, FullFlush, InitError, LazyFlush,
@@ -97,6 +98,107 @@ fn fill_depot<A: PhysicalAllocator>(a: &A) {
         .map(|_| a.allocate_physical(BASE, N1).unwrap())
         .collect();
     for &p in &held {
+        unsafe { a.deallocate_physical(BASE, N1, p) };
+    }
+}
+
+fn find_aligned_run(frames: &[usize], count: usize) -> Vec<usize> {
+    let available: HashSet<usize> = frames.iter().copied().collect();
+    for &base in frames {
+        if base % (count * BASE.bytes()) == 0
+            && (0..count).all(|i| available.contains(&(base + i * BASE.bytes())))
+        {
+            return (0..count).map(|i| base + i * BASE.bytes()).collect();
+        }
+    }
+    panic!("exhausted pool must contain an aligned {count}-frame run");
+}
+
+fn recovery_pool<P: FlushPolicy>(
+    total_frames: usize,
+) -> (
+    DepotAllocator<
+        BitmapBuddyAllocator<ORDERS, TestProvenance>,
+        TestCpuId,
+        SLOTS,
+        CAP,
+        DEPOT_CAP,
+        NoInterruptControl,
+        P,
+    >,
+    OwnedRegion,
+) {
+    let total_bytes = total_frames * BASE.bytes();
+    let max_block = BASE.bytes() << (ORDERS - 1);
+    let region = OwnedRegion::new(total_bytes, max_block);
+    let alloc = DepotAllocator::new(
+        BASE,
+        BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+    );
+    unsafe { alloc.init_region(region.addr(), total_bytes) };
+    (alloc, region)
+}
+
+fn assert_multiframe_recovery<P: FlushPolicy>(request_frames: usize) {
+    set_cpu(0);
+    let (a, _region) = recovery_pool::<P>(128);
+    let mut held = Vec::new();
+    while let Ok(p) = a.allocate_physical(BASE, N1) {
+        held.push(p);
+    }
+    held.sort_unstable();
+
+    let run = find_aligned_run(&held, request_frames);
+    let release_count = (SLOTS * CAP + CAP / 2)
+        .max(request_frames)
+        .min(SLOTS * CAP + DEPOT_CAP);
+    let mut released = run.clone();
+    for &p in &held {
+        if released.len() == release_count {
+            break;
+        }
+        if !released.contains(&p) {
+            released.push(p);
+        }
+    }
+    held.retain(|p| !released.contains(p));
+
+    for (i, &p) in released.iter().enumerate() {
+        set_cpu(i % SLOTS);
+        unsafe { a.deallocate_physical(BASE, N1, p) };
+    }
+    assert!(a.depot_len() > 0, "setup must populate the shared depot");
+    assert!(
+        a.cached_frames() > a.depot_len(),
+        "setup must retain frames in magazines as well"
+    );
+
+    set_cpu(0);
+    let count = NonZeroUsize::new(request_frames).unwrap();
+    let p = a
+        .allocate_physical(BASE, count)
+        .expect("wrapper caches must be reclaimed after backend OOM");
+    let released_set: HashSet<usize> = released.iter().copied().collect();
+    assert!(
+        (0..request_frames).all(|i| released_set.contains(&(p + i * BASE.bytes()))),
+        "allocation must come from frames that were sequestered in wrapper caches"
+    );
+    assert!(a.frames_flushed() >= request_frames);
+    if !P::LAZY {
+        assert_eq!(
+            a.cached_frames(),
+            0,
+            "FullFlush must reclaim every cache tier after backend OOM"
+        );
+    } else if request_frames == 2 {
+        assert!(
+            a.cached_frames() > 0,
+            "LazyFlush should stop once partial reclamation satisfies the request"
+        );
+    }
+
+    unsafe { a.deallocate_physical(BASE, count, p) };
+    for p in held {
         unsafe { a.deallocate_physical(BASE, N1, p) };
     }
 }
@@ -196,7 +298,7 @@ fn frees_overflow_into_depot_and_other_cpu_reuses() {
 }
 
 #[test]
-fn large_request_flushes_depot() {
+fn full_policy_preserves_caches_when_backend_succeeds() {
     set_cpu(0);
     let (a, _region) = pool_full(256);
 
@@ -206,18 +308,84 @@ fn large_request_flushes_depot() {
     for &p in &held {
         unsafe { a.deallocate_physical(BASE, N1, p) };
     }
-    assert!(a.depot_len() > 0, "depot should be populated");
+    let cached_before = a.cached_frames();
+    let depot_before = a.depot_len();
+    assert!(depot_before > 0, "depot should be populated");
 
     let big = NonZeroUsize::new(16).unwrap();
     let p = a
         .allocate_physical(BASE, big)
-        .expect("contiguous alloc after flush failed");
+        .expect("contiguous allocation failed");
     assert_eq!(
         a.depot_len(),
-        0,
-        "the large request should have flushed the depot to the backend"
+        depot_before,
+        "FullFlush must not drain before the backend reports OOM"
     );
+    assert_eq!(a.cached_frames(), cached_before);
+    assert_eq!(a.frames_flushed(), 0);
     unsafe { a.deallocate_physical(BASE, big, p) };
+}
+
+#[test]
+fn single_frame_oom_steals_from_sibling_magazine() {
+    set_cpu(0);
+    let (a, _region) = pool_lazy(64);
+    let mut held = Vec::new();
+    while let Ok(p) = a.allocate_physical(BASE, N1) {
+        held.push(p);
+    }
+
+    let stranded = held.pop().expect("pool must contain a frame");
+    set_cpu(1);
+    unsafe { a.deallocate_physical(BASE, N1, stranded) };
+
+    set_cpu(0);
+    assert_eq!(
+        a.allocate_physical(BASE, N1),
+        Ok(stranded),
+        "backend OOM must not hide a frame in a sibling magazine"
+    );
+}
+
+#[test]
+fn full_and_lazy_recover_requests_below_equal_and_above_cap() {
+    for request_frames in [2, CAP, 2 * CAP] {
+        assert_multiframe_recovery::<FullFlush>(request_frames);
+        assert_multiframe_recovery::<LazyFlush>(request_frames);
+    }
+}
+
+#[test]
+fn explicit_flush_drains_depot_and_magazines() {
+    set_cpu(0);
+    let (a, _region) = pool_lazy(256);
+    fill_depot(&a);
+    let cached_before = a.cached_frames();
+    assert!(a.depot_len() > 0);
+    assert!(cached_before > a.depot_len());
+
+    a.flush();
+
+    assert_eq!(a.depot_len(), 0);
+    assert_eq!(a.cached_frames(), 0);
+    assert_eq!(a.frames_flushed(), cached_before);
+}
+
+#[test]
+fn non_oom_error_preserves_all_caches() {
+    set_cpu(0);
+    let (a, _region) = pool_lazy(256);
+    fill_depot(&a);
+    let cached_before = a.cached_frames();
+    let flushed_before = a.frames_flushed();
+
+    let too_large = NonZeroUsize::new(1usize << ORDERS).unwrap();
+    assert_eq!(
+        a.allocate_physical(BASE, too_large),
+        Err(crate::AllocError::RequestTooLarge)
+    );
+    assert_eq!(a.cached_frames(), cached_before);
+    assert_eq!(a.frames_flushed(), flushed_before);
 }
 
 #[test]
@@ -335,6 +503,7 @@ fn lazy_unsatisfiable_request_drains_whole_depot() {
     }
 
     let depot_before = a.depot_len();
+    let cached_before = a.cached_frames();
     assert!(depot_before > 0, "depot should be populated");
 
     let block = NonZeroUsize::new(16).unwrap(); // order-4 = pool's max block
@@ -347,12 +516,17 @@ fn lazy_unsatisfiable_request_drains_whole_depot() {
     assert_eq!(
         a.depot_len(),
         0,
-        "the failing request should have drained the whole depot (full-flush degenerate)"
+        "the failing request should have drained the whole depot"
+    );
+    assert_eq!(
+        a.cached_frames(),
+        0,
+        "the failing request should also have drained every magazine"
     );
     assert_eq!(
         a.frames_flushed(),
-        depot_before,
-        "exactly the frames that were in the depot should have been returned"
+        cached_before,
+        "all cached frames should have been returned"
     );
 }
 

@@ -18,6 +18,8 @@ const N1: NonZeroUsize = NonZeroUsize::MIN;
 /// [`CpuId::current_cpu`] is taken modulo `SLOTS`. `CAP` is the per-CPU
 /// cache depth, defaulting to 256. `I` is the [`InterruptControl`] strategy for the
 /// global lock, defaulting to [`NoInterruptControl`].
+/// Multi-frame requests first use the backend unchanged; on backend OOM the
+/// wrapper returns its cached frames so the backend can coalesce them and retries.
 pub struct MagazineAllocator<
     A,
     S,
@@ -94,25 +96,98 @@ impl<A: PhysicalAllocator, S: CpuId, const SLOTS: usize, const CAP: usize, I: In
     }
 
     fn alloc_one(&self) -> Result<usize, AllocError> {
-        let mut mag = self.mags[S::current_cpu() % SLOTS].lock();
-        if let Some(addr) = mag.pop() {
-            return Ok(addr);
-        }
+        let current = S::current_cpu() % SLOTS;
+        {
+            let mut mag = self.mags[current].lock();
+            if let Some(addr) = mag.pop() {
+                return Ok(addr);
+            }
 
-        // Empty — refill a batch from the backend, then hand out one of them.
-        let mut filled = 0usize;
-        while filled < Self::batch() {
-            match self.backend.allocate_physical(self.base_frame, N1) {
-                Ok(addr) => {
-                    mag.push(addr);
-                    filled += 1;
+            // Empty — refill a batch from the backend, then hand out one of them.
+            let mut filled = 0usize;
+            while filled < Self::batch() {
+                match self.backend.allocate_physical(self.base_frame, N1) {
+                    Ok(addr) => {
+                        mag.push(addr);
+                        filled += 1;
+                    }
+                    Err(AllocError::OutOfMemory) => break,
+                    Err(e) => return Err(e),
                 }
-                Err(AllocError::OutOfMemory) => break,
-                Err(e) => return Err(e),
+            }
+
+            if let Some(addr) = mag.pop() {
+                return Ok(addr);
             }
         }
 
-        mag.pop().ok_or(AllocError::OutOfMemory)
+        // The backend can be empty while another CPU's magazine still owns a
+        // free frame. Steal one directly rather than reporting a wrapper-induced
+        // OOM (or needlessly returning an order-0 frame through the backend).
+        for offset in 1..SLOTS {
+            let slot = (current + offset) % SLOTS;
+            if let Some(addr) = self.mags[slot].lock().pop() {
+                return Ok(addr);
+            }
+        }
+
+        Err(AllocError::OutOfMemory)
+    }
+
+    /// Return up to `want` frames from one magazine to the backend. The number
+    /// examined is bounded by the caller's snapshot; backend calls happen only
+    /// after releasing the magazine lock.
+    fn drain_magazine(&self, slot: usize, want: usize) -> usize {
+        let mut moved = 0;
+        let mut batch = [0usize; CAP];
+        while moved < want {
+            let take = (want - moved).min(CAP);
+            let n = {
+                let mut mag = self.mags[slot].lock();
+                let mut got = 0;
+                while got < take {
+                    match mag.pop() {
+                        Some(addr) => {
+                            batch[got] = addr;
+                            got += 1;
+                        }
+                        None => break,
+                    }
+                }
+                got
+            };
+            if n == 0 {
+                break;
+            }
+            for &addr in &batch[..n] {
+                // SAFETY: the frame was owned by this magazine until it was
+                // popped into `batch` above.
+                unsafe { self.backend.deallocate_physical(self.base_frame, N1, addr) };
+            }
+            moved += n;
+        }
+        moved
+    }
+
+    /// Return the current bounded snapshot of every magazine to the backend.
+    /// Concurrent frees may repopulate a slot after its snapshot is taken.
+    fn reclaim_all(&self) -> usize {
+        let mut moved = 0;
+        for slot in 0..SLOTS {
+            let want = self.mags[slot].lock().len();
+            moved += self.drain_magazine(slot, want);
+        }
+        moved
+    }
+
+    fn alloc_multiframe(&self, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError> {
+        match self.backend.allocate_physical(ps, count) {
+            Err(AllocError::OutOfMemory) => {}
+            other => return other,
+        }
+
+        self.reclaim_all();
+        self.backend.allocate_physical(ps, count)
     }
 
     /// # Safety
@@ -146,7 +221,7 @@ unsafe impl<
         if ps == self.base_frame && count == N1 {
             self.alloc_one()
         } else {
-            self.backend.allocate_physical(ps, count)
+            self.alloc_multiframe(ps, count)
         }
     }
 

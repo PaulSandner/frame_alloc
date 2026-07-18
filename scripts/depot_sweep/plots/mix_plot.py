@@ -187,7 +187,7 @@ def flush_metrics():
          "p99.9 (ns)", True),
         ("huge worst-case", "huge alloc", "max_ns", False,
          "max (ns)", True),
-        ("flush per huge", "base alloc", "flush_per_huge", False,
+        ("cached frames reclaimed / huge", "base alloc", "flush_per_huge", False,
          "frames", False),
     ]
 

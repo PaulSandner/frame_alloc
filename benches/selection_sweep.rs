@@ -53,10 +53,11 @@
 //! short-circuited to the sentinel without running; other cells are unaffected.
 //!
 //! Build with `--features stats` to populate the fragmentation and
-//! `flush_per_huge` columns. Throughput runs contain no per-call clock reads;
-//! separate latency runs bracket each call with `Instant::now()` (~20–40 ns
-//! floor), so read p99/p99.9 rather than p50. The floor is emitted as
-//! `instant_floor_ns=<n>` on stderr.
+//! `flush_per_huge` columns. The latter counts frames reclaimed from all wrapper
+//! cache tiers, normalized by huge-allocation attempts. Throughput runs contain
+//! no per-call clock reads; separate latency runs bracket each call with
+//! `Instant::now()` (~20–40 ns floor), so read p99/p99.9 rather than p50. The
+//! floor is emitted as `instant_floor_ns=<n>` on stderr.
 
 use frame_alloc::{
     BitmapBuddyAllocator, DepotAllocator, FreeListAllocator, ListBuddyAllocator,

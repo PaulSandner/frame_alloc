@@ -356,7 +356,7 @@ def fig_flush_comparison(rows, machines, style, out):
     metrics = [("throughput", "success_mops", "base alloc", "million ops/s", False),
                ("huge p99", "p99_ns", "huge alloc", "p99 (ns)", True),
                ("huge worst-case", "max_ns", "huge alloc", "max (ns)", True),
-               ("flush per huge", "flush_per_huge", "base alloc", "frames", False)]
+               ("cached frames reclaimed / huge", "flush_per_huge", "base alloc", "frames", False)]
     fig, axes = plt.subplots(len(metrics), len(pools),
                              figsize=(3.4 * len(pools), 2.7 * len(metrics)),
                              squeeze=False, sharex=True)

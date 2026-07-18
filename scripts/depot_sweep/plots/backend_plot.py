@@ -258,7 +258,7 @@ def fig_flush_mechanism(rows, machines, style, out):
         ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
         ax.set_xlabel("allocator backend")
         if ci == 0:
-            ax.set_ylabel("frames flushed per huge allocation")
+            ax.set_ylabel("cached frames reclaimed per huge allocation")
     handles, _ = axes[0][0].get_legend_handles_labels()
     axes[0][0].legend(handles=handles + grade_proxies(), fontsize=6,
                       frameon=False)

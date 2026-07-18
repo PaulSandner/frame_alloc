@@ -100,6 +100,38 @@ fn multiframe_requests_pass_through() {
 }
 
 #[test]
+fn successful_multiframe_and_non_oom_error_preserve_magazines() {
+    set_cpu(0);
+    let (a, _region) = pool(64);
+    let p = a.allocate_physical(BASE, N1).expect("alloc failed");
+    unsafe { a.deallocate_physical(BASE, N1, p) };
+    let cached_before = a.cached_frames();
+    assert!(cached_before > 0);
+
+    let n2 = NonZeroUsize::new(2).unwrap();
+    let pair = a
+        .allocate_physical(BASE, n2)
+        .expect("backend has ample contiguous memory");
+    assert_eq!(
+        a.cached_frames(),
+        cached_before,
+        "a successful initial backend attempt must preserve magazines"
+    );
+    unsafe { a.deallocate_physical(BASE, n2, pair) };
+
+    let too_large = NonZeroUsize::new(2 * (1usize << ORDERS)).unwrap();
+    assert_eq!(
+        a.allocate_physical(BASE, too_large),
+        Err(crate::AllocError::RequestTooLarge)
+    );
+    assert_eq!(
+        a.cached_frames(),
+        cached_before,
+        "non-OOM errors must not trigger reclamation"
+    );
+}
+
+#[test]
 fn dealloc_caches_in_current_cpu_magazine() {
     let (a, _region) = pool(64);
 
@@ -118,6 +150,89 @@ fn dealloc_caches_in_current_cpu_magazine() {
     let p1 = a.allocate_physical(BASE, N1).expect("re-alloc failed");
     assert_eq!(p1, p, "slot 1 should return the frame it just cached");
     unsafe { a.deallocate_physical(BASE, N1, p1) };
+}
+
+#[test]
+fn single_frame_oom_steals_from_sibling_magazine() {
+    set_cpu(0);
+    let (a, _region) = pool(64);
+    let mut held = std::vec::Vec::new();
+    while let Ok(p) = a.allocate_physical(BASE, N1) {
+        held.push(p);
+    }
+
+    let stranded = held.pop().expect("pool must contain a frame");
+    set_cpu(1);
+    unsafe { a.deallocate_physical(BASE, N1, stranded) };
+
+    set_cpu(0);
+    assert_eq!(
+        a.allocate_physical(BASE, N1),
+        Ok(stranded),
+        "backend OOM must not hide a frame in a sibling magazine"
+    );
+}
+
+#[test]
+fn multiframe_oom_reclaims_magazines_and_retries() {
+    set_cpu(0);
+    let (a, _region) = pool(64);
+    let mut held = std::vec::Vec::new();
+    while let Ok(p) = a.allocate_physical(BASE, N1) {
+        held.push(p);
+    }
+    held.sort_unstable();
+
+    let pair = held
+        .windows(2)
+        .find(|w| w[1] == w[0] + BASE.bytes() && w[0] % (2 * BASE.bytes()) == 0)
+        .map(|w| [w[0], w[1]])
+        .expect("exhausted pool must contain an aligned buddy pair");
+    held.retain(|p| !pair.contains(p));
+
+    set_cpu(0);
+    unsafe { a.deallocate_physical(BASE, N1, pair[0]) };
+    set_cpu(1);
+    unsafe { a.deallocate_physical(BASE, N1, pair[1]) };
+    assert_eq!(a.cached_frames(), 2);
+
+    set_cpu(0);
+    let n2 = NonZeroUsize::new(2).unwrap();
+    let p = a
+        .allocate_physical(BASE, n2)
+        .expect("cached buddies must be reclaimed after backend OOM");
+    assert_eq!(p, pair[0]);
+    assert_eq!(a.cached_frames(), 0);
+
+    unsafe { a.deallocate_physical(BASE, n2, p) };
+    for p in held {
+        unsafe { a.deallocate_physical(BASE, N1, p) };
+    }
+}
+
+#[test]
+fn genuinely_unsatisfiable_multiframe_request_still_reclaims_magazines() {
+    set_cpu(0);
+    let (a, _region) = pool(64);
+    let mut held = std::vec::Vec::new();
+    while let Ok(p) = a.allocate_physical(BASE, N1) {
+        held.push(p);
+    }
+
+    let lone = held.pop().expect("pool must contain a frame");
+    unsafe { a.deallocate_physical(BASE, N1, lone) };
+    assert_eq!(a.cached_frames(), 1);
+
+    let n2 = NonZeroUsize::new(2).unwrap();
+    assert_eq!(
+        a.allocate_physical(BASE, n2),
+        Err(crate::AllocError::OutOfMemory)
+    );
+    assert_eq!(
+        a.cached_frames(),
+        0,
+        "the wrapper must attempt complete reclamation before returning OOM"
+    );
 }
 
 #[test]
