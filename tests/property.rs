@@ -555,9 +555,9 @@ fn magazine_matches_occupancy_oracle_holed() {
     }
 }
 
-/// A depot over a single contiguous span. The flush policy only affects the
-/// internal contiguous-drain path; both policies satisfy the identical occupancy
-/// contract, so the oracle exercises just the default (`LazyFlush`).
+/// A depot over a single contiguous span. Progressive multi-frame OOM recovery
+/// is covered by the wrapper-specific tests; this oracle exercises randomized
+/// allocation occupancy and conservation.
 fn depot_pool() -> DepotAllocator<BitmapBuddyAllocator<ORDERS, TestProvenance>, NoCpuId, 4, 8, 16> {
     DepotAllocator::new(
         BASE,

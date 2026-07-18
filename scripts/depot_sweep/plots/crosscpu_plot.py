@@ -22,7 +22,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from common import (CAP, DCAP, FULL_COLOR, MIN_OPERATION_SUCCESS_PCT,
+from common import (CAP, DCAP, MIN_OPERATION_SUCCESS_PCT,
                     TIER_COLOR, cellval, cycle_styles, distinct, finish,
                     grade_proxies, graded_cell, graded_relative_cell, load,
                     machine_threads, mark_relative_excluded_cell, plot_graded,
@@ -34,8 +34,7 @@ THREAD_REP = 8.0
 TIERS = [
     ("bare", "bare", TIER_COLOR["bare"]),
     ("mag", f"mag-c{CAP}", TIER_COLOR["mag"]),
-    ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}", TIER_COLOR["depot-lazy"]),
-    ("depot-full", f"depot-full-c{CAP}-d{DCAP}", FULL_COLOR),
+    ("depot", f"depot-c{CAP}-d{DCAP}", TIER_COLOR["depot"]),
 ]
 CACHED_TIERS = TIERS[1:]
 METRICS = [
@@ -217,7 +216,7 @@ def fig_performance_map(rows, out, flow, machine):
 # depot behind it and once without. Sequential ramp per family (light->dark = a
 # bigger cap), keyed to the family's tier hue.
 CAP_FAMILIES = [
-    ("depot-lazy", {"tier_label": "depot-lazy", "dcap": DCAP}, "Greens"),
+    ("depot", {"tier_label": "depot", "dcap": DCAP}, "Greens"),
     ("mag", {"tier_label": "mag"}, "Blues"),
 ]
 
@@ -234,7 +233,7 @@ def fig_cap_stranding(rows, out, machine):
     help or hurt as more frees cross CPUs?
 
     Same knob (`cap`), two backends: `mag` (magazine straight over the buddy) and
-    `depot-lazy` (a shared depot behind the magazine). The depot recycles frames
+    `depot` (a shared depot behind the magazine). The depot recycles frames
     between CPUs, so a large per-CPU cap strands frames privately and should hurt
     *as handoff rises*; the depot-less magazine only amortises the buddy, so a
     bigger cap should help regardless of handoff. Top row is absolute throughput;
@@ -291,7 +290,7 @@ def fig_cap_stranding(rows, out, machine):
                 ax.set_ylabel(f"{rlabel}\n{unit}", fontsize=8)
     fig.suptitle(f"Front-cap x cross-CPU handoff ({machine}) at {int(tmax)} "
                  f"threads, {flow}, dcap={DCAP} ({MIX}); "
-                 "green=depot-lazy, blue=mag, light->dark = bigger cap",
+                 "green=depot, blue=mag, light->dark = bigger cap",
                  fontsize=10)
     finish(fig, out)
 

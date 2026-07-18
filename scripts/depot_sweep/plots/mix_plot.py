@@ -27,9 +27,7 @@ Figures:
   workload_health/<mix>_health_<machine>
       Diagnostics explaining excluded cells, again one file per workload.
   tuning/<mix>_cap_sensitivity_<machine>
-      Depot-lazy magazine-cap sensitivity over threads.
-  tuning/flush_pressure_<machine>
-      LazyFlush vs FullFlush for kernel and huge-heavy under the same axes.
+      Depot magazine-cap sensitivity over threads.
 """
 import os
 import sys
@@ -48,7 +46,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from common import (
-    CAP, DCAP, FULL_COLOR, TIER_COLOR, cat_axis, cellval, distinct, finish,
+    CAP, DCAP, TIER_COLOR, cat_axis, cellval, distinct, finish,
     grade_proxies, graded_cell, heat_cmap, load, mark_excluded_cell,
     mark_relative_excluded_cell, matching_rows, plot_graded,
     prepare_output_dir, relative_cell,
@@ -66,16 +64,10 @@ CAP_VALS = ("64", "128", "512")
 TIERS = (
     ("bare", "bare", TIER_COLOR["bare"]),
     ("mag", f"mag-c{CAP}", TIER_COLOR["mag"]),
-    ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}", TIER_COLOR["depot-lazy"]),
+    ("depot", f"depot-c{CAP}-d{DCAP}", TIER_COLOR["depot"]),
 )
-ALL_TIERS = TIERS + (
-    ("depot-full", f"depot-full-c{CAP}-d{DCAP}", FULL_COLOR),
-)
+ALL_TIERS = TIERS
 CACHED_TIERS = TIERS[1:]
-FLUSH_POLICIES = (
-    ("lazy", f"depot-lazy-c{CAP}-d{DCAP}", TIER_COLOR["depot-lazy"]),
-    ("full", f"depot-full-c{CAP}-d{DCAP}", FULL_COLOR),
-)
 
 REALISTIC_STYLE = {"kernel": "-", "huge-heavy": "--"}
 
@@ -177,21 +169,6 @@ def realistic_comparison_metrics():
     ]
 
 
-def flush_metrics():
-    return [
-        ("throughput", "base alloc", "success_mops", True,
-         "million ops/s", False),
-        ("depot occupancy", "base alloc", "depot_occ_pct", True,
-         "% of dcap", False),
-        ("base p99.9", "base alloc", "p999_ns", False,
-         "p99.9 (ns)", True),
-        ("huge worst-case", "huge alloc", "max_ns", False,
-         "max (ns)", True),
-        ("cached frames reclaimed / huge", "base alloc", "flush_per_huge", False,
-         "frames", False),
-    ]
-
-
 def health_metrics_for_mix(mix):
     prefix = active_prefix(mix)
     if prefix is not None:
@@ -231,7 +208,6 @@ def cap_values(rows, machine, mix):
             r.get("machine") == machine
             and r.get("mix") == mix
             and r.get("tier") == "depot"
-            and r.get("flush") == "lazy"
             and r.get("dcap") == DCAP
             and r.get("cap") == cap
             for r in rows
@@ -487,7 +463,7 @@ def fig_workload_health(rows, machine, mix, out):
 
 
 def fig_cap_sensitivity(rows, machine, mix, out):
-    """Depot-lazy magazine-cap sensitivity for one workload."""
+    """Depot magazine-cap sensitivity for one workload."""
     pools = mix_pools(rows, machine, mix)
     threads = mix_threads(rows, machine, mix)
     caps = cap_values(rows, machine, mix)
@@ -509,7 +485,7 @@ def fig_cap_sensitivity(rows, machine, mix, out):
             ax = axes[ri][ci]
             has_positive = False
             for cap, color in zip(caps, colors):
-                wrapper = f"depot-lazy-c{cap}-d{DCAP}"
+                wrapper = f"depot-c{cap}-d{DCAP}"
                 cells = [
                     graded_cell(
                         rows, metric, alloc=ALLOC, wrapper=wrapper,
@@ -532,61 +508,8 @@ def fig_cap_sensitivity(rows, machine, mix, out):
                 suffix = ", log" if logy else ""
                 ax.set_ylabel(f"{label}\n{unit}{suffix}", fontsize=8)
     grade_legend(axes[0][0], fontsize=6)
-    fig.suptitle(f"Depot-lazy magazine-cap sensitivity for {mix} ({machine}); "
+    fig.suptitle(f"Depot magazine-cap sensitivity for {mix} ({machine}); "
                  f"dcap={DCAP}, {FLOW}, handoff={HANDOFF:g}%", fontsize=11)
-    finish(fig, out)
-
-
-def fig_flush_pressure(rows, machine, out):
-    """Lazy vs full flushing for realistic mixed workloads."""
-    mix_values = present_realistic_mixes(rows, machine)
-    pools = subset_pools(rows, machine, mix_values)
-    threads = subset_threads(rows, machine, mix_values)
-    if not mix_values or not pools or not threads:
-        print(f"skip {out} - no realistic workload data")
-        return
-
-    xs = range(len(threads))
-    metrics = flush_metrics()
-    fig, axes = plt.subplots(len(metrics), len(pools),
-                             figsize=(3.55 * len(pools),
-                                      2.35 * len(metrics) + 0.5),
-                             squeeze=False, sharex=True)
-    for ri, (label, cls, metric, _, unit, logy) in enumerate(metrics):
-        for ci, pool in enumerate(pools):
-            ax = axes[ri][ci]
-            has_positive = False
-            for mix in mix_values:
-                ls = REALISTIC_STYLE.get(mix, "-")
-                for policy, wrapper, color in FLUSH_POLICIES:
-                    cells = [
-                        graded_cell(
-                            rows, metric, alloc=ALLOC, wrapper=wrapper,
-                            pool_frames=pool, threads=thread, mix=mix,
-                            flow=FLOW, handoff_pct=HANDOFF, machine=machine,
-                            **{"class": cls},
-                        )
-                        for thread in threads
-                    ]
-                    has_positive |= any(c[1] == c[1] and c[1] > 0
-                                        for c in cells)
-                    plot_graded(ax, xs, cells, color, ls=ls,
-                                label=f"{policy} / {mix}",
-                                show_spread=True)
-            if logy and has_positive:
-                ax.set_yscale("log")
-            cat_axis(ax, [int(t) for t in threads])
-            if ri == 0:
-                ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
-            if ri == len(metrics) - 1:
-                ax.set_xlabel("threads")
-            if ci == 0:
-                suffix = ", log" if logy else ""
-                ax.set_ylabel(f"{label}\n{unit}{suffix}", fontsize=8)
-    grade_legend(axes[0][0], fontsize=5.6, ncol=2)
-    fig.suptitle("Flush pressure for realistic workloads "
-                 f"({machine}); colour = policy, line style = workload "
-                 f"(cap={CAP}, dcap={DCAP})", fontsize=11)
     finish(fig, out)
 
 
@@ -625,9 +548,6 @@ def main():
         fig_realistic_comparison(
             rows, machine,
             out["performance"] / f"realistic_comparison_{machine}")
-        fig_flush_pressure(
-            rows, machine,
-            out["tuning"] / f"flush_pressure_{machine}")
 
 
 if __name__ == "__main__":

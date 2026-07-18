@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Depot_sweep - size-mix and flush-pressure attribution.
+# Depot_sweep - size-mix and recovery-pressure attribution.
 #
 #   1. bench — run the sweep      -> benches/data/depot_mix/<machine>.csv
 #   2. meta  — capture provenance -> benches/data/depot_mix/<machine>.meta.json
@@ -9,7 +9,7 @@
 # Isolates the workload-size axis at fixed flow/fill settings. base / multi /
 # huge are isolated single-class primitives, kernel is the realistic reference,
 # and huge-heavy keeps the mixed base-frame churn plus huge-allocation pressure
-# needed to expose depot flush behavior.
+# needed to expose depot OOM-recovery behavior.
 #
 # Per-machine files (named by $MACHINE, default: hostname slug) so a second
 # machine's run drops in beside the first; `plot` unions all of them.

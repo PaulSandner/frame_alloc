@@ -9,30 +9,6 @@ use core::num::NonZeroUsize;
 
 const N1: NonZeroUsize = NonZeroUsize::MIN;
 
-/// Selects how a [`DepotAllocator`] reclaims cached frames after the backend
-/// reports [`AllocError::OutOfMemory`] for a multi-frame request.
-pub trait FlushPolicy {
-    /// `true` to drain incrementally on demand; `false` to drain all wrapper
-    /// caches at once.
-    const LAZY: bool;
-}
-
-/// Full-drain recovery policy: after a backend OOM, return every cached frame to
-/// the backend and retry once. Opt-in via the `P` parameter.
-pub struct FullFlush;
-
-/// Demand-driven recovery policy: after a backend OOM, return cached frames in
-/// chunks and retry as progress is made, preserving unused cache contents. The
-/// default for [`DepotAllocator`].
-pub struct LazyFlush;
-
-impl FlushPolicy for FullFlush {
-    const LAZY: bool = false;
-}
-impl FlushPolicy for LazyFlush {
-    const LAZY: bool = true;
-}
-
 /// A per-CPU magazine cache with a shared **depot** tier, over a backing physical
 /// allocator. This extends [`MagazineAllocator`](crate::MagazineAllocator) with a second,
 /// shared cache tier between the per-CPU magazines and the backend.
@@ -42,9 +18,9 @@ impl FlushPolicy for LazyFlush {
 /// modulo `SLOTS`. `CAP` defaults to 128, `DEPOT_CAP` to 512.
 /// `I` is the [`InterruptControl`] strategy for the magazine and depot locks; it
 /// defaults to [`NoInterruptControl`].
-/// `P` is the OOM-recovery policy for multi-frame requests — [`FullFlush`] or
-/// [`LazyFlush`] (the default). Both policies leave caches untouched when the
-/// backend satisfies the initial request.
+/// Multi-frame requests first use the backend unchanged. On backend OOM, the
+/// wrapper progressively returns cached frames and retries, preserving cache
+/// contents once the request becomes satisfiable.
 pub struct DepotAllocator<
     A,
     S,
@@ -52,7 +28,6 @@ pub struct DepotAllocator<
     const CAP: usize = 128,
     const DEPOT_CAP: usize = 512,
     I: InterruptControl = NoInterruptControl,
-    P: FlushPolicy = LazyFlush,
 > {
     backend: A,
     mags: [CachePadded<Lifo<CAP, I>>; SLOTS],
@@ -66,7 +41,6 @@ pub struct DepotAllocator<
     #[cfg(any(feature = "stats", test))]
     peak_depot_len: core::sync::atomic::AtomicUsize,
     _selector: PhantomData<fn() -> S>,
-    _policy: PhantomData<fn() -> P>,
 }
 
 // SAFETY: the magazine and depot cells are only touched through a `LifoGuard` (i.e.
@@ -79,8 +53,7 @@ unsafe impl<
     const CAP: usize,
     const DEPOT_CAP: usize,
     I: InterruptControl,
-    P: FlushPolicy,
-> Sync for DepotAllocator<A, S, SLOTS, CAP, DEPOT_CAP, I, P>
+> Sync for DepotAllocator<A, S, SLOTS, CAP, DEPOT_CAP, I>
 {
 }
 unsafe impl<
@@ -90,20 +63,12 @@ unsafe impl<
     const CAP: usize,
     const DEPOT_CAP: usize,
     I: InterruptControl,
-    P: FlushPolicy,
-> Send for DepotAllocator<A, S, SLOTS, CAP, DEPOT_CAP, I, P>
+> Send for DepotAllocator<A, S, SLOTS, CAP, DEPOT_CAP, I>
 {
 }
 
-impl<
-    A,
-    S,
-    const SLOTS: usize,
-    const CAP: usize,
-    const DEPOT_CAP: usize,
-    I: InterruptControl,
-    P: FlushPolicy,
-> DepotAllocator<A, S, SLOTS, CAP, DEPOT_CAP, I, P>
+impl<A, S, const SLOTS: usize, const CAP: usize, const DEPOT_CAP: usize, I: InterruptControl>
+    DepotAllocator<A, S, SLOTS, CAP, DEPOT_CAP, I>
 {
     /// Create a depot cache over `backend`. Call
     /// [`init_region`](RegionInit::init_region) before use.
@@ -123,7 +88,6 @@ impl<
             #[cfg(any(feature = "stats", test))]
             peak_depot_len: core::sync::atomic::AtomicUsize::new(0),
             _selector: PhantomData,
-            _policy: PhantomData,
         }
     }
 
@@ -176,8 +140,7 @@ impl<
     const CAP: usize,
     const DEPOT_CAP: usize,
     I: InterruptControl,
-    P: FlushPolicy,
-> DepotAllocator<A, S, SLOTS, CAP, DEPOT_CAP, I, P>
+> DepotAllocator<A, S, SLOTS, CAP, DEPOT_CAP, I>
 {
     /// Frames moved per refill / drain. Half the capacity gives boundary
     /// hysteresis; `new` asserts `CAP >= 2`, so this is always >= 1.
@@ -366,7 +329,7 @@ impl<
 
     /// Continue a multi-frame allocation after its initial backend attempt OOMed,
     /// draining the shared depot first and then the per-CPU magazines.
-    fn recover_lazy(&self, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError> {
+    fn recover_after_oom(&self, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError> {
         let mut chunk = Self::batch();
         loop {
             let moved = self.drain_chunk(chunk);
@@ -406,12 +369,7 @@ impl<
             other => return other,
         }
 
-        if P::LAZY {
-            self.recover_lazy(ps, count)
-        } else {
-            self.flush();
-            self.backend.allocate_physical(ps, count)
-        }
+        self.recover_after_oom(ps, count)
     }
 }
 
@@ -422,8 +380,7 @@ unsafe impl<
     const CAP: usize,
     const DEPOT_CAP: usize,
     I: InterruptControl,
-    P: FlushPolicy,
-> PhysicalAllocator for DepotAllocator<A, S, SLOTS, CAP, DEPOT_CAP, I, P>
+> PhysicalAllocator for DepotAllocator<A, S, SLOTS, CAP, DEPOT_CAP, I>
 {
     fn allocate_physical(&self, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError> {
         if ps == self.base_frame && count == N1 {
@@ -451,8 +408,7 @@ unsafe impl<
     const CAP: usize,
     const DEPOT_CAP: usize,
     I: InterruptControl,
-    P: FlushPolicy,
-> RegionInit for DepotAllocator<A, S, SLOTS, CAP, DEPOT_CAP, I, P>
+> RegionInit for DepotAllocator<A, S, SLOTS, CAP, DEPOT_CAP, I>
 {
     unsafe fn try_init(
         &self,
@@ -478,8 +434,7 @@ impl<
     const CAP: usize,
     const DEPOT_CAP: usize,
     I: InterruptControl,
-    P: FlushPolicy,
-> crate::AllocatorStats for DepotAllocator<A, S, SLOTS, CAP, DEPOT_CAP, I, P>
+> crate::AllocatorStats for DepotAllocator<A, S, SLOTS, CAP, DEPOT_CAP, I>
 {
     fn total_bytes(&self) -> usize {
         self.backend().total_bytes()

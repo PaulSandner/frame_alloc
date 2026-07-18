@@ -10,8 +10,8 @@
 //! (`ListBuddy`), `freelist` (`FreeList`), each measured with:
 //!
 //! * `bare` - the raw backend.
-//! * `depot-lazy-c<C>-d<N>` - magazine + shared depot tier at the fixed grid
-//!   capacities `CAP`/`DEPOT_CAP`, under the default `LazyFlush` policy.
+//! * `depot-c<C>-d<N>` - magazine + shared depot tier at the fixed grid
+//!   capacities `CAP`/`DEPOT_CAP`.
 //!
 //! External baselines: two single-lock structural anchors - `LockedExternBuddy`
 //! (heap-metadata buddy) and `LockedExternTlsf` (O(1) TLSF) - plus `ExternLlfree`,
@@ -208,7 +208,7 @@ fn main() {
     let anchors = std::env::var("SEL_NO_ANCHORS").is_err();
     let include_bare = std::env::var("SEL_INCLUDE_BARE").as_deref() == Ok("1");
     let fragmentation_only = std::env::var("SEL_FRAG_ONLY").as_deref() == Ok("1");
-    let depot_wrapper = format!("depot-lazy-c{CAP}-d{DEPOT_CAP}");
+    let depot_wrapper = format!("depot-c{CAP}-d{DEPOT_CAP}");
     let floor = if fragmentation_only {
         "disabled".to_string()
     } else {

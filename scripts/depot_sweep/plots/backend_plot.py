@@ -11,7 +11,6 @@ Figures:
   backend_sensitivity_<machine>
   performance_map_<tier>_<machine>
   workload_health_<machine>
-  flush_mechanism
 """
 import sys
 from math import nan
@@ -23,8 +22,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from common import (CAP, DCAP, FULL_COLOR, TIER_COLOR, cat_axis, cellval,
-                    cycle_styles, distinct, finish, grade_proxies, graded_cell,
+from common import (CAP, DCAP, TIER_COLOR, cat_axis, cellval, distinct, finish,
+                    grade_proxies, graded_cell,
                     load, machine_threads, mark_excluded_cell,
                     mark_relative_excluded_cell, matching_rows, plot_graded,
                     prepare_output_dir, relative_cell)
@@ -36,10 +35,9 @@ THREAD_REP = 8.0
 TIERS = [
     ("bare", "bare", TIER_COLOR["bare"]),
     ("mag", f"mag-c{CAP}", TIER_COLOR["mag"]),
-    ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}", TIER_COLOR["depot-lazy"]),
-    ("depot-full", f"depot-full-c{CAP}-d{DCAP}", FULL_COLOR),
+    ("depot", f"depot-c{CAP}-d{DCAP}", TIER_COLOR["depot"]),
 ]
-CACHED_TIERS = TIERS[1:3]
+CACHED_TIERS = TIERS[1:]
 METRICS = [
     ("base alloc p99", "base alloc", "p99_ns", False, 100.0, "ns"),
     ("huge alloc p99", "huge alloc", "p99_ns", False, 100.0, "ns"),
@@ -228,45 +226,6 @@ def fig_workload_health(rows, out, machine):
     finish(fig, out)
 
 
-def fig_flush_mechanism(rows, machines, style, out):
-    """The one flush-specific metric not already present in the headline."""
-    backends = available_backends(rows)
-    pools = distinct(rows, "pool_frames")
-    policies = [("depot-lazy", "lazy", TIER_COLOR["depot-lazy"]),
-                ("depot-full", "full", FULL_COLOR)]
-    xs = range(len(backends))
-    fig, axes = plt.subplots(1, len(pools), figsize=(3.15 * len(pools), 3.0),
-                             squeeze=False)
-    for ci, pool in enumerate(pools):
-        ax = axes[0][ci]
-        for machine in machines:
-            for policy, flush, color in policies:
-                wrapper = f"depot-{flush}-c{CAP}-d{DCAP}"
-                cells = [
-                    graded_cell(
-                        rows, "flush_per_huge", alloc=backend, wrapper=wrapper,
-                        pool_frames=pool, threads=THREAD_REP,
-                        util_peak_pct=UTIL_REP, machine=machine,
-                        **{"class": "base alloc"},
-                    )
-                    for backend in backends
-                ]
-                legend = policy + (f" · {machine}" if len(machines) > 1 else "")
-                plot_graded(ax, xs, cells, color, ls=style[machine],
-                            label=legend, show_spread=True)
-        cat_axis(ax, backends)
-        ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
-        ax.set_xlabel("allocator backend")
-        if ci == 0:
-            ax.set_ylabel("cached frames reclaimed per huge allocation")
-    handles, _ = axes[0][0].get_legend_handles_labels()
-    axes[0][0].legend(handles=handles + grade_proxies(), fontsize=6,
-                      frameon=False)
-    fig.suptitle(f"Flush mechanism by backend at fill {UTIL_REP}% and "
-                 f"{int(THREAD_REP)} threads", fontsize=11)
-    finish(fig, out)
-
-
 def main():
     src = (sys.argv[1] if len(sys.argv) > 1
            else "benches/data/depot_backend")
@@ -275,8 +234,6 @@ def main():
     prepare_output_dir(outdir)
     rows = load(src)
     machines = distinct(rows, "machine")
-    style = cycle_styles(machines)
-
     for machine in machines:
         fig_backend_sensitivity(
             rows, outdir / f"backend_sensitivity_{machine}", machine)
@@ -286,7 +243,6 @@ def main():
                 tier, wrapper, machine)
         fig_workload_health(rows, outdir / f"workload_health_{machine}",
                             machine)
-    fig_flush_mechanism(rows, machines, style, outdir / "flush_mechanism")
 
 
 if __name__ == "__main__":

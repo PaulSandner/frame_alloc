@@ -43,7 +43,7 @@ pub use implementations::bitmap_buddy::BitmapBuddyAllocator;
 pub use implementations::free_list::FreeListAllocator;
 pub use implementations::list_buddy::ListBuddyAllocator;
 pub use implementations::summary_buddy::{DefaultGates, GateConfig, SummaryBuddyAllocator};
-pub use implementations::wrappers::depot::{DepotAllocator, FullFlush, LazyFlush};
+pub use implementations::wrappers::depot::DepotAllocator;
 pub use implementations::wrappers::magazine::MagazineAllocator;
 pub use implementations::wrappers::regioned::RegionedAllocator;
 pub use page_size::PageSize;
@@ -70,8 +70,7 @@ pub type RegionedDepot<
     const CAP: usize = 128,
     const DEPOT_CAP: usize = 512,
     I = NoInterruptControl,
-    P = LazyFlush,
-> = RegionedAllocator<REGIONS, DepotAllocator<A, S, SLOTS, CAP, DEPOT_CAP, I, P>, S>;
+> = RegionedAllocator<REGIONS, DepotAllocator<A, S, SLOTS, CAP, DEPOT_CAP, I>, S>;
 
 // Tests:
 

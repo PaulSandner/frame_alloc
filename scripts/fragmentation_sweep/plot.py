@@ -61,7 +61,7 @@ MIX_COLOR = {
     "huge": "#54a24b",
     "huge-heavy": "#b279a2",
 }
-WRAPPER_ORDER = ["bare", "depot-lazy-c128-d512"]
+WRAPPER_ORDER = ["bare", "depot-c128-d512"]
 STYLES = ["-", "--", ":", "-."]
 STATUS_ORDER = {
     "ok": 0,
@@ -100,6 +100,8 @@ def load(path):
     for fp in files:
         with open(fp, newline="") as f:
             for row in csv.DictReader(f):
+                if row.get("wrapper", "").startswith("depot-lazy-c"):
+                    row["wrapper"] = "depot-" + row["wrapper"][len("depot-lazy-"):]
                 for key in NUM:
                     value = row.get(key)
                     row[key] = float(value) if value not in (None, "") else None

@@ -735,7 +735,7 @@ mod imp {
         } else {
             Vec::new()
         };
-        let depot_wrapper = format!("depot-lazy-c{CAP}-d{DEPOT_CAP}");
+        let depot_wrapper = format!("depot-c{CAP}-d{DEPOT_CAP}");
 
         assert!(reps > 0, "FRAG_SWEEP_REPS must be > 0");
         assert!(ops_per_frame > 0, "FRAG_SWEEP_OPS_PER_FRAME must be > 0");

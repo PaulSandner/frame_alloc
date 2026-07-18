@@ -83,8 +83,8 @@ relative_cell = GRADER.relative_cell
 graded_relative_cell = GRADER.graded_relative_cell
 perf_eligible = GRADER.perf_eligible
 
-TIER_COLOR = {"bare": "#7f7f7f", "mag": "#1f77b4", "depot-lazy": "#2ca02c"}
-FULL_COLOR = "#ff7f0e"
+TIER_COLOR = {"bare": "#7f7f7f", "mag": "#1f77b4", "depot": "#2ca02c"}
+DCAP_COLOR = "#ff7f0e"
 STYLES = ["-", "--", ":", "-."]
 
 # The shipping cap/dcap every depot_sweep experiment pins by default.
@@ -106,6 +106,12 @@ def parse_wrapper(w):
         return "mag", "mag", None, w[len("mag-c"):], None
     if w.startswith("depot-"):
         rest = w[len("depot-"):]
+        if rest.startswith("c"):
+            cap = rest[1:].split("-", 1)[0]
+            dcap = rest.split("-d", 1)[1] if "-d" in rest else None
+            return "depot", "depot", None, cap, dcap
+        # Retain parsing support for other archived policy-labelled rows. Lazy
+        # rows are canonicalized and full rows are discarded by load().
         flush, _, tail = rest.partition("-")
         cap = tail[1:].split("-", 1)[0] if tail.startswith("c") else None
         dcap = tail.split("-d", 1)[1] if "-d" in tail else None
@@ -122,6 +128,8 @@ def load(path):
     for fp in files:
         with open(fp, newline="") as f:
             for r in csv.DictReader(f):
+                if r.get("wrapper", "").startswith("depot-full-c"):
+                    continue
                 for k in NUM:
                     v = r.get(k)
                     r[k] = float(v) if v not in (None, "") else None
@@ -130,6 +138,8 @@ def load(path):
                     for k in LATENCY_FIELDS:
                         r[k] = None
                 r.setdefault("machine", fp.stem)
+                if r.get("wrapper", "").startswith("depot-lazy-c"):
+                    r["wrapper"] = "depot-" + r["wrapper"][len("depot-lazy-"):]
                 tl, tier, flush, cap, dcap = parse_wrapper(r["wrapper"])
                 r["tier_label"], r["tier"], r["flush"] = tl, tier, flush
                 r["cap"], r["dcap"] = cap, dcap

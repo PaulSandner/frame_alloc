@@ -17,7 +17,7 @@ Figures (each `_<mix>` and `_<machine>` when >1 machine):
         performance/{alloc,free}_tail (p99 line with p50..p999 band),
         performance/throughput_comparison, workload_health/workload_health,
         footprint/footprint, scaling/{speedup,throughput}_heatmap,
-        tuning/{depot_cap,mag_cap,dcap}_sensitivity, tuning/flush_comparison,
+        tuning/{depot_cap,mag_cap,dcap}_sensitivity,
         tuning/knee (per-knob throughput knees across flow variants),
         tuning/pareto (throughput vs footprint, faceted by pool)
 """
@@ -37,7 +37,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from common import (CAP, DCAP, FULL_COLOR, MAX_TARGET_FILL_ERROR_PP,
+from common import (CAP, DCAP, DCAP_COLOR, MAX_TARGET_FILL_ERROR_PP,
                     MIN_HEALTHY_REP_FRACTION, MIN_OPERATION_SUCCESS_PCT,
                     TIER_COLOR, cat_axis, cellval, distinct, finish, geomean,
                     grade_proxies, graded_cell, graded_relative_cell, heat_cmap,
@@ -93,7 +93,7 @@ def fig_class_comparison(rows, machine, mix, out, classes, op,
     pools = mix_pools(rows, machine, mix)
     threads = mix_threads(rows, machine, mix)
     tiers = [("bare", "bare"), ("mag", f"mag-c{CAP}"),
-             ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}")]
+             ("depot", f"depot-c{CAP}-d{DCAP}")]
     fig, axes = plt.subplots(len(classes), len(pools),
                              figsize=(3.4 * len(pools), 2.7 * len(classes)),
                              squeeze=False, sharex=True)
@@ -148,12 +148,12 @@ def fig_class_comparison(rows, machine, mix, out, classes, op,
 
 def fig_throughput_comparison(rows, machine, mix, out):
     """Successful allocator calls/s vs threads, one line per tier (bare / mag /
-    depot-lazy), faceted by pool (cols) and flow variant (rows)."""
+    depot), faceted by pool (cols) and flow variant (rows)."""
     pools = mix_pools(rows, machine, mix)
     variants = flow_variants(rows, machine, mix)
     threads = mix_threads(rows, machine, mix)
     tiers = [("bare", "bare"), ("mag", f"mag-c{CAP}"),
-             ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}")]
+             ("depot", f"depot-c{CAP}-d{DCAP}")]
     fig, axes = plt.subplots(len(variants), len(pools),
                              figsize=(3.4 * len(pools), 2.7 * len(variants)),
                              squeeze=False, sharex=True)
@@ -189,7 +189,7 @@ def fig_speedup_heatmap(rows, out, classes, op, machine, mix):
     pools = mix_pools(rows, machine, mix)
     threads = mix_threads(rows, machine, mix)
     tiers = [("mag", f"mag-c{CAP}"),
-             ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}")]
+             ("depot", f"depot-c{CAP}-d{DCAP}")]
     base = {"flow": FLOW, "mix": mix, "handoff_pct": HANDOFF, "machine": machine}
     fig, axes = plt.subplots(len(classes), len(tiers),
                              figsize=(4.2 * len(tiers), 3.4 * len(classes)),
@@ -250,7 +250,7 @@ def fig_throughput_heatmap(rows, out, machine, mix):
     variants = flow_variants(rows, machine, mix)
     threads = mix_threads(rows, machine, mix)
     tiers = [("mag", f"mag-c{CAP}"),
-             ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}")]
+             ("depot", f"depot-c{CAP}-d{DCAP}")]
     clamp = 150.0
     tp_name = THROUGHPUT_NAME
     fig, axes = plt.subplots(len(variants), len(tiers),
@@ -316,7 +316,7 @@ def fig_quality_comparison(rows, machine, mix, out):
     pools = mix_pools(rows, machine, mix)
     threads = mix_threads(rows, machine, mix)
     tiers = [("bare", "bare"), ("mag", f"mag-c{CAP}"),
-             ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}")]
+             ("depot", f"depot-c{CAP}-d{DCAP}")]
     util_target = next((float(t) for t in distinct(rows_for(rows, machine, mix),
                                                    "util_peak_pct")), None)
     metrics = [
@@ -396,8 +396,7 @@ def fig_footprint(rows, machine, mix, out):
     pools = mix_pools(rows, machine, mix)
     threads = mix_threads(rows, machine, mix)
     tiers = [("mag", f"mag-c{CAP}", TIER_COLOR["mag"]),
-             ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}", TIER_COLOR["depot-lazy"]),
-             ("depot-full", f"depot-full-c{CAP}-d{DCAP}", FULL_COLOR)]
+             ("depot", f"depot-c{CAP}-d{DCAP}", TIER_COLOR["depot"])]
     metrics = [("sequestered frames", "seq_frames", "frames", True),
                ("footprint", "seq_frames_pct", "% of pool", False)]
     fig, axes = plt.subplots(len(metrics), len(pools),
@@ -432,62 +431,9 @@ def fig_footprint(rows, machine, mix, out):
     finish(fig, out)
 
 
-def fig_flush_comparison(rows, machine, mix, out):
-    """Depot flush policy at the shipping cap/dcap: LazyFlush vs FullFlush.
-
-    The policy governs recovery after a multi-frame backend OOM. Rows expose the
-    trade it makes: whole-run throughput; peak depot occupancy; the common-path
-    stable tail (base p99.9); the huge worst-case (max, where recovery is paid — a
-    single-sample extreme, so its rep spread is drawn); and `flush_per_huge`
-    (cached frames reclaimed across all tiers per huge attempt). p99.9 rides the base class because
-    huge allocations are too rare to fill the p99.9 reservoir. Cols = pool. Both
-    policies are graded (solid healthy / dashed low-confidence / x saturated)."""
-    pools = mix_pools(rows, machine, mix)
-    threads = mix_threads(rows, machine, mix)
-    policies = [("depot-lazy", "lazy", TIER_COLOR["depot-lazy"]),
-                ("depot-full", "full", FULL_COLOR)]
-    # (row label, column, size class the metric is read from, unit, log axis).
-    metrics = [("throughput", "success_mops", "base alloc", "million ops/s", False),
-               ("depot occupancy", "depot_occ_pct", "base alloc", "% of dcap", False),
-               ("base p99.9", "p999_ns", "base alloc", "p99.9 (ns)", True),
-               ("huge worst-case", "max_ns", "huge alloc", "max (ns)", True),
-               ("cached frames reclaimed / huge", "flush_per_huge", "base alloc", "frames", False)]
-    fig, axes = plt.subplots(len(metrics), len(pools),
-                             figsize=(3.4 * len(pools), 2.4 * len(metrics)),
-                             squeeze=False, sharex=True)
-    for ri, (label, metric, cls, unit, is_log) in enumerate(metrics):
-        for ci, pool in enumerate(pools):
-            ax = axes[ri][ci]
-            had_data = False
-            for plabel, flush, color in policies:
-                wrapper = f"depot-{flush}-c{CAP}-d{DCAP}"
-                cells = [graded_cell(rows, metric, wrapper=wrapper, threads=t,
-                                     **{"class": cls}, flow=FLOW, mix=mix,
-                                     handoff_pct=HANDOFF, pool_frames=pool,
-                                     machine=machine) for t in threads]
-                had_data |= any(c[1] == c[1] for c in cells)
-                plot_graded(ax, range(len(threads)), cells, color,
-                            label=plabel, show_spread=True)
-            if is_log and had_data:
-                ax.set_yscale("log")
-            cat_axis(ax, [int(t) for t in threads])
-            if ri == 0:
-                ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
-            if ri == len(metrics) - 1:
-                ax.set_xlabel("threads")
-            if ci == 0:
-                ax.set_ylabel(f"{label}\n{unit}")
-    axes[0][0].legend(handles=axes[0][0].get_legend_handles_labels()[0]
-                      + grade_proxies(), fontsize=7, frameon=False)
-    fig.suptitle(f"Depot flush policy — lazy vs full (c{CAP}-d{DCAP}, {FLOW}, "
-                 f"{mix}, handoff={HANDOFF:g}%, {machine}): higher throughput and "
-                 "occupancy, lower huge worst-case tail are better", fontsize=11)
-    finish(fig, out)
-
-
 # Sequential ramp per tier: the knob values are ordered (a bigger cap is "more"),
 # so they read as one hue light->dark, keyed to the tier's own hue.
-KNOB_RAMP = {"depot-lazy": "Greens", "mag": "Blues"}
+KNOB_RAMP = {"depot": "Greens", "mag": "Blues"}
 
 
 def fig_knob_sensitivity(rows, machine, mix, out, vary, values, fixed,
@@ -615,9 +561,9 @@ def healthy_tp(rows, wrapper, machine, mix, flow, handoff, pool, t):
 # row pools every magazine cap so the knee does not hang on a pinned mag cap.
 KNEE_ROWS = [
     ("depot cap\n(mag caps pooled)", DCAP_VALS,
-     lambda k: [f"depot-lazy-c{c}-d{k}" for c in CAP_VALS], "depot cap (frames)"),
+     lambda k: [f"depot-c{c}-d{k}" for c in CAP_VALS], "depot cap (frames)"),
     (f"mag cap under\ndepot d{KNEE_DCAP}", CAP_VALS,
-     lambda k: [f"depot-lazy-c{k}-d{KNEE_DCAP}"], "magazine cap (frames)"),
+     lambda k: [f"depot-c{k}-d{KNEE_DCAP}"], "magazine cap (frames)"),
     ("mag cap,\nmagazine-only", CAP_VALS,
      lambda k: [f"mag-c{k}"], "magazine cap (frames)"),
 ]
@@ -699,10 +645,10 @@ def fig_pareto(rows, machine, mix, out):
     paths = [
         ("magazine-only", TIER_COLOR["mag"],
          [(f"mag-c{c}", c) for c in CAP_VALS], True),
-        (f"depot: mag cap @ d{KNEE_DCAP}", TIER_COLOR["depot-lazy"],
-         [(f"depot-lazy-c{c}-d{KNEE_DCAP}", c) for c in CAP_VALS], True),
-        (f"depot: depot cap @ c{CAP}", FULL_COLOR,
-         [(f"depot-lazy-c{CAP}-d{d}", d) for d in DCAP_VALS], False),
+        (f"depot: mag cap @ d{KNEE_DCAP}", TIER_COLOR["depot"],
+         [(f"depot-c{c}-d{KNEE_DCAP}", c) for c in CAP_VALS], True),
+        (f"depot: depot cap @ c{CAP}", DCAP_COLOR,
+         [(f"depot-c{CAP}-d{d}", d) for d in DCAP_VALS], False),
     ]
     fig, axes = plt.subplots(len(variants), len(pools),
                              figsize=(4.2 * len(pools), 3.3 * len(variants)),
@@ -802,16 +748,14 @@ def main():
             fig_knob_sensitivity(
                 rows, m, mix, out["tuning"] / f"depot_cap_sensitivity_{tag}",
                 "cap", CAP_VALS, {"dcap": DCAP},
-                {"tier": "depot", "flush": "lazy"}, "depot-lazy")
+                {"tier": "depot"}, "depot")
             fig_knob_sensitivity(
                 rows, m, mix, out["tuning"] / f"mag_cap_sensitivity_{tag}",
                 "cap", CAP_VALS, {}, {"tier": "mag"}, "mag")
             fig_knob_sensitivity(
                 rows, m, mix, out["tuning"] / f"dcap_sensitivity_{tag}",
                 "dcap", DCAP_VALS, {"cap": CAP},
-                {"tier": "depot", "flush": "lazy"}, "depot-lazy")
-            fig_flush_comparison(
-                rows, m, mix, out["tuning"] / f"flush_comparison_{tag}")
+                {"tier": "depot"}, "depot")
             fig_knee(rows, m, mix, out["tuning"] / f"knee_{tag}")
             fig_pareto(rows, m, mix, out["tuning"] / f"pareto_{tag}")
 

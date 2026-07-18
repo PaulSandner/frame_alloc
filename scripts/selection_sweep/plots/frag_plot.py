@@ -108,7 +108,9 @@ def load(path, sens=False):
                 else:
                     r["huge_free_pct"] = None
                 if r.get("wrapper") == "depot-lazy-d2048":
-                    r["wrapper"] = "depot-lazy-c128-d2048"
+                    r["wrapper"] = "depot-c128-d2048"
+                elif r.get("wrapper", "").startswith("depot-lazy-c"):
+                    r["wrapper"] = "depot-" + r["wrapper"][len("depot-lazy-"):]
                 r.setdefault("machine", stem)
                 rows.append(r)
     return rows
@@ -454,7 +456,7 @@ def main():
     fig_metric(rows, outdir / "sequester", "seq_frames",
                "sequestered frames (% of pool)",
                "Depot sequestration vs fill — frames held out of circulation",
-               "depot-lazy-c128-d512", "depot-lazy wrapper",
+               "depot-c128-d512", "depot wrapper",
                per_pool=True, scale=100.0)
 
 

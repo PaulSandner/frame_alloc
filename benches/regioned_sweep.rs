@@ -10,7 +10,7 @@
 //! `summary`, the candidate is the `wrapper` label:
 //!
 //! * `bare` - plain `Summary` (region-independent baseline).
-//! * `depot-lazy-c<CAP>-d<DEPOT_CAP>` - `Summary` under the lazy shared depot
+//! * `depot-c<CAP>-d<DEPOT_CAP>` - `Summary` under the shared depot
 //!   (region-independent baseline).
 //! * `regioned-r<R>-<layout>` - [`RegionedAllocator`] over `R` disjoint spans of
 //!   `Summary`.
@@ -442,7 +442,7 @@ fn main() {
         println!("{REG_CSV_HEADER}");
     }
 
-    let depot_wrapper = format!("depot-lazy-c{CAP}-d{DEPOT_CAP}");
+    let depot_wrapper = format!("depot-c{CAP}-d{DEPOT_CAP}");
     let n_mix = mixes.iter().filter(|(m, _, _)| mix_active(m)).count();
     let total = pools.len()
         * threads_list.len()

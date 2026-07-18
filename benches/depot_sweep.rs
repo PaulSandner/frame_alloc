@@ -3,7 +3,7 @@
 //! ## What it measures
 //!
 //! Every front-end tier on the **same** curves (CSV grouped by `alloc`):
-//! `bare`, `mag-c<CAP>`, `depot-{lazy,full}-c<CAP>-d<DCAP>`. `CAP` and `DEPOT_CAP`
+//! `bare`, `mag-c<CAP>`, `depot-c<CAP>-d<DCAP>`. `CAP` and `DEPOT_CAP`
 //! are first-class axes. The `depot_occ_pct` column is the peak shared-depot fill
 //! diagnostic. Primary backend `summary`; `freelist` and `bitmap` are opt-in contrasts
 //! via `DEP_BACKENDS`.
@@ -36,8 +36,8 @@
 //! `instant_floor_ns=<n>`.
 
 use frame_alloc::{
-    BitmapBuddyAllocator, DepotAllocator, FreeListAllocator, FullFlush, LazyFlush,
-    MagazineAllocator, NoInterruptControl, SummaryBuddyAllocator,
+    BitmapBuddyAllocator, DepotAllocator, FreeListAllocator, MagazineAllocator, NoInterruptControl,
+    SummaryBuddyAllocator,
 };
 use std::time::Instant;
 
@@ -64,10 +64,9 @@ type Flist = FreeListAllocator<IdentityProv, NoInterruptControl>;
 
 /// Per-CPU magazine over backend `A` at the swept depth `C` (`SLOTS` fixed).
 type MagT<A, const C: usize> = MagazineAllocator<A, BenchCpuId, SLOTS, C>;
-/// Magazine + shared depot over backend `A`: magazine depth `C`, depot depth `D`,
-/// flush policy `P`.
-type DepotT<A, const C: usize, const D: usize, P> =
-    DepotAllocator<A, BenchCpuId, SLOTS, C, D, NoInterruptControl, P>;
+/// Magazine + shared depot over backend `A`: magazine depth `C`, depot depth `D`.
+type DepotT<A, const C: usize, const D: usize> =
+    DepotAllocator<A, BenchCpuId, SLOTS, C, D, NoInterruptControl>;
 
 /// CSV header for this study. Mirrors `sweep::CSV_HEADER` but replaces the single
 /// `cross_cpu` column with `flow` + `handoff_pct`, and appends `depot_occ_pct`
@@ -82,8 +81,8 @@ const DEP_CSV_HEADER: &str = "alloc,wrapper,pool_frames,threads,mix,flow,handoff
                               util_peak_pct,int_frag_ratio,seq_frames";
 
 /// `emit` for [`measure`]: one row per size class in [`DEP_CSV_HEADER`] order.
-/// `flow`/`handoff_pct` come from the cell's knobs; `CAP`/`DEPOT_CAP`/flush are in
-/// the `wrapper` label.
+/// `flow`/`handoff_pct` come from the cell's knobs; `CAP`/`DEPOT_CAP` are in the
+/// `wrapper` label.
 fn depot_emit(cell: &Cell, alloc: &str, wrapper: &str, agg: &Agg) {
     let flow = if cell.k.directional {
         "directional"
@@ -357,25 +356,18 @@ fn main() {
                         );
 
                         // One depot variant: backend `$bty` (named `$alloc`), magazine
-                        // depth `$cap`, depot depth `$dcap`, flush policy `$pol`
-                        // (tag ``). The peak `depot_occ_pct` and total wrapper
+                        // depth `$cap` and depot depth `$dcap`. The peak
+                        // `depot_occ_pct` and total wrapper
                         // reclamation counter behind `flush_per_huge` both need the concrete type,
                         // so the snap/flush closures are annotated via `DepotT`.
                         macro_rules! depot_one {
-                            ($alloc:literal, $bty:ty, $buddy:literal, $cap:literal, $dcap:literal, $pol:ty, $tag:literal) => {{
+                            ($alloc:literal, $bty:ty, $buddy:literal, $cap:literal, $dcap:literal) => {{
                                 measure(
                                     &ctx,
                                     $alloc,
-                                    concat!(
-                                        "depot-",
-                                        $tag,
-                                        "-c",
-                                        stringify!($cap),
-                                        "-d",
-                                        stringify!($dcap)
-                                    ),
+                                    concat!("depot-c", stringify!($cap), "-d", stringify!($dcap)),
                                     || {
-                                        build_in_pool::<DepotT<$bty, $cap, $dcap, $pol>>(
+                                        build_in_pool::<DepotT<$bty, $cap, $dcap>>(
                                             pool,
                                             region_bytes,
                                             committed,
@@ -383,7 +375,7 @@ fn main() {
                                             || DepotAllocator::new(BASE, <$bty>::new(BASE)),
                                         )
                                     },
-                                    |_a: &DepotT<$bty, $cap, $dcap, $pol>, _live: usize| {
+                                    |_a: &DepotT<$bty, $cap, $dcap>, _live: usize| {
                                         #[cfg(feature = "stats")]
                                         {
                                             snap_in(_a, _live).map(|mut f| {
@@ -400,7 +392,7 @@ fn main() {
                                             None
                                         }
                                     },
-                                    |_a: &DepotT<$bty, $cap, $dcap, $pol>| -> Option<usize> {
+                                    |_a: &DepotT<$bty, $cap, $dcap>| -> Option<usize> {
                                         #[cfg(feature = "stats")]
                                         {
                                             Some(_a.frames_flushed())
@@ -415,30 +407,9 @@ fn main() {
                             }};
                         }
 
-                        // Both flush policies over one (cap, dcap).
-                        macro_rules! depot_pair {
-                            ($alloc:literal, $bty:ty, $buddy:literal, $cap:literal, $dcap:literal, $reverse:expr) => {{
-                                if $reverse {
-                                    depot_one!(
-                                        $alloc, $bty, $buddy, $cap, $dcap, FullFlush, "full"
-                                    );
-                                    depot_one!(
-                                        $alloc, $bty, $buddy, $cap, $dcap, LazyFlush, "lazy"
-                                    );
-                                } else {
-                                    depot_one!(
-                                        $alloc, $bty, $buddy, $cap, $dcap, LazyFlush, "lazy"
-                                    );
-                                    depot_one!(
-                                        $alloc, $bty, $buddy, $cap, $dcap, FullFlush, "full"
-                                    );
-                                }
-                            }};
-                        }
-
                         // For one (backend, cap): the magazine, then every selected
-                        // depot cap under both flush policies. Caps/dcaps are
-                        // compile-time literals gated by the runtime lists.
+                        // depot cap. Caps/dcaps are compile-time literals gated by
+                        // the runtime lists.
                         macro_rules! per_cap {
                             ($alloc:literal, $bty:ty, $buddy:literal, $cap:literal, $reverse:expr) => {{
                                 if caps.contains(&$cap) {
@@ -484,38 +455,38 @@ fn main() {
                                     }
                                     if $reverse {
                                         if dcaps.contains(&2048) {
-                                            depot_pair!($alloc, $bty, $buddy, $cap, 2048, $reverse);
+                                            depot_one!($alloc, $bty, $buddy, $cap, 2048);
                                         }
                                         if dcaps.contains(&1024) {
-                                            depot_pair!($alloc, $bty, $buddy, $cap, 1024, $reverse);
+                                            depot_one!($alloc, $bty, $buddy, $cap, 1024);
                                         }
                                         if dcaps.contains(&512) {
-                                            depot_pair!($alloc, $bty, $buddy, $cap, 512, $reverse);
+                                            depot_one!($alloc, $bty, $buddy, $cap, 512);
                                         }
                                         if dcaps.contains(&256) {
-                                            depot_pair!($alloc, $bty, $buddy, $cap, 256, $reverse);
+                                            depot_one!($alloc, $bty, $buddy, $cap, 256);
                                         }
                                         mag!();
                                     } else {
                                         mag!();
                                         if dcaps.contains(&256) {
-                                            depot_pair!($alloc, $bty, $buddy, $cap, 256, $reverse);
+                                            depot_one!($alloc, $bty, $buddy, $cap, 256);
                                         }
                                         if dcaps.contains(&512) {
-                                            depot_pair!($alloc, $bty, $buddy, $cap, 512, $reverse);
+                                            depot_one!($alloc, $bty, $buddy, $cap, 512);
                                         }
                                         if dcaps.contains(&1024) {
-                                            depot_pair!($alloc, $bty, $buddy, $cap, 1024, $reverse);
+                                            depot_one!($alloc, $bty, $buddy, $cap, 1024);
                                         }
                                         if dcaps.contains(&2048) {
-                                            depot_pair!($alloc, $bty, $buddy, $cap, 2048, $reverse);
+                                            depot_one!($alloc, $bty, $buddy, $cap, 2048);
                                         }
                                     }
                                 }
                             }};
                         }
 
-                        // One backend: `bare`, then the cap × dcap × flush factorial.
+                        // One backend: `bare`, then the cap × dcap factorial.
                         macro_rules! sweep_backend {
                             ($alloc:literal, $bty:ty, $buddy:literal, $run:expr, $reverse:expr) => {{
                                 if $run {

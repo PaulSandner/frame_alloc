@@ -3,7 +3,7 @@
 
 depot_sat sweeps `util_peak_pct` (90/95/97/99 — approaching total capacity)
 x pool_frames x threads, at shipping cap/dcap. A quick grade-distribution
-check (`graded_cell` over pool x util x thread for depot-lazy) shows that by
+check (`graded_cell` over pool x util x thread for depot) shows that by
 util_peak_pct=97-99% most cells grade `saturated` (operation success has
 collapsed), so a relative speed-up-vs-bare framing — the lens every other
 sweep in this directory uses — comes out mostly hatched/blank here. The
@@ -22,7 +22,7 @@ loader/helpers. Pure matplotlib + numpy + stdlib csv (no pandas):
     python3 scripts/depot_sweep/plots/saturation_plot.py benches/data/depot_sat/ figures/depot_sat/
 
 Figures: capacity_health_<machine>, capacity_absolute_throughput,
-        fail_latency_<machine>, capacity_cliff, tuning/flush_comparison
+        fail_latency_<machine>, capacity_cliff
 """
 import sys
 from math import nan
@@ -35,7 +35,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 # Shared loader/helpers from the depot_sweep plotting helper.
-from common import (CAP, DCAP, FULL_COLOR, MIN_OPERATION_SUCCESS_PCT,
+from common import (CAP, DCAP, MIN_OPERATION_SUCCESS_PCT,
                     TIER_COLOR, cat_axis, cellval, cycle_styles, distinct,
                     finish, grade_proxies, graded_cell, load,
                     machine_threads, mark_excluded_cell, matching_rows,
@@ -50,9 +50,6 @@ def cell_fraction(rows, predicate, **eq):
     return (100.0 * sum(bool(predicate(r)) for r in matched) / len(matched)
             if matched else nan)
 
-# Representative near-saturation fill for the flush comparison (shipping
-# cap/dcap come from `common`; util_peak_pct is the swept axis here).
-UTIL_HIGH = "95"
 # Fill pinned for the failure-latency figure: allocation failures are only
 # sampled meaningfully once the pool is nearly full — at 95% the base/multi
 # "* fail" classes barely fire, so use the highest swept fill.
@@ -62,9 +59,8 @@ FAIL_CLASSES = ("base alloc fail", "multi alloc fail", "huge alloc fail")
 THREAD_REP = 4.0
 
 TIERS = [("bare", "bare"), ("mag", f"mag-c{CAP}"),
-         ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}"),
-         ("depot-full", f"depot-full-c{CAP}-d{DCAP}")]
-TIER_COLOR_EXT = {**TIER_COLOR, "depot-full": FULL_COLOR}
+         ("depot", f"depot-c{CAP}-d{DCAP}")]
+TIER_COLOR_EXT = TIER_COLOR
 
 
 def fig_capacity_health(rows, out, machine):
@@ -344,63 +340,10 @@ def fig_workload_health(rows, machines, style, out):
     finish(fig, out)
 
 
-def fig_flush_comparison(rows, machines, style, out):
-    """Depot flush policy at the shipping cap/dcap: LazyFlush vs FullFlush,
-    pinned at a representative near-saturation fill. Mirrors depot_sweep's
-    own `fig_flush_comparison` (throughput / huge worst-case tail /
-    flush_per_huge)."""
-    pools = distinct(rows, "pool_frames")
-    threads = distinct(rows, "threads")
-    policies = [("depot-lazy", "lazy", TIER_COLOR["depot-lazy"]),
-                ("depot-full", "full", FULL_COLOR)]
-    metrics = [("throughput", "success_mops", "base alloc", "million ops/s", False),
-               ("huge p99", "p99_ns", "huge alloc", "p99 (ns)", True),
-               ("huge worst-case", "max_ns", "huge alloc", "max (ns)", True),
-               ("cached frames reclaimed / huge", "flush_per_huge", "base alloc", "frames", False)]
-    fig, axes = plt.subplots(len(metrics), len(pools),
-                             figsize=(3.4 * len(pools), 2.7 * len(metrics)),
-                             squeeze=False, sharex=True)
-    for ri, (label, metric, cls, unit, is_log) in enumerate(metrics):
-        for ci, pool in enumerate(pools):
-            ax = axes[ri][ci]
-            had_data = False
-            for m in machines:
-                for plabel, flush, color in policies:
-                    wrapper = f"depot-{flush}-c{CAP}-d{DCAP}"
-                    cells = [graded_cell(rows, metric, wrapper=wrapper,
-                                         threads=t, **{"class": cls},
-                                         flow="directional", mix="kernel",
-                                         handoff_pct=50.0,
-                                         util_peak_pct=UTIL_HIGH,
-                                         pool_frames=pool, machine=m)
-                            for t in threads]
-                    had_data |= any(c[1] == c[1] for c in cells)
-                    lbl = plabel + (f" · {m}" if len(machines) > 1 else "")
-                    plot_graded(ax, range(len(threads)), cells, color,
-                                ls=style[m], label=lbl, show_spread=True)
-            if is_log and had_data:
-                ax.set_yscale("log")
-            cat_axis(ax, [int(t) for t in threads])
-            if ri == 0:
-                ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
-            if ri == len(metrics) - 1:
-                ax.set_xlabel("threads")
-            if ci == 0:
-                ax.set_ylabel(f"{label}\n{unit}")
-    axes[0][0].legend(handles=axes[0][0].get_legend_handles_labels()[0]
-                      + grade_proxies(), fontsize=7, frameon=False)
-    fig.suptitle(f"Depot flush policy — lazy vs full (c{CAP}-d{DCAP}, "
-                 f"directional, kernel, handoff=50%, fill~{UTIL_HIGH}%): "
-                 "higher throughput and lower huge worst-case tail are "
-                 "better", fontsize=11)
-    finish(fig, out)
-
-
 def main():
     src = sys.argv[1] if len(sys.argv) > 1 else "benches/data/depot_sat"
     outdir = Path(sys.argv[2] if len(sys.argv) > 2 else "figures/depot_sat")
     prepare_output_dir(outdir)
-    (outdir / "tuning").mkdir(exist_ok=True)
     rows = load(src)
     machines = distinct(rows, "machine")
     style = cycle_styles(machines)
@@ -412,8 +355,6 @@ def main():
             rows, outdir / f"capacity_absolute_throughput{sfx}", m)
         fig_fail_latency(rows, outdir / f"fail_latency{sfx}", m)
     fig_capacity_cliff(rows, machines, style, outdir / "capacity_cliff")
-    fig_flush_comparison(rows, machines, style,
-                         outdir / "tuning" / "flush_comparison")
 
 
 if __name__ == "__main__":

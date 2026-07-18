@@ -12,7 +12,6 @@ Figures:
   fill_sensitivity_<machine>
   performance_map_<machine>
   workload_health_<machine>
-  flush_sensitivity
 """
 import sys
 from math import nan
@@ -24,8 +23,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from common import (CAP, DCAP, FULL_COLOR, TIER_COLOR, cellval, cycle_styles,
-                    distinct, finish, grade_proxies, graded_cell, load,
+from common import (CAP, DCAP, TIER_COLOR, cellval, distinct, finish,
+                    grade_proxies, graded_cell, load,
                     machine_threads, mark_excluded_cell,
                     mark_relative_excluded_cell, matching_rows, plot_graded,
                     prepare_output_dir, relative_cell)
@@ -35,11 +34,9 @@ THREAD_REP = 8.0
 TIERS = [
     ("bare", "bare", TIER_COLOR["bare"]),
     ("mag", f"mag-c{CAP}", TIER_COLOR["mag"]),
-    ("depot-lazy", f"depot-lazy-c{CAP}-d{DCAP}", TIER_COLOR["depot-lazy"]),
+    ("depot", f"depot-c{CAP}-d{DCAP}", TIER_COLOR["depot"]),
 ]
-ALL_TIERS = TIERS + [
-    ("depot-full", f"depot-full-c{CAP}-d{DCAP}", FULL_COLOR),
-]
+ALL_TIERS = TIERS
 CACHED_TIERS = TIERS[1:]
 METRICS = [
     ("base alloc p99", "base alloc", "p99_ns", False, 100.0, "ns"),
@@ -220,68 +217,12 @@ def fig_workload_health(rows, out, machine):
     finish(fig, out)
 
 
-def fig_flush_sensitivity(rows, machines, style, out):
-    """Flush-policy trade-off over target fill instead of at one arbitrary fill."""
-    pools = distinct(rows, "pool_frames")
-    fills = distinct(rows, "util_peak_pct")
-    x = [float(v) for v in fills]
-    policies = [("depot-lazy", "lazy", TIER_COLOR["depot-lazy"]),
-                ("depot-full", "full", FULL_COLOR)]
-    metrics = [
-        ("successful throughput", "success_mops", "base alloc", "million ops/s",
-         False),
-        ("huge alloc p99", "p99_ns", "huge alloc", "p99 (ns)", True),
-        ("huge alloc worst case", "max_ns", "huge alloc", "max (ns)", True),
-        ("cached frames reclaimed / huge", "flush_per_huge", "base alloc", "frames",
-         False),
-    ]
-    fig, axes = plt.subplots(len(metrics), len(pools),
-                             figsize=(3.25 * len(pools), 2.7 * len(metrics)),
-                             squeeze=False, sharex=True)
-    for ri, (label, metric, cls, unit, logy) in enumerate(metrics):
-        for ci, pool in enumerate(pools):
-            ax = axes[ri][ci]
-            for machine in machines:
-                for policy, flush, color in policies:
-                    wrapper = f"depot-{flush}-c{CAP}-d{DCAP}"
-                    cells = [
-                        graded_cell(
-                            rows, metric, alloc="summary", wrapper=wrapper,
-                            pool_frames=pool, threads=THREAD_REP,
-                            util_peak_pct=fill, machine=machine,
-                            **{"class": cls},
-                        )
-                        for fill in fills
-                    ]
-                    legend = policy + (f" · {machine}"
-                                       if len(machines) > 1 else "")
-                    plot_graded(ax, x, cells, color, ls=style[machine],
-                                label=legend, show_spread=True)
-            if logy:
-                ax.set_yscale("log")
-            ax.grid(True, ls=":", lw=0.5, alpha=0.6)
-            if ri == 0:
-                ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
-            if ri == len(metrics) - 1:
-                ax.set_xlabel("target fill (%)")
-            if ci == 0:
-                ax.set_ylabel(f"{label}\n{unit}", fontsize=8)
-    handles, _ = axes[0][0].get_legend_handles_labels()
-    axes[0][0].legend(handles=handles + grade_proxies(), fontsize=6,
-                      frameon=False)
-    fig.suptitle(f"Flush-policy sensitivity to target fill at "
-                 f"{int(THREAD_REP)} threads (c{CAP}-d{DCAP})", fontsize=11)
-    finish(fig, out)
-
-
 def main():
     src = sys.argv[1] if len(sys.argv) > 1 else "benches/data/depot_util"
     outdir = Path(sys.argv[2] if len(sys.argv) > 2 else "figures/depot_util")
     prepare_output_dir(outdir)
     rows = load(src)
     machines = distinct(rows, "machine")
-    style = cycle_styles(machines)
-
     for machine in machines:
         fig_fill_sensitivity(rows, outdir / f"fill_sensitivity_{machine}",
                              machine)
@@ -289,8 +230,6 @@ def main():
                             machine)
         fig_workload_health(rows, outdir / f"workload_health_{machine}",
                             machine)
-    fig_flush_sensitivity(rows, machines, style,
-                          outdir / "flush_sensitivity")
 
 
 if __name__ == "__main__":

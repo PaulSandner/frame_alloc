@@ -6,11 +6,10 @@
 
 extern crate std;
 
-use crate::implementations::wrappers::depot::FlushPolicy;
 use crate::tests::common::{N1, OwnedRegion, TestProvenance};
 use crate::{
-    BitmapBuddyAllocator, CpuId, DepotAllocator, FullFlush, InitError, LazyFlush,
-    NoInterruptControl, PageSize, PhysicalAllocator, RegionInit,
+    BitmapBuddyAllocator, CpuId, DepotAllocator, InitError, NoInterruptControl, PageSize,
+    PhysicalAllocator, RegionInit,
 };
 use alloc::vec::Vec;
 use core::cell::Cell;
@@ -42,45 +41,20 @@ impl CpuId for TestCpuId {
     }
 }
 
-type DepFull = DepotAllocator<
+type Dep = DepotAllocator<
     BitmapBuddyAllocator<ORDERS, TestProvenance>,
     TestCpuId,
     SLOTS,
     CAP,
     DEPOT_CAP,
     NoInterruptControl,
-    FullFlush,
 >;
 
-fn pool_full(total_frames: usize) -> (DepFull, OwnedRegion) {
+fn pool(total_frames: usize) -> (Dep, OwnedRegion) {
     let total_bytes = total_frames * BASE.bytes();
     let max_block = BASE.bytes() << (ORDERS - 1);
     let region = OwnedRegion::new(total_bytes, max_block);
-    let alloc: DepFull = DepotAllocator::new(
-        BASE,
-        BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
-    );
-    unsafe {
-        alloc.init_region(region.addr(), total_bytes);
-    }
-    (alloc, region)
-}
-
-type DepLazy = DepotAllocator<
-    BitmapBuddyAllocator<ORDERS, TestProvenance>,
-    TestCpuId,
-    SLOTS,
-    CAP,
-    DEPOT_CAP,
-    NoInterruptControl,
-    LazyFlush,
->;
-
-fn pool_lazy(total_frames: usize) -> (DepLazy, OwnedRegion) {
-    let total_bytes = total_frames * BASE.bytes();
-    let max_block = BASE.bytes() << (ORDERS - 1);
-    let region = OwnedRegion::new(total_bytes, max_block);
-    let alloc: DepLazy = DepotAllocator::new(
+    let alloc: Dep = DepotAllocator::new(
         BASE,
         BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
     );
@@ -114,34 +88,9 @@ fn find_aligned_run(frames: &[usize], count: usize) -> Vec<usize> {
     panic!("exhausted pool must contain an aligned {count}-frame run");
 }
 
-fn recovery_pool<P: FlushPolicy>(
-    total_frames: usize,
-) -> (
-    DepotAllocator<
-        BitmapBuddyAllocator<ORDERS, TestProvenance>,
-        TestCpuId,
-        SLOTS,
-        CAP,
-        DEPOT_CAP,
-        NoInterruptControl,
-        P,
-    >,
-    OwnedRegion,
-) {
-    let total_bytes = total_frames * BASE.bytes();
-    let max_block = BASE.bytes() << (ORDERS - 1);
-    let region = OwnedRegion::new(total_bytes, max_block);
-    let alloc = DepotAllocator::new(
-        BASE,
-        BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
-    );
-    unsafe { alloc.init_region(region.addr(), total_bytes) };
-    (alloc, region)
-}
-
-fn assert_multiframe_recovery<P: FlushPolicy>(request_frames: usize) {
+fn assert_multiframe_recovery(request_frames: usize) {
     set_cpu(0);
-    let (a, _region) = recovery_pool::<P>(128);
+    let (a, _region) = pool(128);
     let mut held = Vec::new();
     while let Ok(p) = a.allocate_physical(BASE, N1) {
         held.push(p);
@@ -184,16 +133,10 @@ fn assert_multiframe_recovery<P: FlushPolicy>(request_frames: usize) {
         "allocation must come from frames that were sequestered in wrapper caches"
     );
     assert!(a.frames_flushed() >= request_frames);
-    if !P::LAZY {
-        assert_eq!(
-            a.cached_frames(),
-            0,
-            "FullFlush must reclaim every cache tier after backend OOM"
-        );
-    } else if request_frames == 2 {
+    if request_frames == 2 {
         assert!(
             a.cached_frames() > 0,
-            "LazyFlush should stop once partial reclamation satisfies the request"
+            "progressive recovery should stop once the request is satisfiable"
         );
     }
 
@@ -204,7 +147,7 @@ fn assert_multiframe_recovery<P: FlushPolicy>(request_frames: usize) {
 }
 
 // `new` must be `const fn`.
-static _STATIC_DEPOT: DepLazy = DepotAllocator::new(
+static _STATIC_DEPOT: Dep = DepotAllocator::new(
     BASE,
     BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
 );
@@ -212,7 +155,7 @@ static _STATIC_DEPOT: DepLazy = DepotAllocator::new(
 #[test]
 fn alloc_dealloc_single_is_lifo_and_cached() {
     set_cpu(0);
-    let (a, _region) = pool_full(64);
+    let (a, _region) = pool(64);
 
     let p = a.allocate_physical(BASE, N1).expect("alloc failed");
     assert_eq!(p % BASE.bytes(), 0, "address not frame-aligned");
@@ -227,7 +170,7 @@ fn alloc_dealloc_single_is_lifo_and_cached() {
 #[test]
 fn multiframe_requests_pass_through() {
     set_cpu(0);
-    let (a, _region) = pool_full(64);
+    let (a, _region) = pool(64);
 
     let n4 = NonZeroUsize::new(4).unwrap();
     let p = a
@@ -249,7 +192,7 @@ fn multiframe_requests_pass_through() {
 
 #[test]
 fn dealloc_caches_in_current_cpu_magazine() {
-    let (a, _region) = pool_full(64);
+    let (a, _region) = pool(64);
 
     set_cpu(0);
     let p = a.allocate_physical(BASE, N1).expect("alloc failed");
@@ -271,7 +214,7 @@ fn dealloc_caches_in_current_cpu_magazine() {
 #[test]
 fn frees_overflow_into_depot_and_other_cpu_reuses() {
     set_cpu(0);
-    let (a, _region) = pool_full(256);
+    let (a, _region) = pool(256);
 
     let held: Vec<usize> = (0..(CAP + DEPOT_CAP))
         .map(|_| a.allocate_physical(BASE, N1).unwrap())
@@ -298,9 +241,9 @@ fn frees_overflow_into_depot_and_other_cpu_reuses() {
 }
 
 #[test]
-fn full_policy_preserves_caches_when_backend_succeeds() {
+fn successful_backend_request_preserves_caches() {
     set_cpu(0);
-    let (a, _region) = pool_full(256);
+    let (a, _region) = pool(256);
 
     let held: Vec<usize> = (0..(CAP + DEPOT_CAP))
         .map(|_| a.allocate_physical(BASE, N1).unwrap())
@@ -319,7 +262,7 @@ fn full_policy_preserves_caches_when_backend_succeeds() {
     assert_eq!(
         a.depot_len(),
         depot_before,
-        "FullFlush must not drain before the backend reports OOM"
+        "recovery must not drain before the backend reports OOM"
     );
     assert_eq!(a.cached_frames(), cached_before);
     assert_eq!(a.frames_flushed(), 0);
@@ -329,7 +272,7 @@ fn full_policy_preserves_caches_when_backend_succeeds() {
 #[test]
 fn single_frame_oom_steals_from_sibling_magazine() {
     set_cpu(0);
-    let (a, _region) = pool_lazy(64);
+    let (a, _region) = pool(64);
     let mut held = Vec::new();
     while let Ok(p) = a.allocate_physical(BASE, N1) {
         held.push(p);
@@ -348,17 +291,16 @@ fn single_frame_oom_steals_from_sibling_magazine() {
 }
 
 #[test]
-fn full_and_lazy_recover_requests_below_equal_and_above_cap() {
+fn progressive_recovery_handles_requests_below_equal_and_above_cap() {
     for request_frames in [2, CAP, 2 * CAP] {
-        assert_multiframe_recovery::<FullFlush>(request_frames);
-        assert_multiframe_recovery::<LazyFlush>(request_frames);
+        assert_multiframe_recovery(request_frames);
     }
 }
 
 #[test]
 fn explicit_flush_drains_depot_and_magazines() {
     set_cpu(0);
-    let (a, _region) = pool_lazy(256);
+    let (a, _region) = pool(256);
     fill_depot(&a);
     let cached_before = a.cached_frames();
     assert!(a.depot_len() > 0);
@@ -374,7 +316,7 @@ fn explicit_flush_drains_depot_and_magazines() {
 #[test]
 fn non_oom_error_preserves_all_caches() {
     set_cpu(0);
-    let (a, _region) = pool_lazy(256);
+    let (a, _region) = pool(256);
     fill_depot(&a);
     let cached_before = a.cached_frames();
     let flushed_before = a.frames_flushed();
@@ -391,7 +333,7 @@ fn non_oom_error_preserves_all_caches() {
 #[test]
 fn small_multiframe_bypasses_and_keeps_depot() {
     set_cpu(0);
-    let (a, _region) = pool_full(256);
+    let (a, _region) = pool(256);
 
     let held: Vec<usize> = (0..(CAP + DEPOT_CAP))
         .map(|_| a.allocate_physical(BASE, N1).unwrap())
@@ -414,59 +356,10 @@ fn small_multiframe_bypasses_and_keeps_depot() {
     unsafe { a.deallocate_physical(BASE, n4, p) };
 }
 
-#[cfg_attr(audit, ignore = "audit builds are sequential-only")]
 #[test]
-fn concurrent_cross_cpu_no_double_alloc_or_leak() {
-    const ITERS: usize = if cfg!(miri) { 16 } else { 5_000 };
-    let (alloc, _region) = pool_full(if cfg!(miri) { 128 } else { 1024 });
-    let alloc = Arc::new(alloc);
-    let checked_out: Arc<Mutex<HashSet<usize>>> = Arc::new(Mutex::new(HashSet::new()));
-    let next_cpu = Arc::new(AtomicUsize::new(0));
-
-    let handles: Vec<_> = (0..4)
-        .map(|_| {
-            let alloc = Arc::clone(&alloc);
-            let checked_out = Arc::clone(&checked_out);
-            let next_cpu = Arc::clone(&next_cpu);
-            std::thread::spawn(move || {
-                let cpu = next_cpu.fetch_add(1, Relaxed);
-                let neighbour = (cpu + 1) % SLOTS;
-                for _ in 0..ITERS {
-                    set_cpu(cpu);
-                    if let Ok(p) = alloc.allocate_physical(BASE, N1) {
-                        assert!(
-                            checked_out.lock().unwrap().insert(p),
-                            "frame {p:#x} handed out twice"
-                        );
-                        assert!(checked_out.lock().unwrap().remove(&p), "frame vanished");
-                        set_cpu(neighbour);
-                        unsafe { alloc.deallocate_physical(BASE, N1, p) };
-                    }
-                }
-            })
-        })
-        .collect();
-    for h in handles {
-        h.join().unwrap();
-    }
-
-    assert!(
-        checked_out.lock().unwrap().is_empty(),
-        "frames still checked out after all workers finished"
-    );
-
+fn satisfiable_contiguous_request_preserves_depot() {
     set_cpu(0);
-    let mut remaining = 0;
-    while alloc.allocate_physical(BASE, N1).is_ok() {
-        remaining += 1;
-    }
-    assert!(remaining > 0, "pool empty after churn — frames leaked");
-}
-
-#[test]
-fn lazy_contiguous_satisfiable_without_drain_preserves_depot() {
-    set_cpu(0);
-    let (a, _region) = pool_lazy(256);
+    let (a, _region) = pool(256);
     fill_depot(&a);
 
     let depot_before = a.depot_len();
@@ -480,7 +373,7 @@ fn lazy_contiguous_satisfiable_without_drain_preserves_depot() {
     assert_eq!(
         a.depot_len(),
         depot_before,
-        "LazyFlush must not drain the depot when the request is already satisfiable"
+        "recovery must not drain the depot when the request is already satisfiable"
     );
     assert_eq!(
         a.frames_flushed(),
@@ -491,9 +384,9 @@ fn lazy_contiguous_satisfiable_without_drain_preserves_depot() {
 }
 
 #[test]
-fn lazy_unsatisfiable_request_drains_whole_depot() {
+fn unsatisfiable_request_drains_all_caches() {
     set_cpu(0);
-    let (a, _region) = pool_lazy(16);
+    let (a, _region) = pool(16);
     let mut held = Vec::new();
     while let Ok(p) = a.allocate_physical(BASE, N1) {
         held.push(p);
@@ -532,9 +425,9 @@ fn lazy_unsatisfiable_request_drains_whole_depot() {
 
 #[cfg_attr(audit, ignore = "audit builds are sequential-only")]
 #[test]
-fn concurrent_cross_cpu_lazy_no_double_alloc_or_leak() {
+fn concurrent_cross_cpu_no_double_alloc_or_leak() {
     const ITERS: usize = if cfg!(miri) { 16 } else { 5_000 };
-    let (alloc, _region) = pool_lazy(if cfg!(miri) { 128 } else { 1024 });
+    let (alloc, _region) = pool(if cfg!(miri) { 128 } else { 1024 });
     let alloc = Arc::new(alloc);
     let checked_out: Arc<Mutex<HashSet<usize>>> = Arc::new(Mutex::new(HashSet::new()));
     let next_cpu = Arc::new(AtomicUsize::new(0));
@@ -591,7 +484,7 @@ fn try_init_forwards_backend_error() {
     let total_bytes = 16 * BASE.bytes();
     let max_block = BASE.bytes() << (ORDERS - 1);
     let region = OwnedRegion::new(total_bytes, max_block);
-    let alloc: DepFull = DepotAllocator::new(
+    let alloc: Dep = DepotAllocator::new(
         BASE,
         BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
     );
