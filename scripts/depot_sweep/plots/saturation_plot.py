@@ -4,15 +4,17 @@
 depot_sat sweeps `util_peak_pct` (90/95/97/99 — approaching total capacity)
 x pool_frames x threads, at shipping cap/dcap. A quick grade-distribution
 check (`graded_cell` over pool x util x thread for depot) shows that by
-util_peak_pct=97-99% most cells grade `saturated` (operation success has
-collapsed), so a relative speed-up-vs-bare framing — the lens every other
-sweep in this directory uses — comes out mostly hatched/blank here. The
-question this sweep exists to answer is instead: at what target fill does
-each tier's success rate fall off, and does a caching tier (frames parked in
-a magazine/depot are unavailable to satisfy new allocations) hit that cliff
-at a *lower* fill than bare. So tier is treated as an absolute-comparison
-axis throughout, and `util_peak_pct` — the actual swept knob — gets the
-x-axis in the headline figure instead of threads.
+util_peak_pct=97-99% many cells grade `saturated`, so a relative
+speed-up-vs-bare framing — the lens every other sweep in this directory uses
+— comes out mostly hatched/blank here. The question this sweep exists to
+answer is instead how each tier behaves as capacity tightens. Cached frames
+are temporarily absent from the backend's free set, but multi-frame OOM
+recovery returns them before the wrapper reports failure. Therefore the
+relevant outcomes are achieved *live* fill, caller-visible allocation
+success, and recovery latency; the sweep must not describe cache capacity as
+an unconditional loss of contiguous availability. Tier is treated as an
+absolute-comparison axis throughout, and `util_peak_pct` — the actual swept
+knob — gets the x-axis in the headline figure instead of threads.
 
 Reads either a single CSV or a directory of per-machine CSVs (unioned by the
 `machine` column, derived from the file stem). Reuses the depot_sweep
@@ -40,13 +42,6 @@ from common import (CAP, DCAP, MIN_OPERATION_SUCCESS_PCT,
                     finish, grade_proxies, graded_cell, load,
                     machine_threads, mark_excluded_cell, matching_rows,
                     plot_graded, prepare_output_dir)
-
-
-def handoff_label(rows):
-    """The handoff share(s) actually present, for the figure captions. Read
-    off the data rather than pinned: saturation_sweep.sh sets its own
-    DEP_HANDOFF, which is not depot_sweep.rs's default."""
-    return "/".join(f"{v:.0f}" for v in distinct(rows, "handoff_pct"))
 
 
 def cell_fraction(rows, predicate, **eq):
@@ -143,8 +138,7 @@ def fig_capacity_health(rows, out, machine):
                             mark_excluded_cell(ax, ti, yi, "saturated", label)
             fig.colorbar(im, ax=ax, fraction=0.035, pad=0.03, label="percent")
     fig.suptitle(f"Capacity-saturation health ({machine}, cap={CAP}, "
-                 f"dcap={DCAP}, directional, kernel, "
-                 f"handoff={handoff_label(rows)}%); these "
+                 f"dcap={DCAP}, directional, kernel, handoff=50%); these "
                  "diagnostics include saturated status-ok cells; × hatch = "
                  "measured but zero status-ok repetitions (e.g. prefill "
                  "failed every rep), number is the all-reps empirical value; "
@@ -170,7 +164,7 @@ def fig_fail_latency(rows, out, machine):
             ax = axes[ri][ci]
             had_data = False
             base = {"class": cls, "flow": "directional", "mix": "kernel",
-                    "util_peak_pct": UTIL_FAIL,
+                    "handoff_pct": 50.0, "util_peak_pct": UTIL_FAIL,
                     "pool_frames": pool, "machine": machine}
             for tlabel, wrapper in TIERS:
                 cells = [graded_cell(rows, "p99_ns", wrapper=wrapper,
@@ -193,8 +187,8 @@ def fig_fail_latency(rows, out, machine):
     fig.suptitle(f"Allocation-failure latency ({machine}): rejected-call p99 "
                  f"vs threads, by pool and size class (log y; solid healthy, "
                  f"dashed low-confidence, x saturated; cap={CAP}, dcap={DCAP}, "
-                 f"directional, kernel, handoff={handoff_label(rows)}%, "
-                 f"fill={UTIL_FAIL}%)", fontsize=11)
+                 f"directional, kernel, handoff=50%, fill={UTIL_FAIL}%)",
+                 fontsize=11)
     finish(fig, out)
 
 
@@ -280,8 +274,7 @@ def fig_capacity_cliff(rows, machines, style, out):
     axes[0][0].legend(fontsize=6, frameon=False)
     fig.suptitle("Capacity cliff: operation success vs target fill, by pool "
                  f"and threads (cap={CAP}, dcap={DCAP}, directional, kernel, "
-                 f"handoff={handoff_label(rows)}%); dotted = success "
-                 "threshold", fontsize=11)
+                 "handoff=50%); dotted = success threshold", fontsize=11)
     finish(fig, out)
 
 
@@ -343,8 +336,7 @@ def fig_workload_health(rows, machines, style, out):
                 ax.set_ylabel(f"{label} (%)", fontsize=9)
     axes[0][0].legend(fontsize=6, frameon=False)
     fig.suptitle(f"Workload health vs target fill (threads={int(THREAD_REP)}, "
-                 f"cap={CAP}, dcap={DCAP}, directional, kernel, "
-                 f"handoff={handoff_label(rows)}%); "
+                 f"cap={CAP}, dcap={DCAP}, directional, kernel, handoff=50%); "
                  "dotted = success threshold (middle row) / y=x diagonal "
                  "(bottom row)", fontsize=10)
     finish(fig, out)
