@@ -193,9 +193,7 @@ fn main() {
     let default_dcaps: Vec<usize> = vec![256, 512, 1024, 2048];
     let dcaps = parse_list("DEP_DCAPS", &default_dcaps, false);
 
-    // (label, multi_per_mille, huge_per_mille). `base`/`multi`/`huge` are the
-    // isolated single-class primitives (every alloc is that class); `kernel` is
-    // the one illustrative realistic mix.
+    // (label, multi_per_mille, huge_per_mille).
     let mut mixes: [(&str, usize, usize); 5] = [
         ("base", 0, 0),
         ("multi", 1000, 0),

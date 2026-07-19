@@ -363,9 +363,7 @@ fn main() {
     let mut cross_list = parse_list("REG_CROSS", &[0, 20], true);
     let mut util_peaks = parse_list("REG_UTIL_PEAK", &[70], false);
 
-    // (label, multi_per_mille, huge_per_mille). `base`/`multi`/`huge` are the
-    // isolated single-class primitives (every alloc is that class); `kernel` is
-    // the one illustrative realistic mix.
+    // (label, multi_per_mille, huge_per_mille).
     let mut mixes: [(&str, usize, usize); 5] = [
         ("base", 0, 0),
         ("multi", 1000, 0),

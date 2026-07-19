@@ -230,9 +230,7 @@ fn main() {
     let util_floor = env_usize("SEL_UTIL_FLOOR", 50);
     let util_cycles = env_usize("SEL_UTIL_CYCLES", 0);
 
-    // (label, multi_per_mille, huge_per_mille). `base`/`multi`/`huge` are the
-    // isolated single-class primitives (every alloc is that class); `kernel` is
-    // the one illustrative realistic mix.
+    // (label, multi_per_mille, huge_per_mille).
     let mut mixes: [(&str, usize, usize); 5] = [
         ("base", 0, 0),
         ("multi", 1000, 0),

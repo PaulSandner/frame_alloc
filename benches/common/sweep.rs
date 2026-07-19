@@ -639,6 +639,7 @@ fn report_impractical(alloc: &str, wrapper: &str, budget: Option<std::time::Dura
 /// [`DEFAULT_IMPRACTICAL_SKIP`]-many reps time out, the
 /// candidate's remaining reps in this cell are short-circuited to the sentinel; other
 /// cells (thread counts, mixes, pools) are unaffected.
+#[allow(clippy::too_many_arguments)]
 pub fn measure<A, B, Snap, Reset, Flush, Emit>(
     cell: &Cell,
     alloc: &str,
