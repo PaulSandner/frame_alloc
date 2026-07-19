@@ -46,8 +46,10 @@
 //! `SEL_FRAG_ONLY` (single untimed fixed-operation pass with a final snapshot).
 //! Latency uses the same fixed per-cell iteration count as the paired workload;
 //! `BENCH_LATENCY_SAMPLES` only caps the retained reservoir per class and worker.
-//! `BENCH_CELL_BUDGET_S` (shared, default 90s; `0` disables):
-//! per-rep wall-time cap; a rep that exceeds it is recorded as impractical.
+//! `BENCH_WARMUP_PCT` (shared, default `100`; `0` disables) controls unmeasured
+//! post-prefill churn. `BENCH_CELL_BUDGET_S` (shared, default 90s; `0` disables)
+//! is a soft per-pass workload budget covering prefill, warmup, inbox draining,
+//! and measured work; throughput and latency receive separate allowances.
 //! `BENCH_IMPRACTICAL_SKIP` (shared, default `2`; `0` disables): after this many
 //! reps of a candidate time out within one cell, its remaining reps there are
 //! short-circuited to the sentinel without running; other cells are unaffected.
@@ -90,10 +92,10 @@ use stats::env_usize;
 use sweep::snap_in;
 use sweep::{
     CAP, CSV_HEADER, Cell, DEFAULT_RAM_CAP_FRAMES, DEPOT_CAP, MAX_OPS_TOTAL, MIN_OPS_TOTAL, SLOTS,
-    build_in_pool, deterministic_shuffle, emit_rows, measure, mk_region, no_flush, order_seed,
-    parse_list, parse_threads, snap_in_exact, snap_in_frag, snap_none,
+    build_in_pool, deterministic_shuffle, emit_rows, measure, mk_region, no_flush, no_reset,
+    order_seed, parse_list, parse_threads, snap_in_exact, snap_in_frag, snap_none,
 };
-use workload::{BASE, BASE_BYTES, HUGE_ORDER, Knobs, ORDERS};
+use workload::{BASE, BASE_BYTES, HUGE_ORDER, Knobs, ORDERS, warmup_pct};
 
 type Summary = SummaryBuddyAllocator<ORDERS, IdentityProv>;
 type Bitmap = BitmapBuddyAllocator<ORDERS, IdentityProv>;
@@ -129,6 +131,7 @@ fn run_tlsf<const FLLEN: usize>(cell: &Cell) {
             (a, r)
         },
         snap_none,
+        no_reset,
         no_flush,
         emit_rows,
     );
@@ -283,7 +286,8 @@ fn main() {
          util={util_peaks:?} death={deaths:?} orders={multi_orders:?} (host {host}) \
          ops/frame={ops_per_frame} max_ops={max_ops} \
          reps={reps} ram_cap={ram_cap} bare={include_bare} anchors={anchors} \
-         frag_only={fragmentation_only} floor={floor}"
+         frag_only={fragmentation_only} warmup={warmup}% floor={floor}",
+        warmup = warmup_pct(),
     );
     if csv {
         println!("{CSV_HEADER}");
@@ -378,6 +382,7 @@ fn main() {
                                                         )
                                                     },
                                                     $bare_snap,
+                                                    no_reset,
                                                     no_flush,
                                                     emit_rows,
                                                 );
@@ -414,6 +419,10 @@ fn main() {
                                                         let _ = (_a, _live);
                                                         None
                                                     }
+                                                },
+                                                |_a: &Depot<$bty>| {
+                                                    #[cfg(feature = "stats")]
+                                                    _a.reset_activity_stats();
                                                 },
                                                 |_a: &Depot<$bty>| -> Option<usize> {
                                                     #[cfg(feature = "stats")]
@@ -487,6 +496,7 @@ fn main() {
                                                 (a, r)
                                             },
                                             snap_none,
+                                            no_reset,
                                             no_flush,
                                             emit_rows,
                                         ),
@@ -507,6 +517,7 @@ fn main() {
                                                 (a, r)
                                             },
                                             snap_none,
+                                            no_reset,
                                             no_flush,
                                             emit_rows,
                                         ),
@@ -525,6 +536,10 @@ fn main() {
                                                 (a, r)
                                             },
                                             snap_none,
+                                            |_a: &Depot<ExternLlfree>| {
+                                                #[cfg(feature = "stats")]
+                                                _a.reset_activity_stats();
+                                            },
                                             |_a: &Depot<ExternLlfree>| -> Option<usize> {
                                                 #[cfg(feature = "stats")]
                                                 {

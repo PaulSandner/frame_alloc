@@ -51,7 +51,8 @@
 //! `REG_UTIL_PEAK` (default 70), `REG_UTIL_FLOOR` (default 50), `REG_UTIL_CYCLES`
 //! (default 0), `REG_DEATH` (default 30), `REG_RAM_CAP`, `REG_INCLUDE_BARE`
 //! (default `1`). Shared: `BENCH_MAX_THREADS`, `BENCH_CELL_BUDGET_S`,
-//! `BENCH_IMPRACTICAL_SKIP`, `BENCH_LATENCY_SAMPLES`, `BENCH_ORDER_SEED`.
+//! `BENCH_WARMUP_PCT`, `BENCH_IMPRACTICAL_SKIP`, `BENCH_LATENCY_SAMPLES`,
+//! `BENCH_ORDER_SEED`.
 //!
 //! Build with `--features stats` to populate the `int_frag_*` columns. Throughput
 //! runs are uninstrumented; fresh latency runs bracket each call with
@@ -76,10 +77,10 @@ use harness::{BenchCpuId, IdentityProv, Region, prefault};
 use stats::env_usize;
 use sweep::{
     Agg, CAP, Cell, DEFAULT_RAM_CAP_FRAMES, DEPOT_CAP, MAX_OPS_TOTAL, SLOTS, bitmap_prefault_bytes,
-    build_in_pool, deterministic_shuffle, measure, mk_region, no_flush, order_seed, parse_list,
-    parse_threads, snap_in,
+    build_in_pool, deterministic_shuffle, measure, mk_region, no_flush, no_reset, order_seed,
+    parse_list, parse_threads, snap_in,
 };
-use workload::{BASE, BASE_BYTES, CLASS_NAMES, HUGE_FRAMES, Knobs, ORDERS};
+use workload::{BASE, BASE_BYTES, CLASS_NAMES, HUGE_FRAMES, Knobs, ORDERS, warmup_pct};
 
 type Summary = SummaryBuddyAllocator<ORDERS, IdentityProv>;
 type Depot<A> = DepotAllocator<A, BenchCpuId, SLOTS, CAP, DEPOT_CAP>;
@@ -280,6 +281,7 @@ fn run_regioned<const R: usize>(
         &summary_wrap,
         || build_regioned::<R, Summary>(region_bytes, committed, spans, || Summary::new(BASE)),
         snap_in,
+        no_reset,
         no_flush,
         |c, a, w, g| reg_emit(c, a, w, g, R, layout.tag()),
     );
@@ -294,6 +296,10 @@ fn run_regioned<const R: usize>(
             })
         },
         snap_in,
+        |_a: &Regioned<R, Depot<Summary>>| {
+            #[cfg(feature = "stats")]
+            _a.reset_activity_stats();
+        },
         no_flush,
         |c, a, w, g| reg_emit(c, a, w, g, R, layout.tag()),
     );
@@ -432,11 +438,12 @@ fn main() {
 
     let floor_ns = stats::report_floor_ns();
     eprintln!(
-        "regioned-sweep - regions={regions_list:?} layouts={:?} pools={pools:?} \
+        "regioned-sweep - regions={regions_list:?} layouts={layout_names:?} pools={pools:?} \
          threads={threads_list:?} cross={cross_list:?} flows={flows:?} util={util_peaks:?} \
          mix={mix_sel} bare={include_bare} producers={producers}‰ reps={reps} \
-         ops/frame={ops_per_frame} max_ops={max_ops} floor={floor_ns}ns",
-        layouts.iter().map(|l| l.tag()).collect::<Vec<_>>()
+        ops/frame={ops_per_frame} max_ops={max_ops} warmup={warmup}% floor={floor_ns}ns",
+        warmup = warmup_pct(),
+        layout_names = layouts.iter().map(|l| l.tag()).collect::<Vec<_>>(),
     );
     if csv {
         println!("{REG_CSV_HEADER}");
@@ -524,6 +531,7 @@ fn main() {
                                         )
                                     },
                                     snap_in,
+                                    no_reset,
                                     no_flush,
                                     |c, a, w, g| reg_emit(c, a, w, g, 1, "none"),
                                 );
@@ -541,6 +549,10 @@ fn main() {
                                         )
                                     },
                                     snap_in,
+                                    |_a: &Depot<Summary>| {
+                                        #[cfg(feature = "stats")]
+                                        _a.reset_activity_stats();
+                                    },
                                     no_flush,
                                     |c, a, w, g| reg_emit(c, a, w, g, 1, "none"),
                                 );

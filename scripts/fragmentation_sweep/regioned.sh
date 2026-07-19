@@ -56,6 +56,7 @@ export FRAG_SWEEP_LAYOUT="${FRAG_SWEEP_LAYOUT:-equal,asym}"
 export FRAG_SWEEP_SCALE_POOLS="${FRAG_SWEEP_SCALE_POOLS:-1048576}"
 export FRAG_SWEEP_SCALE_MIX="${FRAG_SWEEP_SCALE_MIX:-kernel}"
 export FRAG_SWEEP_SCALE_UTIL="${FRAG_SWEEP_SCALE_UTIL:-90,95,99}"
+export BENCH_WARMUP_PCT="${BENCH_WARMUP_PCT:-100}"
 
 run_bench() {
     echo "== regioned fragmentation_sweep -> $CSV =="

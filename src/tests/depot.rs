@@ -314,6 +314,27 @@ fn explicit_flush_drains_depot_and_magazines() {
 }
 
 #[test]
+fn activity_stats_reset_uses_current_depot_as_peak_baseline() {
+    set_cpu(0);
+    let (a, _region) = pool(256);
+    fill_depot(&a);
+    a.flush();
+    assert!(a.frames_flushed() > 0);
+
+    fill_depot(&a);
+    let historical_peak = a.peak_depot_len();
+    set_cpu(1);
+    let _held = a.allocate_physical(BASE, N1).unwrap();
+    let current = a.depot_len();
+    assert!(current > 0);
+    assert!(current < historical_peak);
+    a.reset_activity_stats();
+
+    assert_eq!(a.frames_flushed(), 0);
+    assert_eq!(a.peak_depot_len(), current);
+}
+
+#[test]
 fn non_oom_error_preserves_all_caches() {
     set_cpu(0);
     let (a, _region) = pool(256);

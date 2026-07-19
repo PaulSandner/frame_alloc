@@ -290,6 +290,27 @@ impl<const REGIONS: usize, A, S> RegionedAllocator<REGIONS, A, S> {
     }
 }
 
+#[cfg(any(feature = "stats", test))]
+impl<
+    const REGIONS: usize,
+    A,
+    InnerS,
+    const SLOTS: usize,
+    const CAP: usize,
+    const DEPOT_CAP: usize,
+    I: crate::InterruptControl,
+    OuterS,
+> RegionedAllocator<REGIONS, crate::DepotAllocator<A, InnerS, SLOTS, CAP, DEPOT_CAP, I>, OuterS>
+{
+    /// Reset diagnostic-only depot activity counters in every region. The caller
+    /// must hold a quiescent boundary with no concurrent allocator operations.
+    pub fn reset_activity_stats(&self) {
+        for region in &self.regions {
+            region.reset_activity_stats();
+        }
+    }
+}
+
 unsafe impl<const REGIONS: usize, A, S> PhysicalAllocator for RegionedAllocator<REGIONS, A, S>
 where
     A: PhysicalAllocator,

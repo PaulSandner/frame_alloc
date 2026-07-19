@@ -63,6 +63,7 @@ export FRAG_SWEEP_SCALE_MIX="${FRAG_SWEEP_SCALE_MIX:-kernel}"
 export FRAG_SWEEP_SCALE_UTIL="${FRAG_SWEEP_SCALE_UTIL:-90,95,99}"
 # Candidate set for the `anchors` mode (opt-in names in the bench).
 export FRAG_SWEEP_ANCHOR_ALLOCS="${FRAG_SWEEP_ANCHOR_ALLOCS:-summary,llfree,ext-buddy}"
+export BENCH_WARMUP_PCT="${BENCH_WARMUP_PCT:-100}"
 
 # Run both grid tiers into $1 (csv) and $2 (log).
 bench_two_tier() {

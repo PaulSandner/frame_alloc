@@ -25,7 +25,7 @@
 //! default 50; must not exceed any swept peak), `DEP_UTIL_CYCLES` (occupancy cycles,
 //! default 0, fixed global fill), `DEP_PRODUCERS` (producer
 //! per-mille, default 500), `DEP_BACKENDS`. Shared: `BENCH_MAX_THREADS`,
-//! `BENCH_CELL_BUDGET_S`, `BENCH_IMPRACTICAL_SKIP`.
+//! `BENCH_WARMUP_PCT`, `BENCH_CELL_BUDGET_S`, `BENCH_IMPRACTICAL_SKIP`.
 //!
 //! Build with `--features stats` to populate the fragmentation, `flush_per_huge`
 //! and `depot_occ_pct` columns. `flush_per_huge` is the total number of frames
@@ -54,9 +54,9 @@ use harness::{BenchCpuId, IdentityProv};
 use stats::env_usize;
 use sweep::{
     Agg, Cell, DEFAULT_RAM_CAP_FRAMES, MAX_OPS_TOTAL, SLOTS, build_in_pool, deterministic_shuffle,
-    measure, no_flush, order_seed, parse_list, parse_threads, snap_in,
+    measure, no_flush, no_reset, order_seed, parse_list, parse_threads, snap_in,
 };
-use workload::{BASE, BASE_BYTES, CLASS_NAMES, Knobs, ORDERS};
+use workload::{BASE, BASE_BYTES, CLASS_NAMES, Knobs, ORDERS, warmup_pct};
 
 type Summary = SummaryBuddyAllocator<ORDERS, IdentityProv>;
 type Bitmap = BitmapBuddyAllocator<ORDERS, IdentityProv>;
@@ -290,7 +290,9 @@ fn main() {
         "depot-sweep — pools={pools:?} threads={threads_list:?} \
          caps={caps:?} dcaps={dcaps:?} flows={flow_cells:?} util={util_peaks:?} \
          mix={mix_sel} backends={backend_sel} producers={producers}‰ reps={reps} \
-         ops/frame={ops_per_frame} min_ops={min_ops} max_ops={max_ops} floor={floor_ns}ns"
+         ops/frame={ops_per_frame} min_ops={min_ops} max_ops={max_ops} \
+         warmup={warmup}% floor={floor_ns}ns",
+        warmup = warmup_pct(),
     );
     if csv {
         println!("{DEP_CSV_HEADER}");
@@ -392,6 +394,10 @@ fn main() {
                                             None
                                         }
                                     },
+                                    |_a: &DepotT<$bty, $cap, $dcap>| {
+                                        #[cfg(feature = "stats")]
+                                        _a.reset_activity_stats();
+                                    },
                                     |_a: &DepotT<$bty, $cap, $dcap>| -> Option<usize> {
                                         #[cfg(feature = "stats")]
                                         {
@@ -448,6 +454,7 @@ fn main() {
                                                         None
                                                     }
                                                 },
+                                                no_reset,
                                                 no_flush,
                                                 depot_emit,
                                             )
@@ -506,6 +513,7 @@ fn main() {
                                                     )
                                                 },
                                                 snap_in,
+                                                no_reset,
                                                 no_flush,
                                                 depot_emit,
                                             )

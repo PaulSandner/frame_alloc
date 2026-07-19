@@ -4,7 +4,7 @@ use crate::harness::{CPU, CachePad, n, pin_to_core, xorshift};
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use crossbeam_queue::SegQueue;
 use frame_alloc::{PageSize, PhysicalAllocator};
-use std::sync::{Barrier, Mutex};
+use std::sync::{Barrier, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,16 @@ pub const UTIL_CYCLES: usize = 0;
 /// Default size-mix knobs (kernel-typical). The sweep overrides via [`Knobs`].
 pub const DEFAULT_MULTI_PER_MILLE: usize = 150;
 pub const DEFAULT_HUGE_PER_MILLE: usize = 20;
+/// Post-prefill churn iterations as a percentage of the measured per-worker
+/// operation budget. Set `BENCH_WARMUP_PCT=0` to disable conditioning.
+pub const DEFAULT_WARMUP_PCT: usize = 100;
+
+pub fn warmup_pct() -> usize {
+    std::env::var("BENCH_WARMUP_PCT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(DEFAULT_WARMUP_PCT)
+}
 
 /// Tunable workload knobs.
 #[derive(Clone, Copy)]
@@ -187,8 +197,7 @@ pub struct Samples {
     pub seen: [u64; N_CLASS],
     /// Exact maximum observed latency per class.
     pub max_ns: [u64; N_CLASS],
-    /// Allocation calls made during the full wall-time window. Unlike latency
-    /// samples these include warmup.
+    /// Allocation calls made during the measured window.
     pub alloc_attempts: [u64; N_ALLOC_CLASS],
     pub alloc_successes: [u64; N_ALLOC_CLASS],
     /// Deallocation calls cannot fail (on correct usage) -> they count as successful
@@ -523,7 +532,7 @@ fn worker<A: PhysicalAllocator + Sync>(
     global_occ: &AtomicUsize,
     fill_samples: &Mutex<Vec<usize>>,
     options: RunOptions,
-    budget: Option<Duration>,
+    deadline: &OnceLock<Option<Instant>>,
     probe: Option<&Probe<A>>,
     aborted: &AtomicBool,
 ) -> Samples {
@@ -550,7 +559,11 @@ fn worker<A: PhysicalAllocator + Sync>(
     let n_cons = n_threads - n_prod;
     let is_producer = tid < n_prod;
 
+    barrier.wait(); // workers ready; setup/pinning is outside the workload budget
     barrier.wait(); // #1 release prefill
+    let deadline = *deadline
+        .get()
+        .expect("main thread must publish the workload deadline before prefill");
     let start_pct = if k.util_cycles == 0 {
         k.util_peak_pct
     } else {
@@ -559,7 +572,14 @@ fn worker<A: PhysicalAllocator + Sync>(
     let global_start = pool_frames * start_pct / 100;
     let local_start = global_start / n_threads + usize::from(tid < global_start % n_threads);
     let prefill_limit = local_start.saturating_mul(4).max(10_000);
-    for _ in 0..prefill_limit {
+    for prefill_op in 0..prefill_limit {
+        if aborted.load(Relaxed) {
+            break;
+        }
+        if prefill_op & 0x3FF == 0 && deadline.is_some_and(|dl| Instant::now() >= dl) {
+            aborted.store(true, Relaxed);
+            break;
+        }
         let held = occ[tid].load(Relaxed);
         if held >= local_start {
             break;
@@ -602,8 +622,11 @@ fn worker<A: PhysicalAllocator + Sync>(
                       s: &mut Samples,
                       route_rng: &mut u64,
                       sample_rng: &mut u64,
-                      occ_acc: &mut OccAcc| {
-        s.free_decisions += 1;
+                      occ_acc: &mut OccAcc,
+                      record: bool| {
+        if record {
+            s.free_decisions += 1;
+        }
         let dst = if n_threads <= 1 {
             None
         } else if k.directional {
@@ -624,7 +647,9 @@ fn worker<A: PhysicalAllocator + Sync>(
 
         match dst {
             Some(dst) => {
-                s.free_handoffs += 1;
+                if record {
+                    s.free_handoffs += 1;
+                }
                 occ[tid].fetch_sub(al.frames, Relaxed);
                 occ[dst].fetch_add(al.frames, Relaxed);
                 inboxes[dst].push(al);
@@ -632,7 +657,7 @@ fn worker<A: PhysicalAllocator + Sync>(
             None => {
                 occ[tid].fetch_sub(al.frames, Relaxed);
                 occ_acc.discharge(al.frames);
-                let elapsed = if options.kind.records_latency() {
+                let elapsed = if record && options.kind.records_latency() {
                     let t0 = Instant::now();
                     unsafe { a.deallocate_physical(al.ps, n(al.count), al.addr) };
                     Some(t0.elapsed().as_nanos() as u64)
@@ -640,7 +665,9 @@ fn worker<A: PhysicalAllocator + Sync>(
                     unsafe { a.deallocate_physical(al.ps, n(al.count), al.addr) };
                     None
                 };
-                s.record_free();
+                if record {
+                    s.record_free();
+                }
                 if let Some(ns) = elapsed {
                     s.record_sample(free_class(&al), ns, reservoir_cap, sample_rng);
                 }
@@ -650,14 +677,65 @@ fn worker<A: PhysicalAllocator + Sync>(
 
     occ_acc.flush(); // publish prefill occupancy before the main thread reads it
     barrier.wait(); // #2 prefill complete
-    barrier.wait(); // #3 release measured window
-    let measured_start = Instant::now();
-    let deadline = budget.map(|b| measured_start + b);
+    barrier.wait(); // #3 prefill recorded; release warmup
+    let warmup_ops =
+        ((k.ops as u128 * warmup_pct() as u128) / 100).min(usize::MAX as u128) as usize;
+    let mut measuring = false;
+    let mut measured_start = None;
     let mut op = 0usize;
     loop {
+        if !measuring && (op >= warmup_ops || aborted.load(Relaxed)) {
+            occ_acc.flush();
+            barrier.wait(); // #4 warmup issuing complete
+
+            // No producer can enqueue after #4. Empty this worker's inbox before
+            // the quiescent diagnostic reset and measured phase.
+            let mut drained = 0usize;
+            while !aborted.load(Relaxed) {
+                let Some(al) = inboxes[tid].pop() else {
+                    break;
+                };
+                occ[tid].fetch_sub(al.frames, Relaxed);
+                occ_acc.discharge(al.frames);
+                unsafe { a.deallocate_physical(al.ps, n(al.count), al.addr) };
+                drained += 1;
+                if drained & 0x3FF == 0 && deadline.is_some_and(|dl| Instant::now() >= dl) {
+                    aborted.store(true, Relaxed);
+                    break;
+                }
+            }
+            occ_acc.flush();
+            barrier.wait(); // #5 warmup inboxes drained
+            barrier.wait(); // #6 diagnostics reset; release measured window
+            measuring = true;
+            measured_start = Some(Instant::now());
+            op = 0;
+            s = Samples::default();
+        }
+
+        if aborted.load(Relaxed) {
+            if measuring {
+                break;
+            }
+            continue;
+        }
+        // Cooperative soft deadline: allocator calls themselves are not
+        // interruptible, so a pass may overrun by one call/check interval.
+        if op & 0x3FF == 0 && deadline.is_some_and(|dl| Instant::now() >= dl) {
+            aborted.store(true, Relaxed);
+            if measuring {
+                break;
+            }
+            continue;
+        }
+
         // Sample actual successful live allocations at low frequency in the
         // fixed-operation latency/fragmentation passes.
-        if options.kind.records_fill() && tid == 0 && op.is_multiple_of(FILL_SAMPLE_INTERVAL) {
+        if measuring
+            && options.kind.records_fill()
+            && tid == 0
+            && op.is_multiple_of(FILL_SAMPLE_INTERVAL)
+        {
             let live = occ.iter().map(|v| v.load(Relaxed)).sum();
             fill_samples.lock().unwrap().push(live);
             if let Some(p) = probe
@@ -667,34 +745,29 @@ fn worker<A: PhysicalAllocator + Sync>(
                 (p.f)(a, live);
             }
         }
-        if options.kind.fixed_ops() && op >= k.ops {
+        if measuring && options.kind.fixed_ops() && op >= k.ops {
             break;
         }
-        if options.kind == MeasureKind::Throughput
+        if measuring
+            && options.kind == MeasureKind::Throughput
             && op >= k.ops
             && op & 0x3FF == 0
-            && measured_start.elapsed() >= options.min_runtime
+            && measured_start.unwrap().elapsed() >= options.min_runtime
         {
-            break;
-        }
-        if aborted.load(Relaxed) {
-            break;
-        }
-        // Check every 1024 ops if the deadline is exceeded.
-        if op & 0x3FF == 0 && deadline.is_some_and(|dl| Instant::now() >= dl) {
-            aborted.store(true, Relaxed);
             break;
         }
         let current_op = op;
         op += 1;
-        s.workload_iterations += 1;
+        if measuring {
+            s.workload_iterations += 1;
+        }
 
         // Drain one inbound cross-CPU free.
         let inbound = inboxes[tid].pop();
         if let Some(al) = inbound {
             occ[tid].fetch_sub(al.frames, Relaxed);
             occ_acc.discharge(al.frames);
-            let elapsed = if options.kind.records_latency() {
+            let elapsed = if measuring && options.kind.records_latency() {
                 let t0 = Instant::now();
                 unsafe { a.deallocate_physical(al.ps, n(al.count), al.addr) };
                 Some(t0.elapsed().as_nanos() as u64)
@@ -702,34 +775,42 @@ fn worker<A: PhysicalAllocator + Sync>(
                 unsafe { a.deallocate_physical(al.ps, n(al.count), al.addr) };
                 None
             };
-            s.record_free();
+            if measuring {
+                s.record_free();
+            }
             if let Some(ns) = elapsed {
                 s.record_sample(free_class(&al), ns, reservoir_cap, &mut sample_rng);
             }
         }
 
-        let phase_op = if k.ops == 0 { 0 } else { current_op % k.ops };
-        let tgt = target_frames(
-            phase_op,
-            k.ops,
-            pool_frames,
-            k.util_floor_pct,
-            k.util_peak_pct,
-            k.util_cycles,
-        );
+        let tgt = if measuring {
+            let phase_op = if k.ops == 0 { 0 } else { current_op % k.ops };
+            target_frames(
+                phase_op,
+                k.ops,
+                pool_frames,
+                k.util_floor_pct,
+                k.util_peak_pct,
+                k.util_cycles,
+            )
+        } else {
+            global_start
+        };
 
         if occ_acc.estimate() < tgt {
             let r = xorshift(&mut rng) as usize % 1000;
             if r < k.huge_per_mille {
                 occ_acc.charge(HUGE_FRAMES);
-                let (res, elapsed) = if options.kind.records_latency() {
+                let (res, elapsed) = if measuring && options.kind.records_latency() {
                     let t0 = Instant::now();
                     let res = a.allocate_physical(LARGE, n(1));
                     (res, Some(t0.elapsed().as_nanos() as u64))
                 } else {
                     (a.allocate_physical(LARGE, n(1)), None)
                 };
-                s.record_alloc(Class::Huge, res.is_ok());
+                if measuring {
+                    s.record_alloc(Class::Huge, res.is_ok());
+                }
                 match res {
                     Ok(addr) => {
                         if let Some(ns) = elapsed {
@@ -756,14 +837,16 @@ fn worker<A: PhysicalAllocator + Sync>(
                 let lo = 1usize << o.saturating_sub(1);
                 let cnt = lo + 1 + (xorshift(&mut rng) as usize % lo);
                 occ_acc.charge(cnt);
-                let (res, elapsed) = if options.kind.records_latency() {
+                let (res, elapsed) = if measuring && options.kind.records_latency() {
                     let t0 = Instant::now();
                     let res = a.allocate_physical(BASE, n(cnt));
                     (res, Some(t0.elapsed().as_nanos() as u64))
                 } else {
                     (a.allocate_physical(BASE, n(cnt)), None)
                 };
-                s.record_alloc(Class::Multi, res.is_ok());
+                if measuring {
+                    s.record_alloc(Class::Multi, res.is_ok());
+                }
                 match res {
                     Ok(addr) => {
                         if let Some(ns) = elapsed {
@@ -786,14 +869,16 @@ fn worker<A: PhysicalAllocator + Sync>(
                 }
             } else {
                 occ_acc.charge(1);
-                let (res, elapsed) = if options.kind.records_latency() {
+                let (res, elapsed) = if measuring && options.kind.records_latency() {
                     let t0 = Instant::now();
                     let res = a.allocate_physical(BASE, n(1));
                     (res, Some(t0.elapsed().as_nanos() as u64))
                 } else {
                     (a.allocate_physical(BASE, n(1)), None)
                 };
-                s.record_alloc(Class::Base, res.is_ok());
+                if measuring {
+                    s.record_alloc(Class::Base, res.is_ok());
+                }
                 match res {
                     Ok(addr) => {
                         if let Some(ns) = elapsed {
@@ -836,7 +921,14 @@ fn worker<A: PhysicalAllocator + Sync>(
                 }
                 let task = std::mem::take(&mut tasks[ti]);
                 for al in task {
-                    free_alloc(al, &mut s, &mut route_rng, &mut sample_rng, &mut occ_acc);
+                    free_alloc(
+                        al,
+                        &mut s,
+                        &mut route_rng,
+                        &mut sample_rng,
+                        &mut occ_acc,
+                        measuring,
+                    );
                 }
                 if tasks.len() > 1 {
                     tasks.swap_remove(ti);
@@ -854,40 +946,41 @@ fn worker<A: PhysicalAllocator + Sync>(
                     ti = (ti + 1) % tasks.len();
                 }
                 if let Some(al) = tasks[ti].pop() {
-                    free_alloc(al, &mut s, &mut route_rng, &mut sample_rng, &mut occ_acc);
+                    free_alloc(
+                        al,
+                        &mut s,
+                        &mut route_rng,
+                        &mut sample_rng,
+                        &mut occ_acc,
+                        measuring,
+                    );
                 }
             }
         }
     }
 
     occ_acc.flush(); // publish live occupancy before the snapshot reads it
-    barrier.wait(); // #4 done issuing - allocations still live for the frag snapshot
-    barrier.wait(); // #5 snapshot taken - proceed to cleanup
-
-    // Cleanup (untimed).
-    for task in tasks.drain(..) {
-        for al in task {
-            occ[tid].fetch_sub(al.frames, Relaxed);
-            occ_acc.discharge(al.frames);
-            unsafe { a.deallocate_physical(al.ps, n(al.count), al.addr) };
-        }
-    }
-    while let Some(al) = inboxes[tid].pop() {
-        occ[tid].fetch_sub(al.frames, Relaxed);
-        occ_acc.discharge(al.frames);
-        unsafe { a.deallocate_physical(al.ps, n(al.count), al.addr) };
-    }
+    barrier.wait(); // #7 done issuing - allocations remain live for diagnostics
+    barrier.wait(); // #8 diagnostics complete - discard allocation records
 
     s
 }
 
-/// Run the workload and additionally invoke `snapshot` once, on the main thread, at
-/// the quiescent "done issuing" barrier - plus, in single-threaded runs given a
-/// [`Probe`], `probe.f` mid-run on worker 0 at the probe's op schedule. Returns
-/// merged samples, wall time of the timed window, sampled achieved occupancy,
-/// prefill occupancy, and whether the run was aborted early by `budget`.
+/// Run one allocator instance through monotonic prefill, unmeasured post-prefill
+/// churn, and measurement. `warmup_boundary` runs after workers have stopped and
+/// drained cross-CPU inboxes; `snapshot` runs at the final quiescent barrier. A
+/// single-threaded fragmentation [`Probe`] may also run during measurement.
+///
+/// This runner is deliberately one-shot: it discards live allocation records and
+/// may return with allocations still outstanding. Every caller must destroy the
+/// allocator before destroying its backing region.
+///
+/// `budget` is a soft per-pass workload budget covering prefill, warmup, inbox
+/// draining, and measured work. Construction/prefaulting, final diagnostics, and
+/// state discard are excluded. It is checked cooperatively and can overrun by one
+/// allocator operation or check interval.
 #[allow(clippy::too_many_arguments)]
-pub fn run_config_with<A, F>(
+pub fn run_config_with<A, W, F>(
     a: &A,
     n_threads: usize,
     k: Knobs,
@@ -896,10 +989,12 @@ pub fn run_config_with<A, F>(
     options: RunOptions,
     budget: Option<Duration>,
     probe: Option<&Probe<A>>,
+    warmup_boundary: W,
     snapshot: F,
 ) -> (Samples, f64, FillStats, usize, bool)
 where
     A: PhysicalAllocator + Sync,
+    W: FnOnce(&A),
     F: FnOnce(&A, usize),
 {
     let probe = if n_threads == 1 && options.kind == MeasureKind::Fragmentation {
@@ -915,6 +1010,7 @@ where
     let global_occ = AtomicUsize::new(0);
     let fill_samples = Mutex::new(Vec::new());
     let aborted = AtomicBool::new(false); // raised if any worker trips `budget`
+    let deadline = OnceLock::new();
 
     let (per_thread, wall, prefill_frames) = thread::scope(|scope| {
         let handles: Vec<_> = (0..n_threads)
@@ -925,6 +1021,7 @@ where
                 let global_occ = &global_occ;
                 let fill_samples = &fill_samples;
                 let aborted = &aborted;
+                let deadline = &deadline;
                 scope.spawn(move || {
                     worker(
                         a,
@@ -939,7 +1036,7 @@ where
                         global_occ,
                         fill_samples,
                         options,
-                        budget,
+                        deadline,
                         probe,
                         aborted,
                     )
@@ -947,20 +1044,34 @@ where
             })
             .collect();
 
+        barrier.wait(); // all workers have completed setup/pinning
+        let pass_start = Instant::now();
+        deadline
+            .set(budget.map(|b| pass_start + b))
+            .expect("workload deadline must only be published once");
         barrier.wait(); // #1 release prefill
         barrier.wait(); // #2 prefill complete
         let prefill_frames = occ.iter().map(|v| v.load(Relaxed)).sum();
+        barrier.wait(); // #3 release warmup
+
+        barrier.wait(); // #4 warmup issuing complete
+        barrier.wait(); // #5 warmup inboxes drained
+        if !aborted.load(Relaxed) {
+            warmup_boundary(a);
+        }
         let t0 = Instant::now();
-        barrier.wait(); // #3 release measured window
-        barrier.wait(); // #4 workers done issuing
+        barrier.wait(); // #6 release measured window
+        barrier.wait(); // #7 workers done issuing
         let wall = t0.elapsed().as_secs_f64();
 
         let live_frames = occ.iter().map(|v| v.load(Relaxed)).sum();
-        if options.kind.records_fill() {
-            fill_samples.lock().unwrap().push(live_frames);
+        if !aborted.load(Relaxed) {
+            if options.kind.records_fill() {
+                fill_samples.lock().unwrap().push(live_frames);
+            }
+            snapshot(a, live_frames);
         }
-        snapshot(a, live_frames);
-        barrier.wait(); // #5 release workers to clean up
+        barrier.wait(); // #8 release workers to discard their records
 
         let merged: Vec<Samples> = handles.into_iter().map(|h| h.join().unwrap()).collect();
         (merged, wall, prefill_frames)
@@ -975,7 +1086,8 @@ where
 }
 
 /// Run the workload against one allocator over a `pool_frames`-frame pool with
-/// `n_threads` workers; returns merged samples and wall time.
+/// `n_threads` workers; returns merged samples and wall time. This convenience
+/// wrapper has the same one-shot lifetime contract as [`run_config_with`].
 pub fn run_config<A: PhysicalAllocator + Sync>(
     a: &A,
     n_threads: usize,
@@ -997,6 +1109,7 @@ pub fn run_config<A: PhysicalAllocator + Sync>(
         options,
         None,
         None,
+        |_| {},
         |_, _| {},
     );
     (s, wall, fill.max_frames)

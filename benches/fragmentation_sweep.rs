@@ -3,7 +3,8 @@
 //! This bench measures uniform allocatable capacity after the shared stochastic
 //! workload. Each request-size probe reruns the same fixed-operation workload
 //! with the paired per-rep seed, then allocates one request shape repeatedly at
-//! the final quiescent barrier and frees the probe allocations before cleanup.
+//! the final quiescent barrier. Workload and probe allocation records are then
+//! discarded with the fresh allocator rather than individually freed.
 //!
 //! Run:
 //! ```text
@@ -18,7 +19,8 @@
 //! `llfree` — bare and depot-wrapped — and `ext-buddy`; `all` stays in-crate),
 //! `FRAG_SWEEP_INCLUDE_DEPOT`,
 //! `FRAG_SWEEP_INCLUDE_REGIONED`, `FRAG_SWEEP_REGIONS`,
-//! `FRAG_SWEEP_LAYOUT`. Requires `--features stats`.
+//! `FRAG_SWEEP_LAYOUT`. Shared `BENCH_WARMUP_PCT` defaults to `100` and zero
+//! disables post-prefill conditioning. Requires `--features stats`.
 
 #[path = "common/extern_buddy.rs"]
 mod extern_buddy;
@@ -41,12 +43,12 @@ mod imp {
     use crate::stats::env_usize;
     use crate::sweep::{
         BASE_SEED, CAP, DEFAULT_RAM_CAP_FRAMES, DEPOT_CAP, SLOTS, bitmap_prefault_bytes,
-        build_in_pool, cell_budget, deterministic_shuffle, mk_region, order_seed, parse_list,
-        snap_in, splitmix64,
+        build_in_pool, cell_budget, deterministic_shuffle, mk_region, no_reset, order_seed,
+        parse_list, snap_in, splitmix64,
     };
     use crate::workload::{
         BASE, BASE_BYTES, FragSnapshot, HUGE_FRAMES, HUGE_ORDER, Knobs, LARGE, MeasureKind, ORDERS,
-        RunOptions,
+        RunOptions, warmup_pct,
     };
     use frame_alloc::{
         BitmapBuddyAllocator, DepotAllocator, FreeListAllocator, ListBuddyAllocator,
@@ -129,13 +131,6 @@ mod imp {
             match self.kind {
                 RequestKind::Base => a.allocate_physical(BASE, n(self.frames)),
                 RequestKind::Huge => a.allocate_physical(LARGE, n(1)),
-            }
-        }
-
-        unsafe fn deallocate<A: PhysicalAllocator>(self, a: &A, addr: usize) {
-            match self.kind {
-                RequestKind::Base => unsafe { a.deallocate_physical(BASE, n(self.frames), addr) },
-                RequestKind::Huge => unsafe { a.deallocate_physical(LARGE, n(1), addr) },
             }
         }
     }
@@ -524,11 +519,7 @@ mod imp {
             held.push(addr);
         }
         let probe_successes = held.len();
-        for addr in held {
-            // SAFETY: each address was just returned by the probe with exactly this
-            // request shape and is freed once before workers leave the barrier.
-            unsafe { request.deallocate(a, addr) };
-        }
+        drop(held);
         ProbeResult {
             snap,
             live_frames: live,
@@ -538,7 +529,7 @@ mod imp {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn run_candidate<A, Build, Snap>(
+    fn run_candidate<A, Build, Snap, Reset>(
         csv: bool,
         alloc: &str,
         wrapper: &str,
@@ -551,10 +542,12 @@ mod imp {
         request: Request,
         build: Build,
         snap: Snap,
+        reset: Reset,
     ) where
         A: PhysicalAllocator + Sync,
         Build: FnOnce() -> (A, Region),
         Snap: Fn(&A, usize) -> Option<FragSnapshot>,
+        Reset: Fn(&A),
     {
         let (a, region) = build();
         let result = Cell::new(None);
@@ -572,6 +565,7 @@ mod imp {
             options,
             cell_budget(),
             None,
+            &reset,
             |al, live| {
                 CPU.set(0);
                 result.set(Some(capacity_probe(al, snap(al, live), live, request)))
@@ -580,9 +574,12 @@ mod imp {
         drop(a);
         drop(region);
 
-        let result = result
-            .take()
-            .expect("final fragmentation snapshot closure did not run");
+        let result = result.take().unwrap_or(ProbeResult {
+            snap: None,
+            live_frames: fill.final_frames,
+            probe_successes: 0,
+            usable_frames: 0,
+        });
         let prefill_fill = fill_pct(prefill_frames, pool);
         let prefill_ok = prefill_fill + 1.0 >= util_peak as f64;
         let final_fill = fill_pct(fill.final_frames, pool);
@@ -675,7 +672,7 @@ mod imp {
     ) {
         let spans = region_spans(pool, R, layout);
         let summary_wrap = format!("regioned-r{R}-{}", layout.tag());
-        run_candidate::<Regioned<R, Summary>, _, _>(
+        run_candidate::<Regioned<R, Summary>, _, _, _>(
             csv,
             "summary",
             &summary_wrap,
@@ -688,10 +685,11 @@ mod imp {
             request,
             || build_regioned::<R, Summary>(region_bytes, committed, &spans, || Summary::new(BASE)),
             snap_in,
+            no_reset,
         );
         if include_depot {
             let depot_wrap = format!("regioned-r{R}-{}+depot", layout.tag());
-            run_candidate::<Regioned<R, Depot<Summary>>, _, _>(
+            run_candidate::<Regioned<R, Depot<Summary>>, _, _, _>(
                 csv,
                 "summary",
                 &depot_wrap,
@@ -708,6 +706,7 @@ mod imp {
                     })
                 },
                 snap_in,
+                |a: &Regioned<R, Depot<Summary>>| a.reset_activity_stats(),
             );
         }
     }
@@ -773,9 +772,11 @@ mod imp {
              mixes={mix_names:?} util={util_peaks:?} requests={requests:?} \
              reps={reps} ops/frame={ops_per_frame} max_ops={max_ops} death={death} \
              orders={multi_min_order}-{multi_max_order} allocs={allocs:?} depot={include_depot} \
-             regioned={include_regioned} regions={region_counts:?} layouts={layout_names:?}",
+             regioned={include_regioned} regions={region_counts:?} layouts={layout_names:?} \
+             warmup={warmup}%",
             mix_names = mixes.iter().map(|m| m.name).collect::<Vec<_>>(),
             layout_names = layouts.iter().map(|l| l.tag()).collect::<Vec<_>>(),
+            warmup = warmup_pct(),
         );
         if csv {
             println!("{CSV_HEADER}");
@@ -819,7 +820,7 @@ mod imp {
                             macro_rules! candidate {
                                 ($alloc:literal, $ty:ty, $buddy:literal, $run:expr) => {{
                                     if $run && alloc_active(&allocs, $alloc) {
-                                        run_candidate::<$ty, _, _>(
+                                        run_candidate::<$ty, _, _, _>(
                                             csv,
                                             $alloc,
                                             "bare",
@@ -840,9 +841,10 @@ mod imp {
                                                 )
                                             },
                                             snap_in,
+                                            no_reset,
                                         );
                                         if include_depot {
-                                            run_candidate::<Depot<$ty>, _, _>(
+                                            run_candidate::<Depot<$ty>, _, _, _>(
                                                 csv,
                                                 $alloc,
                                                 &depot_wrapper,
@@ -868,6 +870,7 @@ mod imp {
                                                     )
                                                 },
                                                 snap_in,
+                                                |a: &Depot<$ty>| a.reset_activity_stats(),
                                             );
                                         }
                                     }
@@ -898,7 +901,7 @@ mod imp {
                                         fragmentation_index: None,
                                     })
                                 };
-                                run_candidate::<ExternLlfree, _, _>(
+                                run_candidate::<ExternLlfree, _, _, _>(
                                     csv,
                                     "llfree",
                                     "bare",
@@ -915,9 +918,10 @@ mod imp {
                                         (a, r)
                                     },
                                     llfree_snap,
+                                    no_reset,
                                 );
                                 if include_depot {
-                                    run_candidate::<Depot<ExternLlfree>, _, _>(
+                                    run_candidate::<Depot<ExternLlfree>, _, _, _>(
                                         csv,
                                         "llfree",
                                         &depot_wrapper,
@@ -939,11 +943,12 @@ mod imp {
                                         // The wrapper hides the backend counters; the
                                         // probe columns stay complete regardless.
                                         |_a: &Depot<ExternLlfree>, _live| None,
+                                        |a: &Depot<ExternLlfree>| a.reset_activity_stats(),
                                     );
                                 }
                             }
                             if alloc_active(&allocs, "ext-buddy") {
-                                run_candidate::<LockedExternBuddy<ORDERS>, _, _>(
+                                run_candidate::<LockedExternBuddy<ORDERS>, _, _, _>(
                                     csv,
                                     "ext-buddy",
                                     "bare",
@@ -962,6 +967,7 @@ mod imp {
                                     },
                                     // No comparable counters (BTreeSet heap metadata).
                                     |_a: &LockedExternBuddy<ORDERS>, _live| None,
+                                    no_reset,
                                 );
                             }
 

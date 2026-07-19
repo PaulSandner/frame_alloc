@@ -131,6 +131,19 @@ impl<A, S, const SLOTS: usize, const CAP: usize, const DEPOT_CAP: usize, I: Inte
         self.frames_flushed
             .load(core::sync::atomic::Ordering::Relaxed)
     }
+
+    /// Reset diagnostic-only activity counters at a quiescent phase boundary.
+    /// The current shared-depot occupancy becomes the new peak baseline, while
+    /// the lifetime flush count restarts at zero. Callers must ensure no allocator
+    /// operation is concurrent with this reset.
+    #[cfg(any(feature = "stats", test))]
+    pub fn reset_activity_stats(&self) {
+        let current_depot_len = self.depot_len();
+        self.frames_flushed
+            .store(0, core::sync::atomic::Ordering::Relaxed);
+        self.peak_depot_len
+            .store(current_depot_len, core::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl<

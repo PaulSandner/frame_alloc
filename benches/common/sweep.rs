@@ -35,8 +35,11 @@ pub const DEFAULT_RAM_CAP_FRAMES: usize = 1 << 20;
 
 pub const IMPRACTICAL_NS: u64 = 9_999_999_999;
 
-/// Per-rep wall-time budget for a single [`measure`] candidate. When a rep exceeds
-/// it the run aborts and the whole candidate is recorded as impractical ([`IMPRACTICAL_NS`]).
+/// Soft per-pass workload budget for a single [`measure`] candidate. Prefill,
+/// warmup, inbox draining, and measurement count; allocator construction,
+/// prefaulting, final diagnostics, and one-shot state discard do not. Throughput
+/// and latency are separate fresh passes with separate allowances. Cooperative
+/// checks may overrun by one allocator operation/check interval.
 ///
 /// From `BENCH_CELL_BUDGET_S`, defaults to [`DEFAULT_CELL_BUDGET_S`] (set `0` to disable).
 pub const DEFAULT_CELL_BUDGET_S: u64 = 90;
@@ -53,7 +56,7 @@ pub fn cell_budget() -> Option<std::time::Duration> {
     (secs > 0).then(|| std::time::Duration::from_secs(secs))
 }
 
-/// After this many reps of one [`measure`] call have tripped the wall-time budget,
+/// After this many reps of one [`measure`] call have tripped the workload budget,
 /// the candidate's remaining reps in that cell are emitted as the sentinel directly.
 ///
 /// From `BENCH_IMPRACTICAL_SKIP` (default `2`; `0` disables — every rep runs). Scoped
@@ -531,6 +534,9 @@ pub fn no_flush<A>(_a: &A) -> Option<usize> {
     None
 }
 
+/// Post-warmup diagnostic reset for candidates without activity counters.
+pub fn no_reset<A>(_a: &A) {}
+
 /// Parse a comma list from `key`, else `default`. Invalid, empty, and
 /// duplicate values fail.
 pub fn parse_list(key: &str, default: &[usize], allow_zero: bool) -> Vec<usize> {
@@ -606,11 +612,11 @@ pub fn parse_threads(key: &str) -> Vec<usize> {
 }
 
 /// Progress note for a candidate ruled impractical (the CSV rows are emitted
-/// separately). `budget` is `Some` when this rep tripped the wall-time budget,
+/// separately). `budget` is `Some` when this pass tripped the workload budget,
 /// `None` when the rep was short-circuited from prior timeouts in this cell.
 fn report_impractical(alloc: &str, wrapper: &str, budget: Option<std::time::Duration>) {
     let reason = match budget {
-        Some(b) => format!("per-rep wall budget {}s exceeded", b.as_secs()),
+        Some(b) => format!("per-pass workload budget {}s exceeded", b.as_secs()),
         None => "skipped - candidate already ruled impractical in this cell".to_string(),
     };
     eprintln!("    {alloc:>9}/{wrapper:<14} IMPRACTICAL - {reason} (recorded as out-of-range)");
@@ -619,29 +625,34 @@ fn report_impractical(alloc: &str, wrapper: &str, budget: Option<std::time::Dura
 /// Drive one candidate (`alloc`/`wrapper`) through `cell.reps` paired-seed reps over
 /// the grid-cell context `cell`, handing each repetition's [`Agg`] to `emit` (in CSV
 /// mode) for the bench's own column layout. `build` returns a fresh allocator + its
-/// backing region (kept alive for the run); `snap`/`flush` are both read at the
-/// quiescent "done issuing" barrier. Frag-only single-threaded runs additionally
+/// backing region (kept alive for the run); `reset` runs at the quiescent
+/// post-warmup boundary, while `snap`/`flush` are read at the quiescent "done
+/// issuing" barrier. Frag-only single-threaded runs additionally
 /// sample `snap` across the last third of the run and report the sample at the
 /// median fill (with `final_fill` paired to that sample's fill). Use [`emit_rows`]
 /// for the canonical [`CSV_HEADER`] schema.
 ///
-/// If a rep's wall time exceeds the per-rep budget ([`cell_budget`], default-on), the
-/// run aborts and the rep is emitted as impractical ([`Agg::impractical`]) instead of
-/// its measured rows. After [`DEFAULT_IMPRACTICAL_SKIP`]-many reps time out, the
+/// If a pass exceeds the soft per-pass workload budget ([`cell_budget`],
+/// default-on), the run aborts and the rep is emitted as impractical
+/// ([`Agg::impractical`]) instead of its measured rows. Throughput and latency use
+/// separate fresh allocators and receive separate allowances. After
+/// [`DEFAULT_IMPRACTICAL_SKIP`]-many reps time out, the
 /// candidate's remaining reps in this cell are short-circuited to the sentinel; other
 /// cells (thread counts, mixes, pools) are unaffected.
-pub fn measure<A, B, Snap, Flush, Emit>(
+pub fn measure<A, B, Snap, Reset, Flush, Emit>(
     cell: &Cell,
     alloc: &str,
     wrapper: &str,
     build: B,
     snap: Snap,
+    reset: Reset,
     flush: Flush,
     emit: Emit,
 ) where
     A: PhysicalAllocator + Sync,
     B: Fn() -> (A, Region),
     Snap: Fn(&A, usize) -> Option<FragSnapshot> + Sync,
+    Reset: Fn(&A),
     Flush: Fn(&A) -> Option<usize>,
     Emit: Fn(&Cell, &str, &str, &Agg),
 {
@@ -693,6 +704,7 @@ pub fn measure<A, B, Snap, Flush, Emit>(
                 tp_options,
                 budget,
                 None,
+                &reset,
                 |_, _| {},
             );
             drop(ta);
@@ -749,6 +761,7 @@ pub fn measure<A, B, Snap, Flush, Emit>(
                 measured_options,
                 budget,
                 probe.as_ref(),
+                &reset,
                 |al, live| {
                     frag.set(snap(al, live));
                     flushed.set(flush(al));
