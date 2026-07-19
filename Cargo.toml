@@ -8,60 +8,6 @@ default = []
 stats = []
 
 [dev-dependencies]
-core_affinity = "0.8"
-crossbeam-queue = "0.3"
-buddy_system_allocator = "0.13.0"
-rlsf = { version = "0.2.2", features = ["unstable"] }
-llfree = { git = "https://github.com/luhsra/llfree-rs", rev = "cfb77671c73f63761b6bf345091c688da1b77dbf" }
-criterion = "0.8.2"
-
-[[bench]]
-name = "summary_gate"
-harness = false
-
-[[bench]]
-name = "selection_sweep"
-harness = false
-
-[[bench]]
-name = "depot_sweep"
-harness = false
-
-[[bench]]
-name = "micro_buddy"
-harness = false
-
-[[bench]]
-name = "micro_freelist"
-harness = false
-
-[[bench]]
-name = "micro_tiers"
-harness = false
-
-[[bench]]
-name = "micro_regioned"
-harness = false
-
-[[bench]]
-name = "micro_init"
-harness = false
-
-[[bench]]
-name = "regioned_sweep"
-harness = false
-
-[[bench]]
-name = "footprint"
-harness = false
-
-[[bench]]
-name = "fragmentation"
-harness = false
-
-[[bench]]
-name = "fragmentation_sweep"
-harness = false
 
 [dependencies]
 

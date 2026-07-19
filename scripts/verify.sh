@@ -60,7 +60,6 @@ MIRI_TESTS=(
     phantom_origin
     default_selector_alloc_dealloc
     frees_overflow_into_depot_and_other_cpu_reuses
-    full_magazine_spills_excess_to_backend
 )
 
 run_miri() {

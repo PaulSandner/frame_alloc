@@ -29,9 +29,8 @@ mod common;
 use common::{HhdmProvenance, OwnedRegion, TestProvenance, n};
 use core::sync::atomic::{AtomicUsize, Ordering};
 use frame_alloc::{
-    BitmapBuddyAllocator, CpuId, DepotAllocator, FreeListAllocator, ListBuddyAllocator,
-    MagazineAllocator, NoCpuId, PageSize, PhysRange, PhysicalAllocator, RegionInit,
-    RegionedAllocator, RegionedMagazine, SummaryBuddyAllocator,
+    CpuId, DepotAllocator, NoCpuId, PageSize, PhysRange, PhysicalAllocator, RegionInit,
+    RegionedAllocator, RegionedDepot, SummaryBuddyAllocator,
 };
 use std::collections::HashSet;
 
@@ -179,150 +178,6 @@ fn holed_ranges(base: usize, total: usize, hole_lo: usize, hole_hi: usize) -> [P
 const HOLE: (usize, usize) = (64, 96);
 
 #[test]
-fn list_buddy_matches_occupancy_oracle() {
-    let span = FRAMES * BASE.bytes();
-    let region = OwnedRegion::new(span, max_block());
-    let a = ListBuddyAllocator::<ORDERS, TestProvenance>::new(BASE);
-    unsafe { a.init_region(region.addr(), span) };
-    let usable = [(region.addr(), region.addr() + span)];
-    for &seed in &SEEDS {
-        oracle_churn(&a, &usable, seed);
-    }
-}
-
-#[test]
-fn list_buddy_matches_occupancy_oracle_hhdm() {
-    let span = FRAMES * BASE.bytes();
-    let region = OwnedRegion::new(span, max_block());
-    let phys_base = region.phys_addr();
-    let a = ListBuddyAllocator::<ORDERS, HhdmProvenance>::new(BASE);
-    unsafe {
-        a.init(
-            phys_base,
-            span,
-            &[PhysRange {
-                base: phys_base,
-                len: span,
-            }],
-        )
-    };
-    let usable = [(phys_base, phys_base + span)];
-    for &seed in &SEEDS {
-        oracle_churn(&a, &usable, seed);
-    }
-}
-
-#[test]
-fn list_buddy_matches_occupancy_oracle_holed() {
-    let span = FRAMES * BASE.bytes();
-    let region = OwnedRegion::new(span, max_block());
-    let base = region.addr();
-    let usable = holed_usable(base, FRAMES, HOLE.0, HOLE.1);
-    let ranges = holed_ranges(base, FRAMES, HOLE.0, HOLE.1);
-    let a = ListBuddyAllocator::<ORDERS, TestProvenance>::new(BASE);
-    unsafe { a.init(base, span, &ranges) };
-    for &seed in &SEEDS {
-        oracle_churn(&a, &usable, seed);
-    }
-}
-
-#[test]
-fn free_list_matches_occupancy_oracle() {
-    let span = FRAMES * BASE.bytes();
-    let region = OwnedRegion::new(span, max_block());
-    let a = FreeListAllocator::<TestProvenance>::new(BASE);
-    unsafe { a.init_region(region.addr(), span) };
-    let usable = [(region.addr(), region.addr() + span)];
-    for &seed in &SEEDS {
-        oracle_churn(&a, &usable, seed);
-    }
-}
-
-#[test]
-fn free_list_matches_occupancy_oracle_hhdm() {
-    let span = FRAMES * BASE.bytes();
-    let region = OwnedRegion::new(span, max_block());
-    let phys_base = region.phys_addr();
-    let a = FreeListAllocator::<HhdmProvenance>::new(BASE);
-    unsafe {
-        a.init(
-            phys_base,
-            span,
-            &[PhysRange {
-                base: phys_base,
-                len: span,
-            }],
-        )
-    };
-    let usable = [(phys_base, phys_base + span)];
-    for &seed in &SEEDS {
-        oracle_churn(&a, &usable, seed);
-    }
-}
-
-#[test]
-fn free_list_matches_occupancy_oracle_holed() {
-    let span = FRAMES * BASE.bytes();
-    let region = OwnedRegion::new(span, max_block());
-    let base = region.addr();
-    let usable = holed_usable(base, FRAMES, HOLE.0, HOLE.1);
-    let ranges = holed_ranges(base, FRAMES, HOLE.0, HOLE.1);
-    let a = FreeListAllocator::<TestProvenance>::new(BASE);
-    unsafe { a.init(base, span, &ranges) };
-    for &seed in &SEEDS {
-        oracle_churn(&a, &usable, seed);
-    }
-}
-
-#[test]
-fn bitmap_buddy_matches_occupancy_oracle() {
-    let span = FRAMES * BASE.bytes();
-    let region = OwnedRegion::new(span, max_block());
-    let a = BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE);
-    unsafe { a.init_region(region.addr(), span) };
-    let usable = [(region.addr(), region.addr() + span)];
-    for &seed in &SEEDS {
-        oracle_churn(&a, &usable, seed);
-    }
-}
-
-#[test]
-fn bitmap_buddy_matches_occupancy_oracle_hhdm() {
-    let span = FRAMES * BASE.bytes();
-    let region = OwnedRegion::new(span, max_block());
-    let phys_base = region.phys_addr();
-    let a = BitmapBuddyAllocator::<ORDERS, HhdmProvenance>::new(BASE);
-    unsafe {
-        a.init(
-            phys_base,
-            span,
-            &[PhysRange {
-                base: phys_base,
-                len: span,
-            }],
-        )
-    };
-    let usable = [(phys_base, phys_base + span)];
-    for &seed in &SEEDS {
-        oracle_churn(&a, &usable, seed);
-    }
-}
-
-#[test]
-fn bitmap_buddy_matches_occupancy_oracle_holed() {
-    let span = FRAMES * BASE.bytes();
-    let region = OwnedRegion::new(span, max_block());
-    let base = region.addr();
-    let usable = holed_usable(base, FRAMES, HOLE.0, HOLE.1);
-    let ranges = holed_ranges(base, FRAMES, HOLE.0, HOLE.1);
-    let a = BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE);
-    unsafe { a.init(base, span, &ranges) };
-    for &seed in &SEEDS {
-        oracle_churn(&a, &usable, seed);
-    }
-}
-
-#[test]
 fn summary_buddy_matches_occupancy_oracle() {
     let span = FRAMES * BASE.bytes();
     let region = OwnedRegion::new(span, max_block());
@@ -382,7 +237,7 @@ impl CpuId for RotatingCpu {
 
 /// (wrapper, backing regions kept alive by the caller, usable byte ranges for the oracle)
 type RegionedPool<const REGIONS: usize> = (
-    RegionedAllocator<REGIONS, BitmapBuddyAllocator<ORDERS, TestProvenance>, RotatingCpu>,
+    RegionedAllocator<REGIONS, SummaryBuddyAllocator<ORDERS, TestProvenance>, RotatingCpu>,
     [OwnedRegion; REGIONS],
     Vec<(usize, usize)>,
 );
@@ -393,10 +248,10 @@ fn regioned_pool<const REGIONS: usize>(frames: usize) -> RegionedPool<REGIONS> {
     let bytes = frames * BASE.bytes();
     let regions: [OwnedRegion; REGIONS] =
         core::array::from_fn(|_| OwnedRegion::new(bytes, max_block()));
-    let a: RegionedAllocator<REGIONS, BitmapBuddyAllocator<ORDERS, TestProvenance>, RotatingCpu> =
+    let a: RegionedAllocator<REGIONS, SummaryBuddyAllocator<ORDERS, TestProvenance>, RotatingCpu> =
         RegionedAllocator::new(
             BASE,
-            [const { BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE) }; REGIONS],
+            [const { SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(BASE) }; REGIONS],
         );
     let mut usable = Vec::new();
     for (i, r) in regions.iter().enumerate() {
@@ -425,10 +280,10 @@ fn regioned_pool_holed<const REGIONS: usize>(
     let bytes = frames * BASE.bytes();
     let regions: [OwnedRegion; REGIONS] =
         core::array::from_fn(|_| OwnedRegion::new(bytes, max_block()));
-    let a: RegionedAllocator<REGIONS, BitmapBuddyAllocator<ORDERS, TestProvenance>, RotatingCpu> =
+    let a: RegionedAllocator<REGIONS, SummaryBuddyAllocator<ORDERS, TestProvenance>, RotatingCpu> =
         RegionedAllocator::new(
             BASE,
-            [const { BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE) }; REGIONS],
+            [const { SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(BASE) }; REGIONS],
         );
     let mut usable = Vec::new();
     for (i, r) in regions.iter().enumerate() {
@@ -468,25 +323,25 @@ fn regioned_matches_occupancy_oracle_holed() {
 /// `SLOTS = 1` keeps a single magazine per region, so the oracle's drain-to-OOM
 /// conservation check can never strand frames in an idle sibling slot (the same
 /// reasoning as [`magazine_pool`]'s `NoCpuId`).
-type RegionedMag<const REGIONS: usize> =
-    RegionedMagazine<REGIONS, BitmapBuddyAllocator<ORDERS, TestProvenance>, RotatingCpu, 1, 8>;
+type RegionedDep<const REGIONS: usize> =
+    RegionedDepot<REGIONS, SummaryBuddyAllocator<ORDERS, TestProvenance>, RotatingCpu, 1, 8>;
 
 fn regioned_mag_pool<const REGIONS: usize>(
     frames: usize,
 ) -> (
-    RegionedMag<REGIONS>,
+    RegionedDep<REGIONS>,
     [OwnedRegion; REGIONS],
     Vec<(usize, usize)>,
 ) {
     let bytes = frames * BASE.bytes();
     let regions: [OwnedRegion; REGIONS] =
         core::array::from_fn(|_| OwnedRegion::new(bytes, max_block()));
-    let a: RegionedMag<REGIONS> = RegionedAllocator::new(
+    let a: RegionedDep<REGIONS> = RegionedAllocator::new(
         BASE,
         [const {
-            MagazineAllocator::new(
+            DepotAllocator::new(
                 BASE,
-                BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+                SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
             )
         }; REGIONS],
     );
@@ -516,52 +371,14 @@ fn regioned_over_magazine_matches_occupancy_oracle() {
     }
 }
 
-/// A magazine over a single contiguous span.
-///
-/// `NoCpuId` keeps the randomized trace deterministic by pinning requests to
-/// slot 0. Cross-slot stealing and multi-frame OOM reclamation are exercised by
-/// the wrapper-specific white-box tests.
-fn magazine_pool() -> MagazineAllocator<BitmapBuddyAllocator<ORDERS, TestProvenance>, NoCpuId, 4, 8>
-{
-    MagazineAllocator::new(
-        BASE,
-        BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
-    )
-}
-
-#[test]
-fn magazine_matches_occupancy_oracle() {
-    let span = FRAMES * BASE.bytes();
-    let region = OwnedRegion::new(span, max_block());
-    let a = magazine_pool();
-    unsafe { a.init_region(region.addr(), span) };
-    let usable = [(region.addr(), region.addr() + span)];
-    for &seed in &SEEDS {
-        oracle_churn(&a, &usable, seed);
-    }
-}
-
-#[test]
-fn magazine_matches_occupancy_oracle_holed() {
-    let span = FRAMES * BASE.bytes();
-    let region = OwnedRegion::new(span, max_block());
-    let base = region.addr();
-    let usable = holed_usable(base, FRAMES, HOLE.0, HOLE.1);
-    let ranges = holed_ranges(base, FRAMES, HOLE.0, HOLE.1);
-    let a = magazine_pool();
-    unsafe { a.init(base, span, &ranges) };
-    for &seed in &SEEDS {
-        oracle_churn(&a, &usable, seed);
-    }
-}
-
 /// A depot over a single contiguous span. Progressive multi-frame OOM recovery
 /// is covered by the wrapper-specific tests; this oracle exercises randomized
 /// allocation occupancy and conservation.
-fn depot_pool() -> DepotAllocator<BitmapBuddyAllocator<ORDERS, TestProvenance>, NoCpuId, 4, 8, 16> {
+fn depot_pool() -> DepotAllocator<SummaryBuddyAllocator<ORDERS, TestProvenance>, NoCpuId, 4, 8, 16>
+{
     DepotAllocator::new(
         BASE,
-        BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+        SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
     )
 }
 

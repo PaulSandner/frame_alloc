@@ -8,8 +8,8 @@ extern crate std;
 
 use crate::tests::common::{N1, OwnedRegion, TestProvenance};
 use crate::{
-    BitmapBuddyAllocator, CpuId, DepotAllocator, InitError, NoInterruptControl, PageSize,
-    PhysicalAllocator, RegionInit,
+    CpuId, DepotAllocator, InitError, NoInterruptControl, PageSize, PhysicalAllocator, RegionInit,
+    SummaryBuddyAllocator,
 };
 use alloc::vec::Vec;
 use core::cell::Cell;
@@ -42,7 +42,7 @@ impl CpuId for TestCpuId {
 }
 
 type Dep = DepotAllocator<
-    BitmapBuddyAllocator<ORDERS, TestProvenance>,
+    SummaryBuddyAllocator<ORDERS, TestProvenance>,
     TestCpuId,
     SLOTS,
     CAP,
@@ -56,7 +56,7 @@ fn pool(total_frames: usize) -> (Dep, OwnedRegion) {
     let region = OwnedRegion::new(total_bytes, max_block);
     let alloc: Dep = DepotAllocator::new(
         BASE,
-        BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+        SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
     );
     unsafe {
         alloc.init_region(region.addr(), total_bytes);
@@ -149,7 +149,7 @@ fn assert_multiframe_recovery(request_frames: usize) {
 // `new` must be `const fn`.
 static _STATIC_DEPOT: Dep = DepotAllocator::new(
     BASE,
-    BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+    SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
 );
 
 #[test]
@@ -486,7 +486,7 @@ fn try_init_forwards_backend_error() {
     let region = OwnedRegion::new(total_bytes, max_block);
     let alloc: Dep = DepotAllocator::new(
         BASE,
-        BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+        SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
     );
     // phys_base + 1 is not base-frame aligned — a backend `Misaligned`.
     let e = unsafe { alloc.try_init_region(region.addr() + 1, total_bytes) };
@@ -506,14 +506,14 @@ fn try_init_forwards_backend_error() {
 #[should_panic(expected = "SLOTS must be > 0")]
 fn zero_slots_panics() {
     let _ = DepotAllocator::<
-        BitmapBuddyAllocator<ORDERS, TestProvenance>,
+        SummaryBuddyAllocator<ORDERS, TestProvenance>,
         TestCpuId,
         0,
         CAP,
         DEPOT_CAP,
     >::new(
         BASE,
-        BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+        SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
     );
 }
 
@@ -521,22 +521,22 @@ fn zero_slots_panics() {
 #[should_panic(expected = "CAP must be >= 2")]
 fn cap_below_two_panics() {
     let _ = DepotAllocator::<
-        BitmapBuddyAllocator<ORDERS, TestProvenance>,
+        SummaryBuddyAllocator<ORDERS, TestProvenance>,
         TestCpuId,
         SLOTS,
         1,
         DEPOT_CAP,
     >::new(
         BASE,
-        BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+        SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
     );
 }
 
 #[test]
 #[should_panic(expected = "DEPOT_CAP must be >= 1")]
 fn depot_cap_zero_panics() {
-    let _ = DepotAllocator::<BitmapBuddyAllocator<ORDERS, TestProvenance>, TestCpuId, SLOTS, CAP, 0>::new(
+    let _ = DepotAllocator::<SummaryBuddyAllocator<ORDERS, TestProvenance>, TestCpuId, SLOTS, CAP, 0>::new(
         BASE,
-        BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+        SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
     );
 }

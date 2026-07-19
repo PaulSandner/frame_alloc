@@ -30,11 +30,6 @@ impl OwnedRegion {
     pub fn addr(&self) -> usize {
         self.ptr.as_ptr().expose_provenance()
     }
-
-    /// Physical address for HHDM-offset provenance (`HhdmProvenance`).
-    pub fn phys_addr(&self) -> usize {
-        self.addr() - HHDM_OFFSET
-    }
 }
 
 impl Drop for OwnedRegion {
@@ -56,26 +51,5 @@ unsafe impl Provenance for TestProvenance {
 
     unsafe fn destroy<T>(ptr: NonNull<T>) -> usize {
         ptr.addr().get()
-    }
-}
-
-/// Simulated higher-half direct map offset. (Must be a multiple of the largest test alignment).
-pub const HHDM_OFFSET: usize = 0x1000;
-
-/// Provenance implementation that simulates a higher-half direct map.
-///
-/// The allocators are told that the "physical" address is `virt - HHDM_OFFSET`.
-/// `create` maps physical → virtual by adding `HHDM_OFFSET`; `destroy` strips
-/// it back.
-pub struct HhdmProvenance;
-
-// Same rationale as TestProvenance above.
-unsafe impl Provenance for HhdmProvenance {
-    unsafe fn create(phys: usize) -> NonNull<u8> {
-        unsafe { NonNull::new_unchecked(ptr::with_exposed_provenance_mut(phys + HHDM_OFFSET)) }
-    }
-
-    unsafe fn destroy<T>(ptr: NonNull<T>) -> usize {
-        ptr.addr().get() - HHDM_OFFSET
     }
 }

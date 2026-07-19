@@ -1,5 +1,5 @@
 //! White-box tests for *nested wrappers* — a per-CPU cache placed **inside**
-//! each region (`RegionedAllocator<.., MagazineAllocator<..>, ..>`).
+//! each region (`RegionedAllocator<.., DepotAllocator<..>, ..>`).
 //!
 //! The plain occupancy contract (no aliasing, in range, conservation) is held
 //! over the composition by the black-box suites; the tests here pin the behaviour
@@ -16,8 +16,8 @@ extern crate std;
 
 use crate::tests::common::{N1, OwnedRegion, TestProvenance};
 use crate::{
-    AllocError, BitmapBuddyAllocator, CpuId, MagazineAllocator, PageSize, PhysRange,
-    PhysicalAllocator, RegionedAllocator, RegionedMagazine,
+    AllocError, CpuId, DepotAllocator, PageSize, PhysRange, PhysicalAllocator, RegionedAllocator,
+    RegionedDepot, SummaryBuddyAllocator,
 };
 use core::cell::Cell;
 use core::sync::atomic::AtomicUsize;
@@ -53,7 +53,7 @@ impl CpuId for TestCpuId {
 }
 
 type Comp =
-    RegionedMagazine<REGIONS, BitmapBuddyAllocator<ORDERS, TestProvenance>, TestCpuId, SLOTS, CAP>;
+    RegionedDepot<REGIONS, SummaryBuddyAllocator<ORDERS, TestProvenance>, TestCpuId, SLOTS, CAP>;
 
 /// Two-region allocator, each region a magazine-cached buddy over its own
 /// disjoint span of `frames` frames. Returns the wrapper plus the two backing
@@ -65,9 +65,9 @@ fn pool(frames: usize) -> (Comp, OwnedRegion, OwnedRegion) {
     let alloc: Comp = RegionedAllocator::new(
         BASE,
         [const {
-            MagazineAllocator::new(
+            DepotAllocator::new(
                 BASE,
-                BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+                SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
             )
         }; REGIONS],
     );
@@ -103,9 +103,9 @@ fn bounds(r: &OwnedRegion, frames: usize) -> (usize, usize) {
 static _STATIC_COMP: Comp = RegionedAllocator::new(
     BASE,
     [const {
-        MagazineAllocator::new(
+        DepotAllocator::new(
             BASE,
-            BitmapBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
+            SummaryBuddyAllocator::<ORDERS, TestProvenance>::new(BASE),
         )
     }; REGIONS],
 );

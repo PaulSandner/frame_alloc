@@ -22,8 +22,7 @@ use common::{N1, OwnedRegion, PS_64, PS_256, Regioned1, TestProvenance, n};
 #[cfg(feature = "stats")]
 use frame_alloc::AllocatorStats;
 use frame_alloc::{
-    AllocError, BitmapBuddyAllocator, DepotAllocator, FreeListAllocator, InitError,
-    ListBuddyAllocator, MagazineAllocator, NoCpuId, PageSize, PhysRange, PhysicalAllocator,
+    AllocError, DepotAllocator, InitError, NoCpuId, PageSize, PhysRange, PhysicalAllocator,
     RegionInit, SummaryBuddyAllocator,
 };
 
@@ -467,40 +466,16 @@ macro_rules! conformance_suite {
     };
 }
 
-conformance_suite!(list_buddy, |ps: PageSize| {
-    ListBuddyAllocator::<3, TestProvenance>::new(ps)
-});
-conformance_suite!(free_list, |ps: PageSize| {
-    FreeListAllocator::<TestProvenance>::new(ps)
-});
-conformance_suite!(bitmap_buddy, |ps: PageSize| {
-    BitmapBuddyAllocator::<3, TestProvenance>::new(ps)
-});
 conformance_suite!(summary_buddy, |ps: PageSize| {
     SummaryBuddyAllocator::<3, TestProvenance>::new(ps)
 });
 conformance_suite!(regioned, |ps: PageSize| {
-    Regioned1::new(ps, BitmapBuddyAllocator::<3, TestProvenance>::new(ps))
-});
-conformance_suite!(magazine, |ps: PageSize| {
-    MagazineAllocator::<_, NoCpuId, 4, 8>::new(
-        ps,
-        BitmapBuddyAllocator::<3, TestProvenance>::new(ps),
-    )
+    Regioned1::new(ps, SummaryBuddyAllocator::<3, TestProvenance>::new(ps))
 });
 conformance_suite!(depot, |ps: PageSize| {
     DepotAllocator::<_, NoCpuId, 4, 8, 16>::new(
         ps,
-        BitmapBuddyAllocator::<3, TestProvenance>::new(ps),
-    )
-});
-conformance_suite!(regioned_over_magazine, |ps: PageSize| {
-    Regioned1::new(
-        ps,
-        MagazineAllocator::<_, NoCpuId, 4, 8>::new(
-            ps,
-            BitmapBuddyAllocator::<3, TestProvenance>::new(ps),
-        ),
+        SummaryBuddyAllocator::<3, TestProvenance>::new(ps),
     )
 });
 conformance_suite!(regioned_over_depot, |ps: PageSize| {
@@ -508,7 +483,7 @@ conformance_suite!(regioned_over_depot, |ps: PageSize| {
         ps,
         DepotAllocator::<_, NoCpuId, 4, 8, 16>::new(
             ps,
-            BitmapBuddyAllocator::<3, TestProvenance>::new(ps),
+            SummaryBuddyAllocator::<3, TestProvenance>::new(ps),
         ),
     )
 });
