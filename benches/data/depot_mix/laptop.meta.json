@@ -1,0 +1,101 @@
+{
+  "benchmark": "depot_mix",
+  "machine": "laptop",
+  "hostname": "pauls-HP-Laptop-17-cn0xxx",
+  "timestamp_utc": "2026-07-19T04:02:32+00:00",
+  "run_window_utc": {
+    "started": "2026-07-19T02:40:23Z",
+    "finished": "2026-07-19T04:02:32Z"
+  },
+  "git": {
+    "commit": "1ff5344e5d0b2e2d5d8fccd6018aaca91918632d",
+    "branch": "HEAD",
+    "dirty": false,
+    "describe": "benchmarks",
+    "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "toolchain": {
+    "rustc": "rustc 1.95.0 (59807616e 2026-04-14)",
+    "cargo": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
+    "bench_profile": "release (cargo bench)"
+  },
+  "os": {
+    "uname": "Linux 6.17.0-40-generic x86_64 GNU/Linux",
+    "distro": "Ubuntu 24.04.4 LTS"
+  },
+  "cpu": {
+    "model": "11th Gen Intel(R) Core(TM) i5-1135G7 @ 2.40GHz",
+    "sockets": "1",
+    "cores_per_socket": "4",
+    "threads_per_core": "2",
+    "logical_cpus": 8,
+    "l1d": "192 KiB (4 instances)",
+    "l1i": "128 KiB (4 instances)",
+    "l2": "5 MiB (4 instances)",
+    "l3": "8 MiB (1 instance)",
+    "cache_line_bytes": "64",
+    "process_affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "benchmark_cpu_list": "0,1,2,3,4,5,6,7"
+  },
+  "cpu_freq": {
+    "governor": "performance",
+    "governors_all_cpus": [
+      "performance"
+    ],
+    "turbo_enabled": false,
+    "scaling_max_mhz": 2400,
+    "scaling_min_mhz": 400,
+    "cpuinfo_max_mhz": 2400
+  },
+  "memory": {
+    "MemTotal": "16036240 kB",
+    "MemAvailable": "8757016 kB",
+    "SwapTotal": "4194300 kB",
+    "SwapFree": "2880104 kB"
+  },
+  "kernel_cmdline": "BOOT_IMAGE=/boot/vmlinuz-6.17.0-40-generic root=UUID=820b74dc-56b5-4ad6-95c9-9c1b0b2e63dc ro quiet splash vt.handoff=7",
+  "bench_env": {
+    "BENCH_MAX_THREADS": null,
+    "DEP_HANDOFF": "50",
+    "DEP_UTIL_PEAK": "70",
+    "DEP_POOLS": "16384,65536,262144",
+    "DEP_OPS_PER_FRAME": "2",
+    "DEP_MAX_OPS": "4000000",
+    "DEP_MIX": "base,multi,kernel,huge,huge-heavy",
+    "DEP_BACKENDS": "summary",
+    "DEP_DCAPS": "512",
+    "DEP_REPS": "7",
+    "DEP_MIN_OPS": "0",
+    "DEP_PRODUCERS": "500",
+    "DEP_THREADS": "1,2,4,8",
+    "DEP_RAM_CAP": "1048576",
+    "DEP_UTIL_CYCLES": "0",
+    "DEP_DEATH": "30",
+    "DEP_FLOWS": "directional",
+    "DEP_CAPS": "64,128,256,512",
+    "DEP_UTIL_FLOOR": "50",
+    "BENCH_CPU_LIST": "0,1,2,3,4,5,6,7",
+    "BENCH_CELL_BUDGET_S": "90",
+    "BENCH_RUN_STARTED_UTC": "2026-07-19T02:40:23Z",
+    "BENCH_LATENCY_SAMPLES": "10000",
+    "BENCH_MIN_RUNTIME_MS": "500",
+    "BENCH_RUN_FINISHED_UTC": "2026-07-19T04:02:32Z",
+    "BENCH_IMPRACTICAL_SKIP": "2",
+    "BENCH_ORDER_SEED": "2974628459203128626"
+  },
+  "measurement": {
+    "instant_floor_ns": 50
+  },
+  "harness_versions": {
+    "criterion": "0.8.2"
+  }
+}
