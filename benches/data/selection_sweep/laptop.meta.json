@@ -1,0 +1,97 @@
+{
+  "benchmark": "selection_sweep",
+  "machine": "laptop",
+  "hostname": "pauls-HP-Laptop-17-cn0xxx",
+  "timestamp_utc": "2026-07-20T02:06:22+00:00",
+  "run_window_utc": {
+    "started": "2026-07-19T21:40:23Z",
+    "finished": "2026-07-20T02:06:22Z"
+  },
+  "git": {
+    "commit": "043b7f48efa79a13db884b1679f0f356b23a549f",
+    "branch": "HEAD",
+    "dirty": false,
+    "describe": "thesis-bench-code",
+    "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "toolchain": {
+    "rustc": "rustc 1.95.0 (59807616e 2026-04-14)",
+    "cargo": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
+    "bench_profile": "release (cargo bench)"
+  },
+  "os": {
+    "uname": "Linux 6.17.0-40-generic x86_64 GNU/Linux",
+    "distro": "Ubuntu 24.04.4 LTS"
+  },
+  "cpu": {
+    "model": "11th Gen Intel(R) Core(TM) i5-1135G7 @ 2.40GHz",
+    "sockets": "1",
+    "cores_per_socket": "4",
+    "threads_per_core": "2",
+    "logical_cpus": 8,
+    "l1d": "192 KiB (4 instances)",
+    "l1i": "128 KiB (4 instances)",
+    "l2": "5 MiB (4 instances)",
+    "l3": "8 MiB (1 instance)",
+    "cache_line_bytes": "64",
+    "process_affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "benchmark_cpu_list": "0,1,2,3,4,5,6,7"
+  },
+  "cpu_freq": {
+    "governor": "performance",
+    "governors_all_cpus": [
+      "performance"
+    ],
+    "turbo_enabled": false,
+    "scaling_max_mhz": 2400,
+    "scaling_min_mhz": 400,
+    "cpuinfo_max_mhz": 2400
+  },
+  "memory": {
+    "MemTotal": "16036240 kB",
+    "MemAvailable": "13469656 kB",
+    "SwapTotal": "4194300 kB",
+    "SwapFree": "3663260 kB"
+  },
+  "kernel_cmdline": "BOOT_IMAGE=/boot/vmlinuz-6.17.0-40-generic root=UUID=820b74dc-56b5-4ad6-95c9-9c1b0b2e63dc ro quiet splash vt.handoff=7",
+  "bench_env": {
+    "BENCH_MAX_THREADS": null,
+    "SEL_REPS": "7",
+    "SEL_UTIL_CYCLES": "0",
+    "SEL_CROSS": "20",
+    "SEL_MIX": "kernel",
+    "SEL_POOLS": "16384,65536,262144,1048576,16777216",
+    "SEL_UTIL_FLOOR": "50",
+    "SEL_UTIL_PEAK": "70",
+    "SEL_OPS_PER_FRAME": "2",
+    "SEL_RAM_CAP": "1048576",
+    "SEL_MAX_OPS": "4000000",
+    "SEL_THREADS": "1,2,4,8",
+    "SEL_DEATH": "30",
+    "SEL_INCLUDE_BARE": "1",
+    "BENCH_CPU_LIST": "0,1,2,3,4,5,6,7",
+    "BENCH_CELL_BUDGET_S": "90",
+    "BENCH_WARMUP_PCT": "100",
+    "BENCH_RUN_STARTED_UTC": "2026-07-19T21:40:23Z",
+    "BENCH_LATENCY_SAMPLES": "10000",
+    "BENCH_MIN_RUNTIME_MS": "500",
+    "BENCH_RUN_FINISHED_UTC": "2026-07-20T02:06:22Z",
+    "BENCH_IMPRACTICAL_SKIP": "2",
+    "BENCH_ORDER_SEED": "2974628459203128626"
+  },
+  "measurement": {
+    "instant_floor_ns": 51
+  },
+  "harness_versions": {
+    "criterion": "0.8.2"
+  }
+}
