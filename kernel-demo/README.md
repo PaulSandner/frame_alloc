@@ -121,3 +121,9 @@ Three toolchain details are important - all configured in `.cargo/config.toml`:
   bring up other CPUs. `OneCpu` is where you'd plug a real per-CPU id for SMP.
 - The kernel image itself is marked reserved by the bootloader, so it never
   appears in the usable ranges - no risk of the allocator handing out its own code.
+
+## External references
+
+- <https://os.phil-opp.com/minimal-rust-kernel/>
+- <https://wiki.osdev.org/UART>
+- <https://wiki.osdev.org/Serial_Ports>
