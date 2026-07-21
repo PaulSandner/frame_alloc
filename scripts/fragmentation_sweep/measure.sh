@@ -2,15 +2,14 @@
 #
 # Pipeline for the stochastic fragmentation sweep.
 #
-#   1. bench - run the isolated capacity probes (two grid tiers, see below)
-#      -> benches/data/fragmentation_sweep/<machine>.csv
+#   1. bench - run the capacity probes (two grid tiers, see below). The default
+#      candidate set is the four in-crate cores plus the external anchors (LLFree
+#      bare/depot, ext-buddy), so bare + depot + anchors all come out of one grid
+#      pass -> benches/data/fragmentation_sweep/<machine>.csv
 #   2. meta  - capture provenance
 #      -> benches/data/fragmentation_sweep/<machine>.meta.json
 #   3. plot  - render figures
 #      -> figures/fragmentation_sweep/
-#   anchors  - external-anchor comparison (summary vs. LLFree bare/depot vs.
-#              ext-buddy) on the same two-tier grid
-#      -> benches/data/fragmentation_sweep/<machine>.anchors.{csv,log,meta.json}
 #
 # Grid tiers. Each probe reruns the full workload, whose cost scales with
 # min(pool * OPS_PER_FRAME, MAX_OPS) - so the 1 Mi-frame pool alone was ~73% of
@@ -28,7 +27,6 @@
 #
 # Run all steps:     ./scripts/fragmentation_sweep/measure.sh          (or: all)
 # One step:          ./scripts/fragmentation_sweep/measure.sh bench|plot
-# Anchor run:        ./scripts/fragmentation_sweep/measure.sh anchors
 # Override machine:  MACHINE=desktop ./scripts/fragmentation_sweep/measure.sh all
 #
 # Honors FRAG_SWEEP_* knobs documented in benches/fragmentation_sweep.rs.
@@ -52,7 +50,8 @@ export FRAG_SWEEP_MAX_OPS="${FRAG_SWEEP_MAX_OPS:-3145728}"
 export FRAG_SWEEP_DEATH="${FRAG_SWEEP_DEATH:-30}"
 export FRAG_SWEEP_MULTI_ORDERS="${FRAG_SWEEP_MULTI_ORDERS:-1-3}"
 export FRAG_SWEEP_REQUESTS="${FRAG_SWEEP_REQUESTS:-4,5,16,24,64,96,256,huge}"
-export FRAG_SWEEP_ALLOCS="${FRAG_SWEEP_ALLOCS:-bitmap,summary,list,freelist}"
+# Cores + external anchors: bare + depot + anchors all measured in one grid pass.
+export FRAG_SWEEP_ALLOCS="${FRAG_SWEEP_ALLOCS:-bitmap,summary,list,freelist,llfree,ext-buddy}"
 export FRAG_SWEEP_INCLUDE_DEPOT="${FRAG_SWEEP_INCLUDE_DEPOT:-1}"
 export FRAG_SWEEP_INCLUDE_REGIONED="${FRAG_SWEEP_INCLUDE_REGIONED:-0}"
 export FRAG_SWEEP_REGIONS="${FRAG_SWEEP_REGIONS:-4,8}"
@@ -61,8 +60,6 @@ export FRAG_SWEEP_LAYOUT="${FRAG_SWEEP_LAYOUT:-equal}"
 export FRAG_SWEEP_SCALE_POOLS="${FRAG_SWEEP_SCALE_POOLS:-1048576}"
 export FRAG_SWEEP_SCALE_MIX="${FRAG_SWEEP_SCALE_MIX:-kernel}"
 export FRAG_SWEEP_SCALE_UTIL="${FRAG_SWEEP_SCALE_UTIL:-90,95,99}"
-# Candidate set for the `anchors` mode (opt-in names in the bench).
-export FRAG_SWEEP_ANCHOR_ALLOCS="${FRAG_SWEEP_ANCHOR_ALLOCS:-summary,llfree,ext-buddy}"
 export BENCH_WARMUP_PCT="${BENCH_WARMUP_PCT:-100}"
 
 # Run both grid tiers into $1 (csv) and $2 (log).
@@ -120,19 +117,6 @@ run_meta() {
     capture_meta "$META" fragmentation_sweep
 }
 
-run_anchors() {
-    local acsv="$DATA/$MACHINE.anchors.csv"
-    local alog="$DATA/$MACHINE.anchors.log"
-    local ameta="$DATA/$MACHINE.anchors.meta.json"
-    echo "== fragmentation_sweep ANCHOR run -> $acsv =="
-    mkdir -p "$DATA"
-    export FRAG_SWEEP_ALLOCS="$FRAG_SWEEP_ANCHOR_ALLOCS"
-    export BENCH_RUN_STARTED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    bench_two_tier "$acsv" "$alog"
-    export BENCH_RUN_FINISHED_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    capture_meta "$ameta" fragmentation_sweep_anchors
-}
-
 run_plot() {
     echo "== render figures (all machines in $DATA) -> figures/fragmentation_sweep/ =="
     python3 "$HERE/plot.py" "$DATA" figures/fragmentation_sweep/
@@ -140,14 +124,13 @@ run_plot() {
 
 case "${1:-all}" in
     bench) run_bench; run_meta;;
-    anchors) run_anchors ;;
     plot) run_plot ;;
     all)
         run_bench; run_meta; run_plot
         echo "fragmentation_sweep artifacts refreshed for machine: $MACHINE"
         ;;
     *)
-        echo "usage: $0 [all|bench|anchors|plot]   (env: MACHINE, FRAG_SWEEP_*, BENCH_*)" >&2
+        echo "usage: $0 [all|bench|plot]   (env: MACHINE, FRAG_SWEEP_*, BENCH_*)" >&2
         exit 2
         ;;
 esac

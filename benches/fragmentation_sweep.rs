@@ -1,10 +1,13 @@
 //! Stochastic fragmentation sweep.
 //!
 //! This bench measures uniform allocatable capacity after the shared stochastic
-//! workload. Each request-size probe reruns the same fixed-operation workload
-//! with the paired per-rep seed, then allocates one request shape repeatedly at
-//! the final quiescent barrier. Workload and probe allocation records are then
-//! discarded with the fresh allocator rather than individually freed.
+//! workload. Each candidate runs the fixed-operation workload once with the
+//! paired per-rep seed, then probes every request shape back-to-back at the final
+//! quiescent barrier: each probe allocates one shape until exhaustion and frees it
+//! before the next, so all shapes see the same live set (probe shapes are
+//! multi-frame or huge and bypass the depot's order-0 cache). Workload and probe
+//! allocation records are then discarded with the fresh allocator rather than
+//! individually freed.
 //!
 //! Run:
 //! ```text
@@ -64,6 +67,10 @@ mod imp {
     type Flist = FreeListAllocator<IdentityProv, NoInterruptControl>;
     type Depot<A> = DepotAllocator<A, BenchCpuId, SLOTS, CAP, DEPOT_CAP>;
     type Regioned<const R: usize, A> = RegionedAllocator<R, A, BenchCpuId>;
+    /// Barrier output shared by all request shapes in one workload pass: the stats
+    /// snapshot, the workload live-frame count, and one probe success count per
+    /// request in `requests` order.
+    type ProbeBatch = (Option<FragSnapshot>, usize, Vec<usize>);
 
     const THREADS: usize = 1;
     const CROSS_CPU: usize = 0;
@@ -131,6 +138,18 @@ mod imp {
             match self.kind {
                 RequestKind::Base => a.allocate_physical(BASE, n(self.frames)),
                 RequestKind::Huge => a.allocate_physical(LARGE, n(1)),
+            }
+        }
+
+        /// # Safety
+        ///
+        /// `addr` must have come from [`Self::allocate`] on `a` for this same
+        /// request shape and not been freed since.
+        unsafe fn deallocate<A: PhysicalAllocator>(self, a: &A, addr: usize) {
+            match self.kind {
+                // SAFETY: forwarded from the caller's contract above.
+                RequestKind::Base => unsafe { a.deallocate_physical(BASE, n(self.frames), addr) },
+                RequestKind::Huge => unsafe { a.deallocate_physical(LARGE, n(1), addr) },
             }
         }
     }
@@ -505,27 +524,23 @@ mod imp {
         (a, r)
     }
 
-    fn capacity_probe<A>(
-        a: &A,
-        snap: Option<FragSnapshot>,
-        live: usize,
-        request: Request,
-    ) -> ProbeResult
-    where
-        A: PhysicalAllocator,
-    {
+    /// Allocate `request`-shaped chunks until exhaustion, then free them all back
+    /// to the allocator. The frames are handed back (not just dropped as raw
+    /// addresses), so this restores the backend to its pre-probe capacity and
+    /// several shapes can be probed back-to-back at a single barrier - probe shapes
+    /// are multi-frame or huge and bypass the depot's order-0 cache.
+    fn probe_capacity<A: PhysicalAllocator>(a: &A, request: Request) -> usize {
         let mut held = Vec::new();
         while let Ok(addr) = request.allocate(a) {
             held.push(addr);
         }
-        let probe_successes = held.len();
-        drop(held);
-        ProbeResult {
-            snap,
-            live_frames: live,
-            probe_successes,
-            usable_frames: probe_successes * request.frames,
+        let successes = held.len();
+        for addr in held {
+            // SAFETY: `addr` was just returned by `request.allocate(a)` for this
+            // same shape and has not been freed.
+            unsafe { request.deallocate(a, addr) };
         }
+        successes
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -539,7 +554,7 @@ mod imp {
         rep: usize,
         seed: u64,
         k: Knobs,
-        request: Request,
+        requests: &[Request],
         build: Build,
         snap: Snap,
         reset: Reset,
@@ -550,7 +565,12 @@ mod imp {
         Reset: Fn(&A),
     {
         let (a, region) = build();
-        let result = Cell::new(None);
+        // One workload pass serves every request shape. The pass is identical
+        // across shapes - seed, knobs, and `build` do not depend on the request -
+        // so we run it once and probe every shape at the shared quiescent barrier.
+        // `probed` carries the shared snapshot, the live-frame count, and one
+        // success count per request in `requests` order.
+        let probed: Cell<Option<ProbeBatch>> = Cell::new(None);
         let options = RunOptions {
             kind: MeasureKind::Fragmentation,
             min_runtime: Duration::ZERO,
@@ -568,18 +588,20 @@ mod imp {
             &reset,
             |al, live| {
                 CPU.set(0);
-                result.set(Some(capacity_probe(al, snap(al, live), live, request)))
+                let snapshot = snap(al, live);
+                let counts = requests
+                    .iter()
+                    .map(|&req| probe_capacity(al, req))
+                    .collect();
+                probed.set(Some((snapshot, live, counts)));
             },
         );
         drop(a);
         drop(region);
 
-        let result = result.take().unwrap_or(ProbeResult {
-            snap: None,
-            live_frames: fill.final_frames,
-            probe_successes: 0,
-            usable_frames: 0,
-        });
+        let (snapshot, live_frames, probe_counts) = probed
+            .take()
+            .unwrap_or_else(|| (None, fill.final_frames, Vec::new()));
         let prefill_fill = fill_pct(prefill_frames, pool);
         let prefill_ok = prefill_fill + 1.0 >= util_peak as f64;
         let final_fill = fill_pct(fill.final_frames, pool);
@@ -614,44 +636,62 @@ mod imp {
                 String::new()
             };
 
-        if csv {
-            Row {
-                alloc,
-                wrapper,
-                pool,
-                mix: mix.name,
-                util_peak,
-                request,
-                rep,
-                seed,
-                status,
-                prefill_fill,
-                mean_fill: 100.0 * fill.mean_frames / pool as f64,
-                p50_fill: fill_pct(fill.p50_frames, pool),
-                p95_fill: fill_pct(fill.p95_frames, pool),
-                peak_fill: fill_pct(fill.max_frames, pool),
-                final_fill,
-                result,
-                alloc_attempts: samples.alloc_attempts,
-                alloc_successes: samples.alloc_successes,
-                hp_success_pct,
-                alloc_fail: samples.non_huge_alloc_failures(),
-                operation_success_pct,
-                fill_error_pp,
+        let mean_fill = 100.0 * fill.mean_frames / pool as f64;
+        let p50_fill = fill_pct(fill.p50_frames, pool);
+        let p95_fill = fill_pct(fill.p95_frames, pool);
+        let peak_fill = fill_pct(fill.max_frames, pool);
+        let alloc_attempts = samples.alloc_attempts;
+        let alloc_successes = samples.alloc_successes;
+        let alloc_fail = samples.non_huge_alloc_failures();
+
+        // One row per request shape; only the probe columns differ.
+        for (idx, &request) in requests.iter().enumerate() {
+            let probe_successes = probe_counts.get(idx).copied().unwrap_or(0);
+            let result = ProbeResult {
+                snap: snapshot,
+                live_frames,
+                probe_successes,
+                usable_frames: probe_successes * request.frames,
+            };
+            if csv {
+                Row {
+                    alloc,
+                    wrapper,
+                    pool,
+                    mix: mix.name,
+                    util_peak,
+                    request,
+                    rep,
+                    seed,
+                    status,
+                    prefill_fill,
+                    mean_fill,
+                    p50_fill,
+                    p95_fill,
+                    peak_fill,
+                    final_fill,
+                    result,
+                    alloc_attempts,
+                    alloc_successes,
+                    hp_success_pct: hp_success_pct.clone(),
+                    alloc_fail,
+                    operation_success_pct,
+                    fill_error_pp,
+                }
+                .write();
+            } else {
+                let free_frames = result
+                    .snap
+                    .map_or_else(|| "-".into(), |s| (s.free_bytes / BASE_BYTES).to_string());
+                eprintln!(
+                    "    {alloc:>8}/{wrapper:<21} rep={rep} req={kind}:{frames:<4} \
+                     fill={fill:.1}% free={free_frames} usable={usable} status={status}",
+                    kind = request.kind.as_str(),
+                    frames = request.frames,
+                    fill = fill_pct(fill.final_frames, pool),
+                    usable = result.usable_frames,
+                );
             }
-            .write();
-        } else {
-            let free_frames = result
-                .snap
-                .map_or_else(|| "-".into(), |s| (s.free_bytes / BASE_BYTES).to_string());
-            eprintln!(
-                "    {alloc:>8}/{wrapper:<21} rep={rep} req={kind}:{frames:<4} \
-                 fill={fill:.1}% free={free_frames} usable={usable} status={status}",
-                kind = request.kind.as_str(),
-                frames = request.frames,
-                fill = fill_pct(fill.final_frames, pool),
-                usable = result.usable_frames,
-            );
         }
     }
 
@@ -664,7 +704,7 @@ mod imp {
         rep: usize,
         seed: u64,
         k: Knobs,
-        request: Request,
+        requests: &[Request],
         region_bytes: usize,
         committed: bool,
         layout: Layout,
@@ -682,7 +722,7 @@ mod imp {
             rep,
             seed,
             k,
-            request,
+            requests,
             || build_regioned::<R, Summary>(region_bytes, committed, &spans, || Summary::new(BASE)),
             snap_in,
             no_reset,
@@ -699,7 +739,7 @@ mod imp {
                 rep,
                 seed,
                 k,
-                request,
+                requests,
                 || {
                     build_regioned::<R, Depot<Summary>>(region_bytes, committed, &spans, || {
                         DepotAllocator::new(BASE, Summary::new(BASE))
@@ -782,7 +822,7 @@ mod imp {
             println!("{CSV_HEADER}");
         }
 
-        let total_cells = pools.len() * mixes.len() * util_peaks.len() * requests.len();
+        let total_cells = pools.len() * mixes.len() * util_peaks.len();
         let mut cell_idx = 0usize;
         for &pool in &pools {
             let committed = pool <= DEFAULT_RAM_CAP_FRAMES;
@@ -805,204 +845,196 @@ mod imp {
                         util_cycles: 0,
                         ..Knobs::default()
                     };
-                    for &request in &requests {
-                        cell_idx += 1;
-                        eprintln!(
-                            "[cell {cell_idx}/{total_cells}] pool={pool} mix={mix} \
-                             util={util_peak} req={kind}:{frames} ops={ops}",
-                            mix = mix.name,
-                            kind = request.kind.as_str(),
-                            frames = request.frames,
-                        );
-                        for rep in 0..reps {
-                            let seed = splitmix64(BASE_SEED.wrapping_add(rep as u64));
+                    cell_idx += 1;
+                    eprintln!(
+                        "[cell {cell_idx}/{total_cells}] pool={pool} mix={mix} \
+                         util={util_peak} reqs={nreq} ops={ops}",
+                        mix = mix.name,
+                        nreq = requests.len(),
+                    );
+                    for rep in 0..reps {
+                        let seed = splitmix64(BASE_SEED.wrapping_add(rep as u64));
 
-                            macro_rules! candidate {
-                                ($alloc:literal, $ty:ty, $buddy:literal, $run:expr) => {{
-                                    if $run && alloc_active(&allocs, $alloc) {
-                                        run_candidate::<$ty, _, _, _>(
-                                            csv,
-                                            $alloc,
-                                            "bare",
-                                            pool,
-                                            mix,
-                                            util_peak,
-                                            rep,
-                                            seed,
-                                            k,
-                                            request,
-                                            || {
-                                                build_in_pool::<$ty>(
-                                                    pool,
-                                                    region_bytes,
-                                                    committed,
-                                                    $buddy,
-                                                    || <$ty>::new(BASE),
-                                                )
-                                            },
-                                            snap_in,
-                                            no_reset,
-                                        );
-                                        if include_depot {
-                                            run_candidate::<Depot<$ty>, _, _, _>(
-                                                csv,
-                                                $alloc,
-                                                &depot_wrapper,
-                                                pool,
-                                                mix,
-                                                util_peak,
-                                                rep,
-                                                seed,
-                                                k,
-                                                request,
-                                                || {
-                                                    build_in_pool::<Depot<$ty>>(
-                                                        pool,
-                                                        region_bytes,
-                                                        committed,
-                                                        $buddy,
-                                                        || {
-                                                            DepotAllocator::new(
-                                                                BASE,
-                                                                <$ty>::new(BASE),
-                                                            )
-                                                        },
-                                                    )
-                                                },
-                                                snap_in,
-                                                |a: &Depot<$ty>| a.reset_activity_stats(),
-                                            );
-                                        }
-                                    }
-                                }};
-                            }
-
-                            candidate!("bitmap", Bitmap, true, true);
-                            candidate!("summary", Summary, true, true);
-                            candidate!("list", List, false, committed);
-                            candidate!("freelist", Flist, false, committed);
-
-                            // External anchors, opt-in through FRAG_SWEEP_ALLOCS.
-                            if alloc_active(&allocs, "llfree") {
-                                // LLFree's own quiescent free-frame counters stand in
-                                // for `AllocatorStats`: rounding on live blocks is
-                                // already reflected, so `int_frag*` stays comparable.
-                                let llfree_snap = move |a: &ExternLlfree, live: usize| {
-                                    Some(FragSnapshot {
-                                        total_bytes: pool * BASE_BYTES,
-                                        free_bytes: a.free_bytes(),
-                                        largest_free_bytes: 0,
-                                        exact_largest_free: false,
-                                        live_frames: live,
-                                        huge_free: None,
-                                        depot_occ_pct: None,
-                                        sequestered_frames: None,
-                                        frag_index: None,
-                                        fragmentation_index: None,
-                                    })
-                                };
-                                run_candidate::<ExternLlfree, _, _, _>(
-                                    csv,
-                                    "llfree",
-                                    "bare",
-                                    pool,
-                                    mix,
-                                    util_peak,
-                                    rep,
-                                    seed,
-                                    k,
-                                    request,
-                                    || {
-                                        let r = mk_region(region_bytes, committed);
-                                        let a = ExternLlfree::new(r.addr(), BASE, pool);
-                                        (a, r)
-                                    },
-                                    llfree_snap,
-                                    no_reset,
-                                );
-                                if include_depot {
-                                    run_candidate::<Depot<ExternLlfree>, _, _, _>(
+                        macro_rules! candidate {
+                            ($alloc:literal, $ty:ty, $buddy:literal, $run:expr) => {{
+                                if $run && alloc_active(&allocs, $alloc) {
+                                    run_candidate::<$ty, _, _, _>(
                                         csv,
-                                        "llfree",
-                                        &depot_wrapper,
+                                        $alloc,
+                                        "bare",
                                         pool,
                                         mix,
                                         util_peak,
                                         rep,
                                         seed,
                                         k,
-                                        request,
+                                        &requests,
                                         || {
-                                            let r = mk_region(region_bytes, committed);
-                                            let a: Depot<ExternLlfree> = DepotAllocator::new(
-                                                BASE,
-                                                ExternLlfree::new(r.addr(), BASE, pool),
-                                            );
-                                            (a, r)
+                                            build_in_pool::<$ty>(
+                                                pool,
+                                                region_bytes,
+                                                committed,
+                                                $buddy,
+                                                || <$ty>::new(BASE),
+                                            )
                                         },
-                                        // The wrapper hides the backend counters; the
-                                        // probe columns stay complete regardless.
-                                        |_a: &Depot<ExternLlfree>, _live| None,
-                                        |a: &Depot<ExternLlfree>| a.reset_activity_stats(),
+                                        snap_in,
+                                        no_reset,
                                     );
+                                    if include_depot {
+                                        run_candidate::<Depot<$ty>, _, _, _>(
+                                            csv,
+                                            $alloc,
+                                            &depot_wrapper,
+                                            pool,
+                                            mix,
+                                            util_peak,
+                                            rep,
+                                            seed,
+                                            k,
+                                            &requests,
+                                            || {
+                                                build_in_pool::<Depot<$ty>>(
+                                                    pool,
+                                                    region_bytes,
+                                                    committed,
+                                                    $buddy,
+                                                    || DepotAllocator::new(BASE, <$ty>::new(BASE)),
+                                                )
+                                            },
+                                            snap_in,
+                                            |a: &Depot<$ty>| a.reset_activity_stats(),
+                                        );
+                                    }
                                 }
-                            }
-                            if alloc_active(&allocs, "ext-buddy") {
-                                run_candidate::<LockedExternBuddy<ORDERS>, _, _, _>(
+                            }};
+                        }
+
+                        candidate!("bitmap", Bitmap, true, true);
+                        candidate!("summary", Summary, true, true);
+                        candidate!("list", List, false, committed);
+                        candidate!("freelist", Flist, false, committed);
+
+                        // External anchors, opt-in through FRAG_SWEEP_ALLOCS.
+                        if alloc_active(&allocs, "llfree") {
+                            // LLFree's own quiescent free-frame counters stand in
+                            // for `AllocatorStats`: rounding on live blocks is
+                            // already reflected, so `int_frag*` stays comparable.
+                            let llfree_snap = move |a: &ExternLlfree, live: usize| {
+                                Some(FragSnapshot {
+                                    total_bytes: pool * BASE_BYTES,
+                                    free_bytes: a.free_bytes(),
+                                    largest_free_bytes: 0,
+                                    exact_largest_free: false,
+                                    live_frames: live,
+                                    huge_free: None,
+                                    depot_occ_pct: None,
+                                    sequestered_frames: None,
+                                    frag_index: None,
+                                    fragmentation_index: None,
+                                })
+                            };
+                            run_candidate::<ExternLlfree, _, _, _>(
+                                csv,
+                                "llfree",
+                                "bare",
+                                pool,
+                                mix,
+                                util_peak,
+                                rep,
+                                seed,
+                                k,
+                                &requests,
+                                || {
+                                    let r = mk_region(region_bytes, committed);
+                                    let a = ExternLlfree::new(r.addr(), BASE, pool);
+                                    (a, r)
+                                },
+                                llfree_snap,
+                                no_reset,
+                            );
+                            if include_depot {
+                                run_candidate::<Depot<ExternLlfree>, _, _, _>(
                                     csv,
-                                    "ext-buddy",
-                                    "bare",
+                                    "llfree",
+                                    &depot_wrapper,
                                     pool,
                                     mix,
                                     util_peak,
                                     rep,
                                     seed,
                                     k,
-                                    request,
+                                    &requests,
                                     || {
                                         let r = mk_region(region_bytes, committed);
-                                        let a = LockedExternBuddy::<ORDERS>::new(r.addr(), BASE);
-                                        a.add_frames(pool);
+                                        let a: Depot<ExternLlfree> = DepotAllocator::new(
+                                            BASE,
+                                            ExternLlfree::new(r.addr(), BASE, pool),
+                                        );
                                         (a, r)
                                     },
-                                    // No comparable counters (BTreeSet heap metadata).
-                                    |_a: &LockedExternBuddy<ORDERS>, _live| None,
-                                    no_reset,
+                                    // The wrapper hides the backend counters; the
+                                    // probe columns stay complete regardless.
+                                    |_a: &Depot<ExternLlfree>, _live| None,
+                                    |a: &Depot<ExternLlfree>| a.reset_activity_stats(),
                                 );
                             }
+                        }
+                        if alloc_active(&allocs, "ext-buddy") {
+                            run_candidate::<LockedExternBuddy<ORDERS>, _, _, _>(
+                                csv,
+                                "ext-buddy",
+                                "bare",
+                                pool,
+                                mix,
+                                util_peak,
+                                rep,
+                                seed,
+                                k,
+                                &requests,
+                                || {
+                                    let r = mk_region(region_bytes, committed);
+                                    let a = LockedExternBuddy::<ORDERS>::new(r.addr(), BASE);
+                                    a.add_frames(pool);
+                                    (a, r)
+                                },
+                                // No comparable counters (BTreeSet heap metadata).
+                                |_a: &LockedExternBuddy<ORDERS>, _live| None,
+                                no_reset,
+                            );
+                        }
 
-                            if include_regioned {
-                                for &regions in &region_counts {
-                                    for &layout in &layouts {
-                                        if regions == 1 && layout == Layout::Asym {
-                                            continue;
-                                        }
-                                        macro_rules! go {
-                                            ($r:literal) => {
-                                                run_regioned_candidates::<$r>(
-                                                    csv,
-                                                    pool,
-                                                    mix,
-                                                    util_peak,
-                                                    rep,
-                                                    seed,
-                                                    k,
-                                                    request,
-                                                    region_bytes,
-                                                    committed,
-                                                    layout,
-                                                    include_depot,
-                                                )
-                                            };
-                                        }
-                                        match regions {
-                                            1 => go!(1),
-                                            2 => go!(2),
-                                            4 => go!(4),
-                                            8 => go!(8),
-                                            16 => go!(16),
-                                            _ => unreachable!(),
-                                        }
+                        if include_regioned {
+                            for &regions in &region_counts {
+                                for &layout in &layouts {
+                                    if regions == 1 && layout == Layout::Asym {
+                                        continue;
+                                    }
+                                    macro_rules! go {
+                                        ($r:literal) => {
+                                            run_regioned_candidates::<$r>(
+                                                csv,
+                                                pool,
+                                                mix,
+                                                util_peak,
+                                                rep,
+                                                seed,
+                                                k,
+                                                &requests,
+                                                region_bytes,
+                                                committed,
+                                                layout,
+                                                include_depot,
+                                            )
+                                        };
+                                    }
+                                    match regions {
+                                        1 => go!(1),
+                                        2 => go!(2),
+                                        4 => go!(4),
+                                        8 => go!(8),
+                                        16 => go!(16),
+                                        _ => unreachable!(),
                                     }
                                 }
                             }
