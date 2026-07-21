@@ -5,6 +5,14 @@ The generic fragmentation plotter treats every wrapper as a separate facet. That
 works mechanically, but regioned runs have many wrapper labels. This plotter
 instead parses `regioned-r<R>-<layout>[+depot]` and draws region-count curves
 against the matching `bare` / `depot-*` baselines.
+
+Alongside the per-(request, target-fill) figures it emits two summaries that
+mirror the non-regioned plotter, pooling across region counts and target fills:
+
+* `summary_capacity_{free,pool}.{svg,pdf}`: median usable capacity by request,
+  one line per wrapper variant, faceted by mix and pool.
+* `summary_lower_tail.{svg,pdf}`: p10-p25 lower-tail bar plus median marker for
+  the large (256-frame and huge) requests, per wrapper variant.
 """
 import csv
 import os
@@ -34,6 +42,13 @@ NUM = (
 )
 
 MIX_ORDER = ["base", "multi", "kernel", "huge", "huge-heavy"]
+MIX_COLOR = {
+    "base": "#4c78a8",
+    "multi": "#72b7b2",
+    "kernel": "#f58518",
+    "huge": "#54a24b",
+    "huge-heavy": "#b279a2",
+}
 LAYOUT_ORDER = ["equal", "asym"]
 REQUEST_ORDER = {"base": 0, "huge": 1}
 
@@ -482,6 +497,303 @@ def metric_label(metric):
     return metric
 
 
+def family_variants(rows):
+    """Ordered (eq-filter, label, color, linestyle) per wrapper variant present.
+
+    Baselines are matched on `_family` alone; regioned variants are matched on
+    layout and depot presence, pooling across region count. The eq-filter feeds
+    straight into `distribution`.
+    """
+    families = {r.get("_family") for r in rows}
+    variants = []
+    for family in ("bare", "depot"):
+        if family in families:
+            label, color, ls = BASELINE_STYLE[family]
+            variants.append(({"_family": family}, label, color, ls))
+    present = {
+        (bool(r.get("_has_depot")), r.get("_layout"))
+        for r in rows
+        if r.get("_family") == "regioned"
+    }
+    for has_depot in (False, True):
+        for layout in LAYOUT_ORDER:
+            if (has_depot, layout) in present:
+                label, color, ls = REGIONED_STYLE[(has_depot, layout)]
+                variants.append((
+                    {
+                        "_family": "regioned",
+                        "_has_depot": has_depot,
+                        "_layout": layout,
+                    },
+                    label,
+                    color,
+                    ls,
+                ))
+    return variants
+
+
+def request_capacity_summary(rows, metric, out):
+    """Median metric by request, one line per wrapper variant.
+
+    Pools across region counts and target fills to give a single overview per
+    (mix, pool) facet. Mirrors the non-regioned `summary_request_capacity`
+    figure, with the region-count axis collapsed into one band per variant (the
+    per-region detail lives in the `capacity_by_regions` figures).
+    """
+    subset = [
+        r for r in rows
+        if r.get("alloc") == "summary" and r.get(metric) is not None
+    ]
+    if not subset:
+        print(f"skip {out} - no rows")
+        return
+
+    variants = family_variants(subset)
+    mixes = distinct(subset, "mix", MIX_ORDER)
+    pools = distinct(subset, "pool_frames")
+    requests = request_keys(subset)
+    xs = list(range(len(requests)))
+    labels = [request_label(r) for r in requests]
+    seen_statuses = set()
+    y_values = []
+
+    fig, axes = plt.subplots(
+        len(mixes),
+        len(pools),
+        figsize=(4.6 * len(pools) + 1.0, 2.9 * len(mixes) + 0.8),
+        squeeze=False,
+        sharex=True,
+        sharey=True,
+    )
+    handles = []
+    handle_labels = []
+    for ri, mix in enumerate(mixes):
+        for ci, pool in enumerate(pools):
+            ax = axes[ri][ci]
+            for eq, label, color, ls in variants:
+                medians = []
+                low = []
+                high = []
+                statuses = []
+                for request in requests:
+                    kind, frames = request
+                    vals, q25, q50, q75, status = distribution(
+                        subset,
+                        metric,
+                        request_kind=kind,
+                        request_frames=float(frames),
+                        mix=mix,
+                        pool_frames=pool,
+                        **eq,
+                    )
+                    medians.append(q50)
+                    low.append(None if q25 is None or q50 is None else q50 - q25)
+                    high.append(None if q75 is None or q50 is None else q75 - q50)
+                    statuses.append(status)
+                    if q50 is not None:
+                        y_values.extend(v for v in (q25, q50, q75) if v is not None)
+                        if status:
+                            seen_statuses.add(status)
+                valid = [
+                    (x, y, lo, hi, st)
+                    for x, y, lo, hi, st
+                    in zip(xs, medians, low, high, statuses)
+                    if y is not None
+                ]
+                if not valid:
+                    continue
+                vx, vy, vlo, vhi, vstatus = zip(*valid)
+                line = ax.errorbar(
+                    vx,
+                    vy,
+                    yerr=[vlo, vhi],
+                    marker=None,
+                    lw=1.3,
+                    capsize=2.5,
+                    color=color,
+                    ls=ls,
+                    label=label,
+                )
+                if ri == 0 and ci == 0:
+                    handles.append(line)
+                    handle_labels.append(label)
+                for x, y, status in zip(vx, vy, vstatus):
+                    ax.scatter(
+                        [x],
+                        [y],
+                        marker=status_marker(status),
+                        s=26,
+                        facecolors="white",
+                        edgecolors=color,
+                        linewidths=1.0,
+                        zorder=4,
+                    )
+            ax.grid(True, axis="y", ls=":", lw=0.5, alpha=0.6)
+            ax.set_xticks(xs)
+            ax.set_xticklabels(labels, rotation=35, ha="right")
+            if ri == len(mixes) - 1:
+                ax.set_xlabel("request")
+            if ci == 0:
+                ax.set_ylabel(f"{mix} mix\n{metric_label(metric)}")
+            if ri == 0:
+                ax.set_title(f"pool {int(pool)} frames", fontsize=9)
+
+    set_capacity_ylim(axes, metric, y_values)
+    if handles:
+        fig.legend(
+            handles,
+            handle_labels,
+            loc="upper center",
+            ncol=min(3, len(handle_labels)),
+            fontsize=8,
+            frameon=False,
+            bbox_to_anchor=(0.5, 1.02),
+        )
+    status_handles = status_legend_handles(seen_statuses)
+    if status_handles:
+        fig.legend(
+            status_handles,
+            [h.get_label() for h in status_handles],
+            loc="upper right",
+            fontsize=7,
+            frameon=False,
+            bbox_to_anchor=(1.0, 1.02),
+        )
+    fig.suptitle(
+        f"Request-size capacity summary - {metric_label(metric)}, "
+        "pooled over region counts and target fills",
+        fontsize=11,
+        y=1.08 if handles else 0.98,
+    )
+    finish(fig, out)
+
+
+def capacity_lower_tail(rows, out):
+    """p10-p25 lower-tail bar and median marker per wrapper variant.
+
+    Large requests only (256-frame base and huge), pooled across region counts
+    and target fills. Mirrors the non-regioned `large_request_lower_tail`
+    figure; the lower tail is where regioning most often loses capacity.
+    """
+    subset = [
+        r for r in rows
+        if r.get("alloc") == "summary" and r.get("usable_pct_free") is not None
+    ]
+    if not subset:
+        print(f"skip {out} - no rows")
+        return
+
+    variants = family_variants(subset)
+    available = set(request_keys(subset))
+    requests = [r for r in (("base", 256), ("huge", 512)) if r in available]
+    if not requests:
+        print(f"skip {out} - no large requests")
+        return
+
+    pools = distinct(subset, "pool_frames")
+    mixes = distinct(subset, "mix", MIX_ORDER)
+    xs = list(range(len(variants)))
+    offsets = {
+        mix: (i - (len(mixes) - 1) / 2.0) * 0.16
+        for i, mix in enumerate(mixes)
+    }
+    seen_statuses = set()
+
+    fig, axes = plt.subplots(
+        len(pools),
+        len(requests),
+        figsize=(3.4 * len(requests) + 1.4, 2.8 * len(pools) + 0.8),
+        squeeze=False,
+        sharex=True,
+        sharey=True,
+    )
+    for ri, pool in enumerate(pools):
+        for ci, request in enumerate(requests):
+            ax = axes[ri][ci]
+            kind, frames = request
+            for mix in mixes:
+                first = True
+                for xi, (eq, label, _color, _ls) in enumerate(variants):
+                    vals, _q25, q50, _q75, status = distribution(
+                        subset,
+                        "usable_pct_free",
+                        request_kind=kind,
+                        request_frames=float(frames),
+                        mix=mix,
+                        pool_frames=pool,
+                        **eq,
+                    )
+                    p10 = quantile(vals, 0.10)
+                    p25 = quantile(vals, 0.25)
+                    if p10 is None or p25 is None or q50 is None:
+                        continue
+                    if status:
+                        seen_statuses.add(status)
+                    x = xi + offsets[mix]
+                    color = MIX_COLOR.get(mix, "#888888")
+                    ax.vlines(x, p10, p25, color=color, lw=3.0, alpha=0.75)
+                    ax.scatter(
+                        [x],
+                        [q50],
+                        marker="o",
+                        s=22,
+                        facecolors="white",
+                        edgecolors=color,
+                        linewidths=1.0,
+                        label=mix if ri == 0 and ci == 0 and first else None,
+                    )
+                    ax.scatter(
+                        [x],
+                        [q50],
+                        marker=status_marker(status),
+                        s=26,
+                        facecolors="none",
+                        edgecolors=color,
+                        linewidths=1.0,
+                    )
+                    first = False
+            ax.grid(True, axis="y", ls=":", lw=0.5, alpha=0.6)
+            ax.set_ylim(-2, 103)
+            ax.set_xticks(xs)
+            ax.set_xticklabels(
+                [label for _eq, label, _c, _l in variants],
+                rotation=35,
+                ha="right",
+                fontsize=7,
+            )
+            if ri == len(pools) - 1:
+                ax.set_xlabel("wrapper variant")
+            if ci == 0:
+                ax.set_ylabel(f"pool {int(pool)}\nusable/free (%)")
+            if ri == 0:
+                ax.set_title(request_title(request), fontsize=9)
+    handles, labels = axes[0][0].get_legend_handles_labels()
+    if handles:
+        axes[0][0].legend(
+            handles,
+            labels,
+            title="mix",
+            fontsize=8,
+            title_fontsize=8,
+            frameon=False,
+        )
+    status_handles = status_legend_handles(seen_statuses)
+    if status_handles:
+        fig.legend(
+            status_handles,
+            [h.get_label() for h in status_handles],
+            loc="upper right",
+            fontsize=7,
+            frameon=False,
+        )
+    fig.suptitle(
+        "Large-request lower tail: p10-p25 bar, median marker "
+        "(pooled over region counts and target fills)",
+        fontsize=11,
+    )
+    finish(fig, out)
+
+
 def health_overview(rows, request, util, out):
     kind, frames = request
     subset = [
@@ -619,6 +931,11 @@ def main():
     outdir = Path(sys.argv[2] if len(sys.argv) > 2 else "figures/fragmentation_sweep_regioned")
     outdir.mkdir(parents=True, exist_ok=True)
     rows = load(src)
+
+    request_capacity_summary(rows, "usable_pct_free", outdir / "summary_capacity_free")
+    request_capacity_summary(rows, "usable_pct_pool", outdir / "summary_capacity_pool")
+    capacity_lower_tail(rows, outdir / "summary_lower_tail")
+
     for request in request_keys(rows):
         for util in distinct(rows, "util_peak_pct"):
             req = request_label(request)
