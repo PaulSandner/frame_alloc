@@ -111,7 +111,7 @@ PERF_METRICS = [
     ("huge alloc p99", "huge alloc", "p99_ns", "ns", False, True),
     ("base free p99", "base free", "p99_ns", "ns", False, True),
     ("successful throughput", "multi alloc", "success_mops",
-     "million ops/s", True, False),
+     "million ops/s", True, True),
 ]
 
 HEALTH_METRICS = [
