@@ -96,6 +96,21 @@ PERF_METRICS = [
      "million ops/s", True, False),
 ]
 
+# Pure mixes exercise a single size class, so every cross-class panel in the
+# standard comparison is empty. Keep only the mix's own alloc/free latency plus
+# the workload throughput (identical across classes, read off the alloc row).
+PURE_MIXES = ("base", "multi", "huge")
+
+
+def pure_mix_metrics(mix):
+    return [
+        (f"{mix} alloc p99", f"{mix} alloc", "p99_ns", "ns", False, True),
+        (f"{mix} free p99", f"{mix} free", "p99_ns", "ns", False, True),
+        ("successful throughput", f"{mix} alloc", "success_mops",
+         "million ops/s", True, False),
+    ]
+
+
 FLOW_METRICS = [
     ("base free p99", "base free", "p99_ns", "ns", False, True),
     ("base free p99.9", "base free", "p999_ns", "ns", False, True),
@@ -674,6 +689,23 @@ def tag_for(rows, machines, machine, mix, cross, flow, util):
     return "_".join(parts)
 
 
+def context_tag(rows, machines, machine, cross, flow, util, prefix):
+    """Same distinguishing suffixes as tag_for, but mix-agnostic.
+
+    Used for figures that span several mixes at one operating point.
+    """
+    parts = [prefix]
+    if len(distinct(rows, "cross_cpu")) > 1:
+        parts.append(f"c{safe_num(cross)}")
+    if len(distinct(rows, "flow")) > 1:
+        parts.append(flow)
+    if len(distinct(rows, "util_peak_pct")) > 1:
+        parts.append(f"u{safe_num(util)}")
+    if len(machines) > 1:
+        parts.append(str(machine))
+    return "_".join(parts)
+
+
 def pin(machine, mix, cross, flow, util, pool=None, thread=None, cls=None):
     out = dict(machine=machine, mix=mix, cross_cpu=cross, flow=flow,
                util_peak_pct=util)
@@ -779,6 +811,107 @@ def fig_candidate_comparison(rows, machine, mix, cross, flow, util, out,
         f"Regioned-wrapper performance{scope} ({machine}, mix={mix}, "
         f"cross={fmt_num(cross)}%, flow={flow}, target fill={fmt_num(util)}%). "
         + legend_note,
+        fontsize=10,
+    )
+    finish(fig, out)
+
+
+def fig_pure_mix_comparison(rows, machine, cross, flow, util, out, *,
+                            mixes=PURE_MIXES, stat="p99"):
+    """One combined performance figure for the pure, single-class mixes.
+
+    Each pure mix touches only its own size class, so the cross-class panels in
+    the standard comparison are blank. With a single pool size the pool axis
+    collapses, freeing the column axis to carry the pure mixes side by side:
+    rows are alloc p99, free p99, and successful throughput; each column is a
+    mix and draws only that mix's own class. `stat="tail"` shades the
+    p50..p999 spread behind each latency line.
+    """
+    tail = stat == "tail"
+    categories = [
+        ("alloc p99", "alloc", "p99_ns", "ns", True),
+        ("free p99", "free", "p99_ns", "ns", True),
+        ("successful throughput", "alloc", "success_mops",
+         "million ops/s", False),
+    ]
+    cols = []
+    for mix in mixes:
+        pools = context_pools(rows, machine, mix, cross, flow, util)
+        threads = context_threads(rows, machine, mix, cross, flow, util)
+        wrappers = candidate_wrappers(rows, machine=machine, mix=mix,
+                                      cross_cpu=cross, flow=flow,
+                                      util_peak_pct=util)
+        if pools and threads and wrappers:
+            cols.append((mix, pools[0], threads, wrappers))
+    if not cols:
+        print(f"skip {out} - no data")
+        return
+    fig, axes = plt.subplots(len(categories), len(cols),
+                             figsize=(3.55 * len(cols) + 1.0,
+                                      2.45 * len(categories) + 0.7),
+                             squeeze=False, sharex="col")
+    for ri, (label, suffix, metric, unit, logy) in enumerate(categories):
+        band = tail and unit == "ns"
+        for ci, (mix, pool, threads, wrappers) in enumerate(cols):
+            ax = axes[ri][ci]
+            xs = range(len(threads))
+            cls = f"{mix} {suffix}"
+            had_positive = False
+            for wrapper in wrappers:
+                cell_pin = dict(
+                    alloc="summary", wrapper=wrapper,
+                    **pin(machine, mix, cross, flow, util, pool, cls=cls))
+                cells = [
+                    graded_cell(rows, metric, threads=thread, **cell_pin)
+                    for thread in threads
+                ]
+                had_positive |= any(c[1] == c[1] and c[1] > 0 for c in cells)
+                if band:
+                    lo = [
+                        graded_cell(rows, "p50_ns", threads=thread,
+                                    **cell_pin)[1]
+                        for thread in threads
+                    ]
+                    hi = [
+                        graded_cell(rows, "p999_ns", threads=thread,
+                                    **cell_pin)[1]
+                        for thread in threads
+                    ]
+                    ax.fill_between(list(xs), lo, hi,
+                                    color=candidate_color(wrapper), alpha=0.13,
+                                    lw=0, zorder=1)
+                plot_graded(ax, xs, cells, candidate_color(wrapper),
+                            ls=candidate_line(wrapper),
+                            label=candidate_label(wrapper),
+                            show_spread=not band)
+            if logy and had_positive:
+                ax.set_yscale("log")
+            cat_axis(ax, [int(t) for t in threads])
+            if ri == 0:
+                ax.set_title(f"mix: {mix}", fontsize=9)
+            if ri == len(categories) - 1:
+                ax.set_xlabel("threads")
+            if ci == 0:
+                unit_note = f"{unit}, log" if logy else unit
+                ax.set_ylabel(f"{label}\n{unit_note}", fontsize=8)
+    handles, _ = axes[0][0].get_legend_handles_labels()
+    extra = grade_proxies()
+    if tail:
+        extra = [plt.Rectangle((0, 0), 1, 1, facecolor="#888", alpha=0.3,
+                               edgecolor="none", label="p50-p999 spread")]
+    axes[0][0].legend(handles=handles + extra, fontsize=5.6,
+                      frameon=False, ncol=2)
+    legend_note = (
+        "Line = p99; shaded band = p50 (typical) to p999 (deep tail)."
+        if tail else
+        "Solid = comparison-grade; dashed/open = low-confidence; x = "
+        "saturated; triangle = measured but unavailable metric."
+    )
+    fig.suptitle(
+        f"Regioned-wrapper performance, pure mixes ({machine}, "
+        f"cross={fmt_num(cross)}%, flow={flow}, target fill={fmt_num(util)}%, "
+        f"pool={int(cols[0][1])} frames). Each column shows only its own size "
+        f"class. " + legend_note,
         fontsize=10,
     )
     finish(fig, out)

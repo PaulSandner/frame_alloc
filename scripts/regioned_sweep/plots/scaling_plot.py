@@ -23,9 +23,10 @@ import sys
 from pathlib import Path
 
 from common import (
-    context_pools, distinct, fig_candidate_comparison,
-    fig_relative_region_map, fig_winner_map, fig_workload_health, load,
-    operating_points, prepare_output_dir, safe_num, tag_for,
+    PERF_METRICS, PURE_MIXES, context_pools, context_tag, distinct,
+    fig_candidate_comparison, fig_pure_mix_comparison, fig_relative_region_map,
+    fig_winner_map, fig_workload_health, load, operating_points,
+    prepare_output_dir, pure_mix_metrics, safe_num, tag_for,
 )
 
 
@@ -48,18 +49,33 @@ def main():
         sys.exit(f"no rows found in {src}")
     machines = distinct(rows, "machine")
     for machine in machines:
+        pure_done = set()
         for mix, cross, flow, util in operating_points(rows, machine):
             tag = tag_for(rows, machines, machine, mix, cross, flow, util)
-            fig_candidate_comparison(rows, machine, mix, cross, flow, util,
-                                     out["performance"] / tag)
+            is_pure = mix in PURE_MIXES
+            # Pure mixes have data only in their own size class; restrict every
+            # class-keyed figure to that class instead of drawing empty rows.
+            metrics = pure_mix_metrics(mix) if is_pure else PERF_METRICS
+            if is_pure:
+                key = (cross, flow, util)
+                if key not in pure_done:
+                    pure_done.add(key)
+                    ctag = context_tag(rows, machines, machine, cross, flow,
+                                       util, "pure_mixes")
+                    fig_pure_mix_comparison(rows, machine, cross, flow, util,
+                                            out["performance"] / ctag)
+            else:
+                fig_candidate_comparison(rows, machine, mix, cross, flow, util,
+                                         out["performance"] / tag)
             fig_winner_map(rows, machine, mix, cross, flow, util,
-                           out["winner_map"] / tag)
+                           out["winner_map"] / tag, metrics=metrics)
             fig_workload_health(rows, machine, mix, cross, flow, util,
                                 out["workload_health"] / tag)
             for pool in context_pools(rows, machine, mix, cross, flow, util):
                 fig_relative_region_map(
                     rows, machine, mix, cross, flow, util, pool,
-                    out["region_scaling"] / f"{tag}_p{safe_num(pool)}")
+                    out["region_scaling"] / f"{tag}_p{safe_num(pool)}",
+                    metrics=metrics)
 
 
 if __name__ == "__main__":
