@@ -22,7 +22,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from common import (CAP, DCAP, MIN_OPERATION_SUCCESS_PCT,
+from common import (CAP, DCAP, MAX_TARGET_FILL_ERROR_PP,
+                    MIN_OPERATION_SUCCESS_PCT,
                     TIER_COLOR, cellval, cycle_styles, distinct, finish,
                     grade_proxies, graded_cell, graded_relative_cell, load,
                     machine_threads, mark_relative_excluded_cell, plot_graded,
@@ -103,23 +104,34 @@ def fig_handoff_sensitivity(rows, out, machine):
 
 
 def fig_workload_health(rows, out, machine):
-    """Validate achieved handoff and progress over the complete handoff axis."""
+    """Validate achieved handoff, fill, and progress over the handoff axis."""
     pools = distinct(rows, "pool_frames")
     flow_values = flows(rows)
     threads = machine_threads(rows, machine)
     tstyle = cycle_styles(threads)
     columns = [(flow, pool) for flow in flow_values for pool in pools]
+    util_target = next(
+        (float(t) for t in
+         distinct([r for r in rows if r.get("machine") == machine],
+                  "util_peak_pct")), None)
     metrics = [
-        ("achieved handoff", "handoff_actual_pct", True),
-        ("successful operations", "operation_success_pct", False),
+        ("achieved handoff", "handoff_actual_pct", "diagonal"),
+        ("achieved mean fill", "mean_fill_pct", "fill"),
+        ("successful operations", "operation_success_pct", "threshold"),
     ]
     fig, axes = plt.subplots(len(metrics), len(columns),
                              figsize=(3.55 * len(columns), 2.8 * len(metrics)),
                              squeeze=False)
-    for ri, (label, metric, diagonal) in enumerate(metrics):
+    for ri, (label, metric, kind) in enumerate(metrics):
         for ci, (flow, pool) in enumerate(columns):
             ax = axes[ri][ci]
             hs = handoffs(rows, flow)
+            # Shade the +/- tolerance acceptance band the performance gate
+            # enforces, so a line leaving it visibly explains the drop.
+            if kind == "fill" and util_target is not None:
+                ax.axhspan(util_target - MAX_TARGET_FILL_ERROR_PP,
+                           util_target + MAX_TARGET_FILL_ERROR_PP,
+                           color="#2ca02c", alpha=0.10, lw=0)
             for tier, wrapper, color in TIERS:
                 for thread in threads:
                     ys = [
@@ -133,8 +145,11 @@ def fig_workload_health(rows, out, machine):
                     ]
                     ax.plot(hs, ys, marker="o", ms=3, color=color,
                             ls=tstyle[thread], label=f"{tier} · t{int(thread)}")
-            if diagonal:
+            if kind == "diagonal":
                 ax.plot([0, 100], [0, 100], ls=":", color="#aa4444", lw=1)
+            elif kind == "fill":
+                if util_target is not None:
+                    ax.axhline(util_target, color="#aa4444", lw=0.8, ls=":")
             else:
                 ax.axhline(MIN_OPERATION_SUCCESS_PCT, color="#aa4444",
                            lw=0.8, ls=":")
@@ -148,7 +163,9 @@ def fig_workload_health(rows, out, machine):
                 ax.set_ylabel(f"{label} (%)", fontsize=9)
     axes[0][0].legend(fontsize=5.5, frameon=False, ncol=2)
     fig.suptitle(f"Cross-CPU workload health ({machine}); dotted = y=x "
-                 "handoff target / operation-success threshold", fontsize=10)
+                 "handoff target / fill target / operation-success threshold; "
+                 "green band = fill acceptance window "
+                 f"(+/-{MAX_TARGET_FILL_ERROR_PP:g} pp)", fontsize=10)
     finish(fig, out)
 
 
