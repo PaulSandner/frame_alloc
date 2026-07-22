@@ -14,8 +14,9 @@ streams, so a stats row and a nostats row with the same
 identical workload. Ratios are formed within a pass (bounding thermal drift),
 then the median and spread are taken across reps × passes × mix × cross.
 
-Writes a markdown table and a grouped bar figure into figures/stats_overhead/,
-and prints the table to stdout. Pure matplotlib + stdlib csv.
+Writes one markdown table and grouped bar figure per machine into
+figures/stats_overhead/, and prints every table to stdout. Pure matplotlib +
+stdlib csv.
 
     python3 scripts/selection_sweep/plots/stats_overhead.py \
         benches/data/stats_overhead/ figures/stats_overhead/
@@ -74,17 +75,19 @@ def cell_key(row):
             row["mix"], row["cross_cpu"], row["rep"])
 
 
-def paired_records(data):
+def paired_records(data, machine=None):
     """Yield paired (stats, nostats) rows sharing a cell key within one pass.
 
     Emits one record per (pass, cell, class): the throughput fields are keyed on
     TP_CLASS so throughput is not counted once per class."""
     machines = sorted({m for (m, _, _) in data})
     passes = sorted({p for (_, _, p) in data})
-    for machine in machines:
+    for current_machine in machines:
+        if machine is not None and current_machine != machine:
+            continue
         for pas in passes:
-            s = data.get((machine, "stats", pas))
-            n = data.get((machine, "nostats", pas))
+            s = data.get((current_machine, "stats", pas))
+            n = data.get((current_machine, "nostats", pas))
             if not s or not n:
                 continue
             nidx = {(cell_key(r), r["class"]): r for r in n}
@@ -92,16 +95,16 @@ def paired_records(data):
                 nr = nidx.get((cell_key(sr), sr["class"]))
                 if nr is None:
                     continue
-                yield machine, pas, sr, nr
+                yield current_machine, pas, sr, nr
 
 
-def analyse(data):
-    """Aggregate paired records into per-(candidate, threads) summaries."""
+def analyse(data, machine):
+    """Aggregate one machine's paired records by candidate and thread count."""
     # throughput[(cand, threads)] -> [overhead_pct ...]
     tp = {}
     # lat[(cand, threads, class)] -> {"p99": [...], "p999": [...]}
     lat = {}
-    for _machine, _pas, sr, nr in paired_records(data):
+    for _machine, _pas, sr, nr in paired_records(data, machine):
         cand = candidate(sr)
         threads = int(sr["threads"])
         cls = sr["class"]
@@ -210,15 +213,22 @@ def main():
     outdir = Path(sys.argv[2] if len(sys.argv) > 2 else "figures/stats_overhead")
     outdir.mkdir(parents=True, exist_ok=True)
     data = load(src)
-    tp, lat = analyse(data)
-    table = build_table(tp, lat)
-    summary = headline(tp)
-    print(summary)
-    print(table)
-    (outdir / "overhead_table.md").write_text(
-        f"# Stats-feature overhead A/B\n\n{summary}\n\n{table}\n")
-    print(f"wrote {outdir / 'overhead_table.md'}")
-    fig_overhead(tp, outdir / "overhead")
+    machines = sorted({machine for (machine, _, _) in data})
+    multiple_machines = len(machines) > 1
+    for machine in machines:
+        tp, lat = analyse(data, machine)
+        table = build_table(tp, lat)
+        summary = headline(tp)
+        suffix = f"_{machine}" if multiple_machines else ""
+        table_path = outdir / f"overhead_table{suffix}.md"
+
+        print(f"# {machine}")
+        print(summary)
+        print(table)
+        table_path.write_text(
+            f"# Stats-feature overhead A/B ({machine})\n\n{summary}\n\n{table}\n")
+        print(f"wrote {table_path}")
+        fig_overhead(tp, outdir / f"overhead{suffix}")
 
 
 if __name__ == "__main__":
