@@ -12,7 +12,7 @@ const SPURIOUS_OOM_RETRIES: usize = 8;
 
 /// Compile-time tuning of the two summary-scan gates.
 ///
-/// The production allocator uses [`DefaultGates`].
+/// By default, the allocator uses [`DefaultGates`].
 pub trait GateConfig {
     /// Minimum L1 words an order must have to be given a summary segment.
     const SUMMARY_MIN_L1_WORDS: usize;
