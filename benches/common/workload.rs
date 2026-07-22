@@ -1,7 +1,10 @@
 #![allow(dead_code)]
 
 use crate::harness::{CPU, CachePad, n, pin_to_core, xorshift};
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use core::sync::atomic::{
+    AtomicBool, AtomicUsize,
+    Ordering::{Acquire, Relaxed, Release},
+};
 use crossbeam_queue::SegQueue;
 use frame_alloc::{PageSize, PhysicalAllocator};
 use std::sync::{Barrier, Mutex, OnceLock};
@@ -535,6 +538,7 @@ fn worker<A: PhysicalAllocator + Sync>(
     deadline: &OnceLock<Option<Instant>>,
     probe: Option<&Probe<A>>,
     aborted: &AtomicBool,
+    issuing: &AtomicUsize,
 ) -> Samples {
     CPU.set(tid);
     if k.pin {
@@ -618,6 +622,10 @@ fn worker<A: PhysicalAllocator + Sync>(
     // Routing depends on the flow shape. Symmetric: any worker routes `cross_cpu_pct`%
     // to a random other CPU. Directional: only producers route, and only to a random
     // consumer; consumers always free locally.
+    //
+    // The occupancy controller is settled at routing time: a handoff discharges the
+    // routing thread's accumulator exactly like a local free, and the receiver frees
+    // the frame without a second discharge.
     let free_alloc = |al: Alloc,
                       s: &mut Samples,
                       route_rng: &mut u64,
@@ -652,6 +660,7 @@ fn worker<A: PhysicalAllocator + Sync>(
                 }
                 occ[tid].fetch_sub(al.frames, Relaxed);
                 occ[dst].fetch_add(al.frames, Relaxed);
+                occ_acc.discharge(al.frames);
                 inboxes[dst].push(al);
             }
             None => {
@@ -696,7 +705,7 @@ fn worker<A: PhysicalAllocator + Sync>(
                     break;
                 };
                 occ[tid].fetch_sub(al.frames, Relaxed);
-                occ_acc.discharge(al.frames);
+                // Occupancy was already discharged by the routing thread.
                 unsafe { a.deallocate_physical(al.ps, n(al.count), al.addr) };
                 drained += 1;
                 if drained & 0x3FF == 0 && deadline.is_some_and(|dl| Instant::now() >= dl) {
@@ -762,11 +771,11 @@ fn worker<A: PhysicalAllocator + Sync>(
             s.workload_iterations += 1;
         }
 
-        // Drain one inbound cross-CPU free.
-        let inbound = inboxes[tid].pop();
-        if let Some(al) = inbound {
+        // Drain inbound cross-CPU frees. Occupancy was already discharged by the
+        // routing threads, so frames sitting in the inbox are invisible to the
+        // controller.
+        while let Some(al) = inboxes[tid].pop() {
             occ[tid].fetch_sub(al.frames, Relaxed);
-            occ_acc.discharge(al.frames);
             let elapsed = if measuring && options.kind.records_latency() {
                 let t0 = Instant::now();
                 unsafe { a.deallocate_physical(al.ps, n(al.count), al.addr) };
@@ -960,6 +969,24 @@ fn worker<A: PhysicalAllocator + Sync>(
     }
 
     occ_acc.flush(); // publish live occupancy before the snapshot reads it
+
+    // Keep this worker's inbox serviced until every worker has stopped issuing..
+    if issuing.fetch_sub(1, Release) > 1 {
+        while issuing.load(Acquire) > 0 {
+            while let Some(al) = inboxes[tid].pop() {
+                occ[tid].fetch_sub(al.frames, Relaxed);
+                unsafe { a.deallocate_physical(al.ps, n(al.count), al.addr) };
+            }
+            std::hint::spin_loop();
+        }
+    }
+    // Final sweep: a router may have pushed between this worker's last pop and
+    // its own exit; after `issuing` reaches zero no further push can occur.
+    while let Some(al) = inboxes[tid].pop() {
+        occ[tid].fetch_sub(al.frames, Relaxed);
+        unsafe { a.deallocate_physical(al.ps, n(al.count), al.addr) };
+    }
+
     barrier.wait(); // #7 done issuing - allocations remain live for diagnostics
     barrier.wait(); // #8 diagnostics complete - discard allocation records
 
@@ -1011,6 +1038,7 @@ where
     let fill_samples = Mutex::new(Vec::new());
     let aborted = AtomicBool::new(false); // raised if any worker trips `budget`
     let deadline = OnceLock::new();
+    let issuing = AtomicUsize::new(n_threads);
 
     let (per_thread, wall, prefill_frames) = thread::scope(|scope| {
         let handles: Vec<_> = (0..n_threads)
@@ -1022,6 +1050,7 @@ where
                 let fill_samples = &fill_samples;
                 let aborted = &aborted;
                 let deadline = &deadline;
+                let issuing = &issuing;
                 scope.spawn(move || {
                     worker(
                         a,
@@ -1039,6 +1068,7 @@ where
                         deadline,
                         probe,
                         aborted,
+                        issuing,
                     )
                 })
             })
