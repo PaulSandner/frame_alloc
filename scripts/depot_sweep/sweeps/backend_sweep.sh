@@ -29,14 +29,24 @@ LABEL="depot_sweep backend sensitivity"
 PLOT_SCRIPT=backend_plot.py
 
 export DEP_BACKENDS="${DEP_BACKENDS:-summary,freelist,bitmap}"
-export DEP_POOLS="${DEP_POOLS:-16384,65536,262144,1048576}"
-export DEP_UTIL_PEAK="${DEP_UTIL_PEAK:-50,70}"
+export DEP_POOLS="${DEP_POOLS:-65536,1048576}"
+export DEP_UTIL_PEAK="${DEP_UTIL_PEAK:-70}"
 export DEP_CAPS="${DEP_CAPS:-128}"
 export DEP_DCAPS="${DEP_DCAPS:-512}"
 export DEP_MIX="${DEP_MIX:-kernel}"
 export DEP_FLOWS="${DEP_FLOWS:-directional}"
-export DEP_HANDOFF="${DEP_HANDOFF:-0,25}"
-KNOBS="backends=$DEP_BACKENDS pools=$DEP_POOLS util=$DEP_UTIL_PEAK"
+export DEP_HANDOFF="${DEP_HANDOFF:-25}"
+KNOBS="backends=$DEP_BACKENDS pools=$DEP_POOLS util=$DEP_UTIL_PEAK flow=$DEP_FLOWS handoff=$DEP_HANDOFF cap=$DEP_CAPS dcap=$DEP_DCAPS"
 
 source "$SCRIPT_DIR/_lib.sh"
+
+# Backend is the primary axis, so sample only the three contention regimes used
+# by the focused selection sweeps: uncontended, a quarter of the CPUs (one CCD
+# on Zen4), and the full machine.
+resolve_threads() {
+    python3 -c 'import os
+n=len(os.environ["BENCH_CPU_LIST"].split(","))
+print(",".join(str(t) for t in sorted({1, max(2, n // 4), n} if n > 1 else {1})))'
+}
+
 dep_dispatch "${1:-all}"

@@ -30,7 +30,7 @@ from common import (CAP, DCAP, TIER_COLOR, cat_axis, cellval, distinct, finish,
 
 BACKENDS = ("summary", "bitmap", "freelist")
 UTIL_REP = "70"
-THREAD_REP = 8.0
+THREAD_TARGET = 8.0
 
 TIERS = [
     ("bare", "bare", TIER_COLOR["bare"]),
@@ -53,6 +53,12 @@ def available_backends(rows):
     return [backend for backend in BACKENDS if backend in present]
 
 
+def representative_thread(rows, machine):
+    """Measured thread count nearest the eight-thread headline target."""
+    threads = machine_threads(rows, machine)
+    return min(threads, key=lambda thread: abs(thread - THREAD_TARGET))
+
+
 def fig_backend_sensitivity(rows, out, machine):
     """Headline: absolute cost and throughput over the actual backend axis.
 
@@ -61,6 +67,7 @@ def fig_backend_sensitivity(rows, out, machine):
     """
     backends = available_backends(rows)
     pools = distinct(rows, "pool_frames")
+    thread_rep = representative_thread(rows, machine)
     fig, axes = plt.subplots(len(METRICS), len(pools),
                              figsize=(3.15 * len(pools), 2.6 * len(METRICS)),
                              squeeze=False, sharex=True)
@@ -73,7 +80,7 @@ def fig_backend_sensitivity(rows, out, machine):
                 cells = [
                     graded_cell(
                         rows, metric, alloc=backend, wrapper=wrapper,
-                        pool_frames=pool, threads=THREAD_REP,
+                        pool_frames=pool, threads=thread_rep,
                         util_peak_pct=UTIL_REP, machine=machine,
                         **{"class": cls},
                     )
@@ -97,7 +104,7 @@ def fig_backend_sensitivity(rows, out, machine):
     axes[0][0].legend(handles=handles + grade_proxies(), fontsize=6,
                       frameon=False)
     fig.suptitle(f"Allocator-backend sensitivity ({machine}) at fill "
-                 f"{UTIL_REP}% and {int(THREAD_REP)} threads "
+                 f"{UTIL_REP}% and {int(thread_rep)} threads "
                  f"(cap={CAP}, dcap={DCAP})", fontsize=11)
     finish(fig, out)
 
