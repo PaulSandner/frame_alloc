@@ -10,11 +10,22 @@ use core::sync::atomic::{AtomicPtr, AtomicUsize};
 /// allocation that failed with a *spurious* `OutOfMemory` before giving up.
 const SPURIOUS_OOM_RETRIES: usize = 8;
 
-/// Minimum L1 words an order must have to be given a summary segment.
-const SUMMARY_MIN_L1_WORDS: usize = 128;
+/// Compile-time tuning of the two summary-scan gates.
+///
+/// The production allocator uses [`DefaultGates`].
+pub trait GateConfig {
+    /// Minimum L1 words an order must have to be given a summary segment.
+    const SUMMARY_MIN_L1_WORDS: usize;
+    /// Minimum summary words an order must have before the frontier cursor is used.
+    const CURSOR_MIN_SUMMARY_WORDS: usize;
+}
 
-/// Minimum summary words an order must have before the frontier cursor is used.
-const CURSOR_MIN_SUMMARY_WORDS: usize = 32;
+/// Default, production gate values.
+pub struct DefaultGates;
+impl GateConfig for DefaultGates {
+    const SUMMARY_MIN_L1_WORDS: usize = 128;
+    const CURSOR_MIN_SUMMARY_WORDS: usize = 32;
+}
 
 /// `ceil(total_frames / 2^k)` - number of blocks at order `k`. Overflow-safe.
 #[inline(always)]
@@ -31,12 +42,16 @@ const fn words_for_bits(bits: usize) -> usize {
 
 /// Compute the number of `usize` words needed for the bitmap. `summary_min_l1_words`
 /// is `G::SUMMARY_MIN_L1_WORDS` threaded in so layout matches the gate in effect.
-const fn alloc_bitmap_words_for(total_frames: usize, orders: usize) -> usize {
+const fn alloc_bitmap_words_for(
+    total_frames: usize,
+    orders: usize,
+    summary_min_l1_words: usize,
+) -> usize {
     let mut total = 0usize;
     let mut k = 0;
     while k < orders {
         let l1 = words_for_bits(blocks_at_order(total_frames, k));
-        let summary = if l1 >= SUMMARY_MIN_L1_WORDS {
+        let summary = if l1 >= summary_min_l1_words {
             words_for_bits(l1)
         } else {
             0
@@ -77,7 +92,7 @@ struct InitPlan {
 /// carved bitmap - and never reaches into the frames it hands out; so `P::create`
 /// is called exactly once, for the bitmap, and `P::destroy` is never needed (the
 /// bitmap is permanent).
-pub struct SummaryBuddyAllocator<const ORDERS: usize, P: Provenance> {
+pub struct SummaryBuddyAllocator<const ORDERS: usize, P: Provenance, G: GateConfig = DefaultGates> {
     base_frame: PageSize,
     /// Largest page size a caller may request. Caps the allocation size and,
     /// equivalently, the boundary `init` rounds `phys_base` down to.
@@ -106,10 +121,11 @@ pub struct SummaryBuddyAllocator<const ORDERS: usize, P: Provenance> {
     /// Written single-threaded at init; read for diagnostics. Stats-only.
     #[cfg(any(feature = "stats", test))]
     capacity_frames: AtomicUsize,
+    _gates: PhantomData<fn() -> G>,
     _provenance: PhantomData<fn() -> P>,
 }
 
-impl<const ORDERS: usize, P: Provenance> SummaryBuddyAllocator<ORDERS, P> {
+impl<const ORDERS: usize, P: Provenance, G: GateConfig> SummaryBuddyAllocator<ORDERS, P, G> {
     /// Create a new, empty allocator with the given base frame size.
     ///
     /// All runtime state is zeroed. Call `init` / `init_region` to finish
@@ -159,6 +175,7 @@ impl<const ORDERS: usize, P: Provenance> SummaryBuddyAllocator<ORDERS, P> {
             free_counts: [const { AtomicUsize::new(0) }; ORDERS],
             #[cfg(any(feature = "stats", test))]
             capacity_frames: AtomicUsize::new(0),
+            _gates: PhantomData,
             _provenance: PhantomData,
         }
     }
@@ -236,7 +253,7 @@ impl<const ORDERS: usize, P: Provenance> SummaryBuddyAllocator<ORDERS, P> {
             prev_end = r_end;
         }
 
-        let bitmap_words = alloc_bitmap_words_for(total_frames, ORDERS);
+        let bitmap_words = alloc_bitmap_words_for(total_frames, ORDERS, G::SUMMARY_MIN_L1_WORDS);
         let bitmap_bytes = bitmap_words * size_of::<usize>();
         let reserved = bitmap_bytes.div_ceil(frame_bytes);
         let required_bytes = reserved * frame_bytes;
@@ -298,7 +315,7 @@ impl<const ORDERS: usize, P: Provenance> SummaryBuddyAllocator<ORDERS, P> {
         for k in 0..ORDERS {
             self.summary_word_offsets[k].store(off, Relaxed);
             let l1_words = self.bitmap_lens[k].load(Relaxed);
-            let words = if l1_words >= SUMMARY_MIN_L1_WORDS {
+            let words = if l1_words >= G::SUMMARY_MIN_L1_WORDS {
                 words_for_bits(l1_words)
             } else {
                 0
@@ -308,7 +325,7 @@ impl<const ORDERS: usize, P: Provenance> SummaryBuddyAllocator<ORDERS, P> {
         }
         debug_assert_eq!(
             off,
-            alloc_bitmap_words_for(total_frames, ORDERS),
+            alloc_bitmap_words_for(total_frames, ORDERS, G::SUMMARY_MIN_L1_WORDS),
             "bitmap layout size mismatch"
         );
 
@@ -461,7 +478,7 @@ impl<const ORDERS: usize, P: Provenance> SummaryBuddyAllocator<ORDERS, P> {
             // Fast path: Summary scan.
             if n_sum != 0 {
                 let sum_off = self.summary_word_offsets[k].load(Relaxed);
-                let use_cursor = n_sum >= CURSOR_MIN_SUMMARY_WORDS;
+                let use_cursor = n_sum >= G::CURSOR_MIN_SUMMARY_WORDS;
                 let cur = if use_cursor {
                     self.summary_cursor[k].load(Relaxed)
                 } else {
@@ -804,7 +821,7 @@ impl<const ORDERS: usize, P: Provenance> SummaryBuddyAllocator<ORDERS, P> {
         if total == 0 {
             return 0;
         }
-        let bitmap_words = alloc_bitmap_words_for(total, ORDERS);
+        let bitmap_words = alloc_bitmap_words_for(total, ORDERS, G::SUMMARY_MIN_L1_WORDS);
         let bitmap_bytes = bitmap_words * size_of::<usize>();
         bitmap_bytes.div_ceil(self.base_frame.bytes())
     }
@@ -905,7 +922,7 @@ impl<const ORDERS: usize, P: Provenance> SummaryBuddyAllocator<ORDERS, P> {
         }
 
         // The free total can never exceed the allocatable (non-bitmap) capacity.
-        let bitmap_words = alloc_bitmap_words_for(total_frames, ORDERS);
+        let bitmap_words = alloc_bitmap_words_for(total_frames, ORDERS, G::SUMMARY_MIN_L1_WORDS);
         let reserved = (bitmap_words * size_of::<usize>()).div_ceil(base_bytes);
         let free: usize = blocks.iter().map(|&(s, e)| e - s).sum();
         let allocatable = (total_frames - reserved) * base_bytes;
@@ -1003,7 +1020,9 @@ impl<const ORDERS: usize, P: Provenance> SummaryBuddyAllocator<ORDERS, P> {
     }
 }
 
-unsafe impl<const ORDERS: usize, P: Provenance> RegionInit for SummaryBuddyAllocator<ORDERS, P> {
+unsafe impl<const ORDERS: usize, P: Provenance, G: GateConfig> RegionInit
+    for SummaryBuddyAllocator<ORDERS, P, G>
+{
     unsafe fn try_init(
         &self,
         phys_base: usize,
@@ -1022,8 +1041,8 @@ unsafe impl<const ORDERS: usize, P: Provenance> RegionInit for SummaryBuddyAlloc
     }
 }
 
-unsafe impl<const ORDERS: usize, P: Provenance> PhysicalAllocator
-    for SummaryBuddyAllocator<ORDERS, P>
+unsafe impl<const ORDERS: usize, P: Provenance, G: GateConfig> PhysicalAllocator
+    for SummaryBuddyAllocator<ORDERS, P, G>
 {
     #[inline]
     fn allocate_physical(&self, ps: PageSize, count: NonZeroUsize) -> Result<usize, AllocError> {
@@ -1037,8 +1056,8 @@ unsafe impl<const ORDERS: usize, P: Provenance> PhysicalAllocator
 }
 
 #[cfg(any(feature = "stats", test))]
-impl<const ORDERS: usize, P: Provenance> crate::AllocatorStats
-    for SummaryBuddyAllocator<ORDERS, P>
+impl<const ORDERS: usize, P: Provenance, G: GateConfig> crate::AllocatorStats
+    for SummaryBuddyAllocator<ORDERS, P, G>
 {
     fn total_bytes(&self) -> usize {
         self.capacity_frames.load(Relaxed) * self.base_frame.bytes()

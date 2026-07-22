@@ -35,7 +35,7 @@ pub use allocator::InitError;
 pub use allocator::PhysRange;
 pub use allocator::PhysicalAllocator;
 pub use allocator::RegionInit;
-pub use implementations::summary_buddy::SummaryBuddyAllocator;
+pub use implementations::summary_buddy::{DefaultGates, GateConfig, SummaryBuddyAllocator};
 pub use implementations::wrappers::depot::DepotAllocator;
 pub use implementations::wrappers::regioned::RegionedAllocator;
 pub use page_size::PageSize;
