@@ -20,6 +20,9 @@ Figures:
       Per-workload latency/throughput curves over threads.  Primitive mixes use
       only their active size class; realistic mixes show base/multi/huge class
       latencies plus throughput.
+  performance/<mix>_tail_<machine>
+      Same panels with the p50..p999 spread shaded behind the p99 line
+      (exposes the tail p99 hides).
   performance/realistic_comparison_<machine>
       kernel vs huge-heavy over threads; colour = tier, line style = workload.
   scaling/<mix>_speedup_map_<machine>
@@ -55,6 +58,9 @@ from common import (
 FLOW = "directional"
 HANDOFF = 50.0
 ALLOC = "summary"
+# Tier-comparison figures pin each tier at its own best cap: mag alone needs the
+# deeper magazine (c256), the depot keeps the shipping c128-d512.
+MAG_CAP = "256"
 
 MIX_ORDER = ("base", "multi", "kernel", "huge", "huge-heavy")
 PRIMITIVE_MIXES = ("base", "multi", "huge")
@@ -63,7 +69,7 @@ CAP_VALS = ("64", "128", "512")
 
 TIERS = (
     ("bare", "bare", TIER_COLOR["bare"]),
-    ("mag", f"mag-c{CAP}", TIER_COLOR["mag"]),
+    ("mag", f"mag-c{MAG_CAP}", TIER_COLOR["mag"]),
     ("depot", f"depot-c{CAP}-d{DCAP}", TIER_COLOR["depot"]),
 )
 ALL_TIERS = TIERS
@@ -231,12 +237,17 @@ def percent_cmap():
     return cmap
 
 
-def fig_mix_performance(rows, machine, mix, out):
+def fig_mix_performance(rows, machine, mix, out, tail=False):
     """Per-workload performance over threads.
 
     Pure primitives intentionally use only their active class.  A base-only run
     has no meaningful "multi latency"; plotting those blank classes beside the
     active one would make a primitive control look like a realistic mix.
+
+    With `tail=True` each latency panel shades the p50..p999 spread behind the
+    p99 line (as in selection_sweep's tail figures): p50 shows the cache-hit
+    floor, p999 the rare refill/flush stalls that p99 alone hides.  The
+    throughput row is unchanged.
     """
     pools = mix_pools(rows, machine, mix)
     threads = mix_threads(rows, machine, mix)
@@ -252,21 +263,26 @@ def fig_mix_performance(rows, machine, mix, out):
                                       2.35 * len(metrics) + 0.5),
                              squeeze=False, sharex=True)
     for ri, (label, cls, metric, _, _, unit, logy) in enumerate(metrics):
+        band = tail and unit == "ns"
         for ci, pool in enumerate(pools):
             ax = axes[ri][ci]
             has_positive = False
             for tier, wrapper, color in TIERS:
-                cells = [
-                    graded_cell(
-                        rows, metric, alloc=ALLOC, wrapper=wrapper,
-                        pool_frames=pool, threads=thread, mix=mix, flow=FLOW,
-                        handoff_pct=HANDOFF, machine=machine, **{"class": cls},
-                    )
-                    for thread in threads
-                ]
+                eq = dict(alloc=ALLOC, wrapper=wrapper, pool_frames=pool,
+                          mix=mix, flow=FLOW, handoff_pct=HANDOFF,
+                          machine=machine, **{"class": cls})
+                cells = [graded_cell(rows, metric, threads=thread, **eq)
+                         for thread in threads]
                 has_positive |= any(c[1] == c[1] and c[1] > 0 for c in cells)
+                if band:
+                    lo = [graded_cell(rows, "p50_ns", threads=thread, **eq)[1]
+                          for thread in threads]
+                    hi = [graded_cell(rows, "p999_ns", threads=thread, **eq)[1]
+                          for thread in threads]
+                    ax.fill_between(list(xs), lo, hi, color=color,
+                                    alpha=0.13, lw=0, zorder=1)
                 plot_graded(ax, xs, cells, color, label=tier,
-                            show_spread=True)
+                            show_spread=not band)
             if logy and has_positive:
                 ax.set_yscale("log")
             cat_axis(ax, [int(t) for t in threads])
@@ -277,10 +293,21 @@ def fig_mix_performance(rows, machine, mix, out):
             if ci == 0:
                 suffix = ", log" if logy else ""
                 ax.set_ylabel(f"{label}\n{unit}{suffix}", fontsize=8)
-    grade_legend(axes[0][0], fontsize=6)
+    if tail:
+        handles, _ = axes[0][0].get_legend_handles_labels()
+        spread = plt.Rectangle((0, 0), 1, 1, facecolor="#888", alpha=0.3,
+                               edgecolor="none", label="p50-p999 spread")
+        axes[0][0].legend(handles=handles + [spread], fontsize=6,
+                          frameon=False)
+    else:
+        grade_legend(axes[0][0], fontsize=6)
     kind = "Primitive" if mix in PRIMITIVE_MIXES else "Realistic"
-    fig.suptitle(f"{kind} workload performance: {mix} ({machine}); "
-                 f"cap={CAP}, dcap={DCAP}, {FLOW}, handoff={HANDOFF:g}%",
+    legend_note = ("line = p99, shaded band = p50 (typical) to p999 "
+                   "(deep tail); " if tail else "")
+    fig.suptitle(f"{kind} workload {'latency tail' if tail else 'performance'}: "
+                 f"{mix} ({machine}); {legend_note}"
+                 f"mag c{MAG_CAP}, depot c{CAP}-d{DCAP}, {FLOW}, "
+                 f"handoff={HANDOFF:g}%",
                  fontsize=11)
     finish(fig, out)
 
@@ -334,7 +361,8 @@ def fig_realistic_comparison(rows, machine, out):
     grade_legend(axes[0][0], fontsize=5.4, ncol=2)
     fig.suptitle("Realistic workload comparison over threads "
                  f"({machine}); colour = tier, line style = workload "
-                 f"(cap={CAP}, dcap={DCAP}, {FLOW}, handoff={HANDOFF:g}%)",
+                 f"(mag c{MAG_CAP}, depot c{CAP}-d{DCAP}, {FLOW}, "
+                 f"handoff={HANDOFF:g}%)",
                  fontsize=11)
     finish(fig, out)
 
@@ -536,6 +564,9 @@ def main():
             fig_mix_performance(
                 rows, machine, mix,
                 out["performance"] / f"{mix}_performance_{machine}")
+            fig_mix_performance(
+                rows, machine, mix,
+                out["performance"] / f"{mix}_tail_{machine}", tail=True)
             fig_speedup_map(
                 rows, machine, mix,
                 out["scaling"] / f"{mix}_speedup_map_{machine}")

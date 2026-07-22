@@ -24,7 +24,7 @@ loader/helpers. Pure matplotlib + numpy + stdlib csv (no pandas):
     python3 scripts/depot_sweep/plots/saturation_plot.py benches/data/depot_sat/ figures/depot_sat/
 
 Figures: capacity_health_<machine>, capacity_absolute_throughput,
-        fail_latency_<machine>, capacity_cliff
+        fail_latency_<machine>, alloc_latency_<machine>, capacity_cliff
 """
 import sys
 from math import nan
@@ -44,6 +44,26 @@ from common import (CAP, DCAP, MIN_OPERATION_SUCCESS_PCT,
                     plot_graded, prepare_output_dir)
 
 
+def crosscpu_desc(rows, machine=None):
+    """The sweep holds the crosscpu knobs (flow, mix, handoff) constant, but
+    at whatever values the capture actually ran — read them from the CSV
+    rather than hardcoding. Returns (pins, desc): `pins` filters rows only on
+    single-valued knobs (a multi-valued knob stays unpinned so its cells
+    aggregate visibly instead of vanishing), `desc` names the actual values
+    for the figure titles."""
+    sel = (rows if machine is None
+           else [r for r in rows if r.get("machine") == machine])
+    pins, parts = {}, []
+    for key, fmt in (("flow", "{}"), ("mix", "{}"),
+                     ("handoff_pct", "handoff={}%")):
+        vals = distinct(sel, key)
+        if len(vals) == 1:
+            pins[key] = vals[0]
+        parts.append(fmt.format("/".join(
+            f"{v:g}" if isinstance(v, float) else str(v) for v in vals)))
+    return pins, ", ".join(parts)
+
+
 def cell_fraction(rows, predicate, **eq):
     """Percent of a cell's runs (any status, so prefill failures count) that
     satisfy `predicate` — the "valid reps" diagnostic. Local to this sweep;
@@ -52,11 +72,13 @@ def cell_fraction(rows, predicate, **eq):
     return (100.0 * sum(bool(predicate(r)) for r in matched) / len(matched)
             if matched else nan)
 
-# Fill pinned for the failure-latency figure: allocation failures are only
-# sampled meaningfully once the pool is nearly full — at 95% the base/multi
-# "* fail" classes barely fire, so use the highest swept fill.
+# Fill pinned for the latency figures: allocation failures are only sampled
+# meaningfully once the pool is nearly full — at 95% the base/multi "* fail"
+# classes barely fire, so use the highest swept fill. The successful-alloc
+# figure pins the same fill so the two figures correspond cell-for-cell.
 UTIL_FAIL = "99"
 FAIL_CLASSES = ("base alloc fail", "multi alloc fail", "huge alloc fail")
+ALLOC_CLASSES = ("base alloc", "multi alloc", "huge alloc")
 # Representative thread count for `workload_health`.
 THREAD_REP = 4.0
 
@@ -137,8 +159,9 @@ def fig_capacity_health(rows, out, machine):
                                      else None)
                             mark_excluded_cell(ax, ti, yi, "saturated", label)
             fig.colorbar(im, ax=ax, fraction=0.035, pad=0.03, label="percent")
+    _, desc = crosscpu_desc(rows, machine)
     fig.suptitle(f"Capacity-saturation health ({machine}, cap={CAP}, "
-                 f"dcap={DCAP}, directional, kernel, handoff=50%); these "
+                 f"dcap={DCAP}, {desc}); these "
                  "diagnostics include saturated status-ok cells; × hatch = "
                  "measured but zero status-ok repetitions (e.g. prefill "
                  "failed every rep), number is the all-reps empirical value; "
@@ -146,26 +169,28 @@ def fig_capacity_health(rows, out, machine):
     finish(fig, out)
 
 
-def fig_fail_latency(rows, out, machine):
-    """Failure-path p99 latency — the cost of a *rejected* allocation — vs
+def fig_class_latency(rows, out, machine, classes, title, call_word):
+    """p99 latency of `classes` — the rejected-call cost for the "* fail"
+    classes, the successful-call cost for the plain alloc classes — vs
     threads, one line per tier, faceted by pool, one row per size class.
     Mirrors plot.py's `alloc_comparison` (`fig_class_comparison`): log y and
     graded points (solid healthy, dashed low-confidence, x saturated, floor
     triangle when the metric is unavailable). Pinned at the highest swept fill
     (`UTIL_FAIL`%), where the pool is full enough that allocations actually
-    fail and the "* fail" classes are sampled."""
+    fail and the "* fail" classes are sampled; the successful-alloc variant
+    uses the same pin so its cells correspond to the failure figure's."""
     pools = distinct(rows, "pool_frames")
     threads = machine_threads(rows, machine)
-    fig, axes = plt.subplots(len(FAIL_CLASSES), len(pools),
-                             figsize=(3.4 * len(pools), 2.7 * len(FAIL_CLASSES)),
+    pins, desc = crosscpu_desc(rows, machine)
+    fig, axes = plt.subplots(len(classes), len(pools),
+                             figsize=(3.4 * len(pools), 2.7 * len(classes)),
                              squeeze=False, sharex=True)
-    for ri, cls in enumerate(FAIL_CLASSES):
+    for ri, cls in enumerate(classes):
         for ci, pool in enumerate(pools):
             ax = axes[ri][ci]
             had_data = False
-            base = {"class": cls, "flow": "directional", "mix": "kernel",
-                    "handoff_pct": 50.0, "util_peak_pct": UTIL_FAIL,
-                    "pool_frames": pool, "machine": machine}
+            base = {"class": cls, "util_peak_pct": UTIL_FAIL,
+                    "pool_frames": pool, "machine": machine, **pins}
             for tlabel, wrapper in TIERS:
                 cells = [graded_cell(rows, "p99_ns", wrapper=wrapper,
                                      threads=t, **base) for t in threads]
@@ -178,16 +203,16 @@ def fig_fail_latency(rows, out, machine):
             cat_axis(ax, [int(t) for t in threads])
             if ri == 0:
                 ax.set_title(f"pool: {int(pool)} frames", fontsize=9)
-            if ri == len(FAIL_CLASSES) - 1:
+            if ri == len(classes) - 1:
                 ax.set_xlabel("threads")
             if ci == 0:
                 ax.set_ylabel(f"{cls}\np99 (ns)")
     axes[0][0].legend(handles=axes[0][0].get_legend_handles_labels()[0]
                       + grade_proxies(), fontsize=7, frameon=False)
-    fig.suptitle(f"Allocation-failure latency ({machine}): rejected-call p99 "
+    fig.suptitle(f"{title} ({machine}): {call_word} p99 "
                  f"vs threads, by pool and size class (log y; solid healthy, "
                  f"dashed low-confidence, x saturated; cap={CAP}, dcap={DCAP}, "
-                 f"directional, kernel, handoff=50%, fill={UTIL_FAIL}%)",
+                 f"{desc}, fill={UTIL_FAIL}%)",
                  fontsize=11)
     finish(fig, out)
 
@@ -272,9 +297,10 @@ def fig_capacity_cliff(rows, machines, style, out):
                 ax.set_ylabel(f"pool: {int(pool)}\nsuccessful ops (%)",
                               fontsize=8)
     axes[0][0].legend(fontsize=6, frameon=False)
+    _, desc = crosscpu_desc(rows)
     fig.suptitle("Capacity cliff: operation success vs target fill, by pool "
-                 f"and threads (cap={CAP}, dcap={DCAP}, directional, kernel, "
-                 "handoff=50%); dotted = success threshold", fontsize=11)
+                 f"and threads (cap={CAP}, dcap={DCAP}, {desc}); "
+                 "dotted = success threshold", fontsize=11)
     finish(fig, out)
 
 
@@ -335,8 +361,9 @@ def fig_workload_health(rows, machines, style, out):
             if ci == 0:
                 ax.set_ylabel(f"{label} (%)", fontsize=9)
     axes[0][0].legend(fontsize=6, frameon=False)
+    _, desc = crosscpu_desc(rows)
     fig.suptitle(f"Workload health vs target fill (threads={int(THREAD_REP)}, "
-                 f"cap={CAP}, dcap={DCAP}, directional, kernel, handoff=50%); "
+                 f"cap={CAP}, dcap={DCAP}, {desc}); "
                  "dotted = success threshold (middle row) / y=x diagonal "
                  "(bottom row)", fontsize=10)
     finish(fig, out)
@@ -355,7 +382,12 @@ def main():
         fig_capacity_health(rows, outdir / f"capacity_health{sfx}", m)
         fig_capacity_absolute_throughput(
             rows, outdir / f"capacity_absolute_throughput{sfx}", m)
-        fig_fail_latency(rows, outdir / f"fail_latency{sfx}", m)
+        fig_class_latency(rows, outdir / f"fail_latency{sfx}", m,
+                          FAIL_CLASSES, "Allocation-failure latency",
+                          "rejected-call")
+        fig_class_latency(rows, outdir / f"alloc_latency{sfx}", m,
+                          ALLOC_CLASSES, "Allocation latency",
+                          "successful-call")
     fig_capacity_cliff(rows, machines, style, outdir / "capacity_cliff")
 
 

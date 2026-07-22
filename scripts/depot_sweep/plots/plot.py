@@ -48,6 +48,9 @@ THROUGHPUT_NAME = "successful operations"
 
 FLOW = "directional"
 HANDOFF = 50.0
+# Tier-comparison figures pin each tier at its own best cap: mag alone needs the
+# deeper magazine (c256), the depot keeps the shipping c128-d512.
+MAG_CAP = "256"
 CAP_VALS = ["64", "128", "256", "512"]
 DCAP_VALS = ["256", "512", "1024", "2048"]
 
@@ -92,7 +95,7 @@ def fig_class_comparison(rows, machine, mix, out, classes, op,
     undersampled bands simply drop out where the grader cannot support them."""
     pools = mix_pools(rows, machine, mix)
     threads = mix_threads(rows, machine, mix)
-    tiers = [("bare", "bare"), ("mag", f"mag-c{CAP}"),
+    tiers = [("bare", "bare"), ("mag", f"mag-c{MAG_CAP}"),
              ("depot", f"depot-c{CAP}-d{DCAP}")]
     fig, axes = plt.subplots(len(classes), len(pools),
                              figsize=(3.4 * len(pools), 2.7 * len(classes)),
@@ -141,7 +144,7 @@ def fig_class_comparison(rows, machine, mix, out, classes, op,
     )
     fig.suptitle(f"Tier comparison ({op}): successful-call {metric_label} latency, "
                  f"pool and size class (log y; {legend_note}; "
-                 f"{FLOW}, cap={CAP}, dcap={DCAP}, "
+                 f"{FLOW}, mag c{MAG_CAP}, depot c{CAP}-d{DCAP}, "
                  f"{mix}, handoff={HANDOFF:g}%, {machine})", fontsize=11)
     finish(fig, out)
 
@@ -152,7 +155,7 @@ def fig_throughput_comparison(rows, machine, mix, out):
     pools = mix_pools(rows, machine, mix)
     variants = flow_variants(rows, machine, mix)
     threads = mix_threads(rows, machine, mix)
-    tiers = [("bare", "bare"), ("mag", f"mag-c{CAP}"),
+    tiers = [("bare", "bare"), ("mag", f"mag-c{MAG_CAP}"),
              ("depot", f"depot-c{CAP}-d{DCAP}")]
     fig, axes = plt.subplots(len(variants), len(pools),
                              figsize=(3.4 * len(pools), 2.7 * len(variants)),
@@ -179,7 +182,8 @@ def fig_throughput_comparison(rows, machine, mix, out):
                       + grade_proxies(), fontsize=7, frameon=False)
     fig.suptitle(f"Tier comparison: {THROUGHPUT_NAME} (solid = healthy; dashed = "
                  "low-confidence; x = saturated), pool and flow variant "
-                 f"(cap={CAP}, dcap={DCAP}, {mix}, {machine})", fontsize=11)
+                 f"(mag c{MAG_CAP}, depot c{CAP}-d{DCAP}, {mix}, {machine})",
+                 fontsize=11)
     finish(fig, out)
 
 def fig_speedup_heatmap(rows, out, classes, op, machine, mix):
@@ -188,7 +192,7 @@ def fig_speedup_heatmap(rows, out, classes, op, machine, mix):
     cached tier. One figure per machine."""
     pools = mix_pools(rows, machine, mix)
     threads = mix_threads(rows, machine, mix)
-    tiers = [("mag", f"mag-c{CAP}"),
+    tiers = [("mag", f"mag-c{MAG_CAP}"),
              ("depot", f"depot-c{CAP}-d{DCAP}")]
     base = {"flow": FLOW, "mix": mix, "handoff_pct": HANDOFF, "machine": machine}
     fig, axes = plt.subplots(len(classes), len(tiers),
@@ -235,7 +239,7 @@ def fig_speedup_heatmap(rows, out, classes, op, machine, mix):
             fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04,
                          label="speed-up vs bare (%)")
     fig.suptitle(f"Speed-up vs bare on the pool x threads plane "
-                 f"({op} p99, cap={CAP}, dcap={DCAP}, flow={FLOW}, "
+                 f"({op} p99, mag c{MAG_CAP}, depot c{CAP}-d{DCAP}, flow={FLOW}, "
                  f"handoff={HANDOFF:g}%, {mix}, {machine}); healthy cells only, "
                  "excluded hatched (x saturated, ~ low-conf, != incomparable); "
                  "colour clamped to +/-100%", fontsize=11)
@@ -249,7 +253,7 @@ def fig_throughput_heatmap(rows, out, machine, mix):
     pools = mix_pools(rows, machine, mix)
     variants = flow_variants(rows, machine, mix)
     threads = mix_threads(rows, machine, mix)
-    tiers = [("mag", f"mag-c{CAP}"),
+    tiers = [("mag", f"mag-c{MAG_CAP}"),
              ("depot", f"depot-c{CAP}-d{DCAP}")]
     clamp = 150.0
     tp_name = THROUGHPUT_NAME
@@ -298,7 +302,8 @@ def fig_throughput_heatmap(rows, out, machine, mix):
             fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04,
                          label=f"{tp_name} vs bare (%)")
     fig.suptitle(f"{tp_name} vs bare on the pool x threads plane "
-                 f"(cap={CAP}, dcap={DCAP}, {mix}, {machine}); healthy cells only, "
+                 f"(mag c{MAG_CAP}, depot c{CAP}-d{DCAP}, {mix}, {machine}); "
+                 "healthy cells only, "
                  "excluded hatched (x saturated, ~ low-conf, != incomparable); "
                  f"colour clamped to +/-{clamp:.0f}%",
                  fontsize=11)
@@ -315,7 +320,7 @@ def fig_quality_comparison(rows, machine, mix, out):
     still vanishes downstream points the reader to the row that failed it."""
     pools = mix_pools(rows, machine, mix)
     threads = mix_threads(rows, machine, mix)
-    tiers = [("bare", "bare"), ("mag", f"mag-c{CAP}"),
+    tiers = [("bare", "bare"), ("mag", f"mag-c{MAG_CAP}"),
              ("depot", f"depot-c{CAP}-d{DCAP}")]
     util_target = next((float(t) for t in distinct(rows_for(rows, machine, mix),
                                                    "util_peak_pct")), None)
@@ -374,7 +379,8 @@ def fig_quality_comparison(rows, machine, mix, out):
     handles, _ = axes[0][0].get_legend_handles_labels()
     axes[0][0].legend(handles=handles, fontsize=7, frameon=False)
     fig.suptitle("Workload health at the operating point "
-                 f"({FLOW}, handoff {HANDOFF:g}%, cap={CAP}, dcap={DCAP}, {mix}, "
+                 f"({FLOW}, handoff {HANDOFF:g}%, mag c{MAG_CAP}, "
+                 f"depot c{CAP}-d{DCAP}, {mix}, "
                  "base alloc). Dotted = row target; green band = fill acceptance "
                  "window; hollow ring = cell excluded from the performance figures "
                  f"(needs >= {MIN_HEALTHY_REP_FRACTION:.0%} of reps with fill "
@@ -395,7 +401,7 @@ def fig_footprint(rows, machine, mix, out):
     line per tier (bare sequesters nothing and is omitted)."""
     pools = mix_pools(rows, machine, mix)
     threads = mix_threads(rows, machine, mix)
-    tiers = [("mag", f"mag-c{CAP}", TIER_COLOR["mag"]),
+    tiers = [("mag", f"mag-c{MAG_CAP}", TIER_COLOR["mag"]),
              ("depot", f"depot-c{CAP}-d{DCAP}", TIER_COLOR["depot"])]
     metrics = [("sequestered frames", "seq_frames", "frames", True),
                ("footprint", "seq_frames_pct", "% of pool", False)]
@@ -426,7 +432,8 @@ def fig_footprint(rows, machine, mix, out):
     axes[0][0].legend(handles=axes[0][0].get_legend_handles_labels()[0]
                       + grade_proxies(), fontsize=7, frameon=False)
     fig.suptitle(f"Cache footprint — base frames sequestered by the front-end "
-                 f"(c{CAP}-d{DCAP}, {FLOW}, {mix}, handoff={HANDOFF:g}%, {machine}): "
+                 f"(mag c{MAG_CAP}, depot c{CAP}-d{DCAP}, {FLOW}, {mix}, "
+                 f"handoff={HANDOFF:g}%, {machine}): "
                  "lower is cheaper", fontsize=11)
     finish(fig, out)
 
