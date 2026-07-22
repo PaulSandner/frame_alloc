@@ -9,7 +9,7 @@
 # after sourcing this file, before dispatch.
 #
 : "${STUDY:?_lib.sh: STUDY must be set by the caller}"
-DATA="benches/data/$STUDY"
+DATA="benches/data_new/$STUDY"
 HERE=scripts/depot_sweep/plots
 MACHINE="${MACHINE:-$(hostname | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-//;s/-$//')}"
 CSV="$DATA/$MACHINE.csv"
