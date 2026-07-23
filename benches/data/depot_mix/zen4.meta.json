@@ -2,16 +2,16 @@
   "benchmark": "depot_mix",
   "machine": "zen4",
   "hostname": "zen4-students",
-  "timestamp_utc": "2026-07-21T23:31:36+00:00",
+  "timestamp_utc": "2026-07-23T02:35:08+00:00",
   "run_window_utc": {
-    "started": "2026-07-21T21:56:58Z",
-    "finished": "2026-07-21T23:31:36Z"
+    "started": "2026-07-23T01:00:46Z",
+    "finished": "2026-07-23T02:35:08Z"
   },
   "git": {
-    "commit": "043b7f48efa79a13db884b1679f0f356b23a549f",
+    "commit": "bb4a2eef854c6f1e1043855a7d868960e3837df0",
     "branch": "HEAD",
     "dirty": false,
-    "describe": "thesis-bench-code",
+    "describe": "thesis-workload-bench-code",
     "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "toolchain": {
@@ -82,9 +82,9 @@
   },
   "memory": {
     "MemTotal": "64957596 kB",
-    "MemAvailable": "62311576 kB",
+    "MemAvailable": "62166236 kB",
     "SwapTotal": "33554428 kB",
-    "SwapFree": "33294096 kB"
+    "SwapFree": "33313296 kB"
   },
   "kernel_cmdline": "BOOT_IMAGE=/boot/vmlinuz-6.8.0-100-generic root=UUID=60f094c7-d3d9-4594-88a7-ab846055282a ro",
   "bench_env": {
@@ -110,10 +110,10 @@
     "BENCH_CPU_LIST": "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31",
     "BENCH_CELL_BUDGET_S": "90",
     "BENCH_WARMUP_PCT": "100",
-    "BENCH_RUN_STARTED_UTC": "2026-07-21T21:56:58Z",
+    "BENCH_RUN_STARTED_UTC": "2026-07-23T01:00:46Z",
     "BENCH_LATENCY_SAMPLES": "10000",
     "BENCH_MIN_RUNTIME_MS": "500",
-    "BENCH_RUN_FINISHED_UTC": "2026-07-21T23:31:36Z",
+    "BENCH_RUN_FINISHED_UTC": "2026-07-23T02:35:08Z",
     "BENCH_IMPRACTICAL_SKIP": "2",
     "BENCH_ORDER_SEED": "2974628459203128626",
     "BENCH_ALLOW_UNSTABLE_CPU": "1"
