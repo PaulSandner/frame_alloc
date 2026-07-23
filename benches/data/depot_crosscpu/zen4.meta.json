@@ -9,9 +9,9 @@
   },
   "git": {
     "commit": "bb4a2eef854c6f1e1043855a7d868960e3837df0",
-    "branch": "master",
+    "branch": "HEAD",
     "dirty": false,
-    "describe": "thesis-bench-code-36-gbb4a2ee",
+    "describe": "thesis-workload-bench-code",
     "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "toolchain": {
