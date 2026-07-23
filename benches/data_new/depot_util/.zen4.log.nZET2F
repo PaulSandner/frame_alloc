@@ -1,0 +1,87 @@
+    Finished `bench` profile [optimized] target(s) in 0.07s
+     Running benches/depot_sweep.rs (target/release/deps/depot_sweep-73b2a9a055e33e32)
+instant_floor_ns=40
+depot-sweep — pools=[262144, 1048576, 16384, 65536] threads=[1, 2, 32, 8, 4, 16] caps=[128] dcaps=[512] flows=[(true, 25, "directional")] util=[85, 70, 50, 30] mix=kernel backends=summary producers=500‰ reps=7 ops/frame=2 min_ops=0 max_ops=4000000 warmup=100% floor=40ns
+[cell 1/96 elapsed 0s eta ~0s] pool=262144 threads=1 mix=kernel flow=directional handoff=25 util=85 ops/thr=524288
+      summary/bare                 r0 ok             Mops try/ok=10.92/10.92 fill= 85.2% n[b/m/h]=10000/10000/9647
+      summary/bare                 r1 ok             Mops try/ok=8.29/8.29 fill= 85.2% n[b/m/h]=10000/10000/9643
+      summary/bare                 r2 ok             Mops try/ok=8.11/8.11 fill= 85.2% n[b/m/h]=10000/10000/9621
+      summary/bare                 r3 ok             Mops try/ok=8.49/8.49 fill= 85.2% n[b/m/h]=10000/10000/9646
+      summary/bare                 r4 ok             Mops try/ok=8.75/8.75 fill= 85.2% n[b/m/h]=10000/10000/9568
+      summary/bare                 r5 ok             Mops try/ok=8.67/8.67 fill= 85.2% n[b/m/h]=10000/10000/9686
+      summary/bare                 r6 ok             Mops try/ok=8.81/8.81 fill= 85.2% n[b/m/h]=10000/10000/9444
+      summary/mag-c128             r0 ok             Mops try/ok=9.03/9.03 fill= 85.2% n[b/m/h]=10000/10000/9647
+      summary/mag-c128             r1 ok             Mops try/ok=9.24/9.24 fill= 85.2% n[b/m/h]=10000/10000/9643
+      summary/mag-c128             r2 ok             Mops try/ok=8.81/8.81 fill= 85.2% n[b/m/h]=10000/10000/9621
+      summary/mag-c128             r3 ok             Mops try/ok=9.02/9.02 fill= 85.2% n[b/m/h]=10000/10000/9646
+      summary/mag-c128             r4 ok             Mops try/ok=9.16/9.16 fill= 85.2% n[b/m/h]=10000/10000/9568
+      summary/mag-c128             r5 ok             Mops try/ok=8.88/8.88 fill= 85.2% n[b/m/h]=10000/10000/9686
+      summary/mag-c128             r6 ok             Mops try/ok=9.03/9.03 fill= 85.2% n[b/m/h]=10000/10000/9444
+      summary/depot-c128-d512      r0 ok             Mops try/ok=9.14/9.14 fill= 85.2% n[b/m/h]=10000/10000/9647
+      summary/depot-c128-d512      r1 ok             Mops try/ok=8.89/8.89 fill= 85.2% n[b/m/h]=10000/10000/9643
+      summary/depot-c128-d512      r2 ok             Mops try/ok=8.99/8.99 fill= 85.2% n[b/m/h]=10000/10000/9621
+      summary/depot-c128-d512      r3 ok             Mops try/ok=10.53/10.53 fill= 85.2% n[b/m/h]=10000/10000/9646
+      summary/depot-c128-d512      r4 ok             Mops try/ok=10.88/10.88 fill= 85.2% n[b/m/h]=10000/10000/9568
+      summary/depot-c128-d512      r5 ok             Mops try/ok=10.62/10.62 fill= 85.2% n[b/m/h]=10000/10000/9686
+      summary/depot-c128-d512      r6 ok             Mops try/ok=11.07/11.07 fill= 85.2% n[b/m/h]=10000/10000/9444
+[cell 2/96 elapsed 35s eta ~3336s] pool=262144 threads=1 mix=kernel flow=directional handoff=25 util=70 ops/thr=524288
+      summary/depot-c128-d512      r0 ok             Mops try/ok=10.90/10.90 fill= 70.2% n[b/m/h]=10000/10000/9663
+      summary/depot-c128-d512      r1 ok             Mops try/ok=11.32/11.32 fill= 70.2% n[b/m/h]=10000/10000/9658
+      summary/depot-c128-d512      r2 ok             Mops try/ok=9.59/9.59 fill= 70.2% n[b/m/h]=10000/10000/9552
+      summary/depot-c128-d512      r3 ok             Mops try/ok=10.73/10.73 fill= 70.2% n[b/m/h]=10000/10000/9731
+      summary/depot-c128-d512      r4 ok             Mops try/ok=10.56/10.56 fill= 70.2% n[b/m/h]=10000/10000/9606
+      summary/depot-c128-d512      r5 ok             Mops try/ok=10.80/10.80 fill= 70.2% n[b/m/h]=10000/10000/9700
+      summary/depot-c128-d512      r6 ok             Mops try/ok=10.51/10.51 fill= 70.2% n[b/m/h]=10000/10000/9482
+      summary/mag-c128             r0 ok             Mops try/ok=10.27/10.27 fill= 70.2% n[b/m/h]=10000/10000/9663
+      summary/mag-c128             r1 ok             Mops try/ok=10.62/10.62 fill= 70.2% n[b/m/h]=10000/10000/9658
+      summary/mag-c128             r2 ok             Mops try/ok=10.17/10.17 fill= 70.2% n[b/m/h]=10000/10000/9552
+      summary/mag-c128             r3 ok             Mops try/ok=10.47/10.47 fill= 70.2% n[b/m/h]=10000/10000/9731
+      summary/mag-c128             r4 ok             Mops try/ok=10.22/10.22 fill= 70.2% n[b/m/h]=10000/10000/9606
+      summary/mag-c128             r5 ok             Mops try/ok=10.63/10.63 fill= 70.2% n[b/m/h]=10000/10000/9700
+      summary/mag-c128             r6 ok             Mops try/ok=10.45/10.45 fill= 70.2% n[b/m/h]=10000/10000/9482
+      summary/bare                 r0 ok             Mops try/ok=9.99/9.99 fill= 70.2% n[b/m/h]=10000/10000/9663
+      summary/bare                 r1 ok             Mops try/ok=10.33/10.33 fill= 70.2% n[b/m/h]=10000/10000/9658
+      summary/bare                 r2 ok             Mops try/ok=9.89/9.89 fill= 70.2% n[b/m/h]=10000/10000/9552
+      summary/bare                 r3 ok             Mops try/ok=10.32/10.32 fill= 70.2% n[b/m/h]=10000/10000/9731
+      summary/bare                 r4 ok             Mops try/ok=10.04/10.04 fill= 70.2% n[b/m/h]=10000/10000/9606
+      summary/bare                 r5 ok             Mops try/ok=10.29/10.29 fill= 70.2% n[b/m/h]=10000/10000/9700
+      summary/bare                 r6 ok             Mops try/ok=9.98/9.98 fill= 70.2% n[b/m/h]=10000/10000/9482
+[cell 3/96 elapsed 71s eta ~3354s] pool=262144 threads=1 mix=kernel flow=directional handoff=25 util=50 ops/thr=524288
+      summary/bare                 r0 ok             Mops try/ok=9.91/9.91 fill= 50.2% n[b/m/h]=10000/10000/9636
+      summary/bare                 r1 ok             Mops try/ok=9.92/9.92 fill= 50.2% n[b/m/h]=10000/10000/9692
+      summary/bare                 r2 ok             Mops try/ok=9.70/9.70 fill= 50.2% n[b/m/h]=10000/10000/9624
+      summary/bare                 r3 ok             Mops try/ok=9.85/9.85 fill= 50.2% n[b/m/h]=10000/10000/9636
+      summary/bare                 r4 ok             Mops try/ok=9.96/9.96 fill= 50.2% n[b/m/h]=10000/10000/9635
+      summary/bare                 r5 ok             Mops try/ok=10.22/10.22 fill= 50.2% n[b/m/h]=10000/10000/9709
+      summary/bare                 r6 ok             Mops try/ok=9.77/9.77 fill= 50.2% n[b/m/h]=10000/10000/9445
+      summary/mag-c128             r0 ok             Mops try/ok=10.25/10.25 fill= 50.2% n[b/m/h]=10000/10000/9636
+      summary/mag-c128             r1 ok             Mops try/ok=10.21/10.21 fill= 50.2% n[b/m/h]=10000/10000/9692
+      summary/mag-c128             r2 ok             Mops try/ok=9.92/9.92 fill= 50.2% n[b/m/h]=10000/10000/9624
+      summary/mag-c128             r3 ok             Mops try/ok=9.94/9.94 fill= 50.2% n[b/m/h]=10000/10000/9636
+      summary/mag-c128             r4 ok             Mops try/ok=10.01/10.01 fill= 50.2% n[b/m/h]=10000/10000/9635
+      summary/mag-c128             r5 ok             Mops try/ok=10.21/10.21 fill= 50.2% n[b/m/h]=10000/10000/9709
+      summary/mag-c128             r6 ok             Mops try/ok=10.26/10.26 fill= 50.2% n[b/m/h]=10000/10000/9445
+      summary/depot-c128-d512      r0 ok             Mops try/ok=10.48/10.48 fill= 50.2% n[b/m/h]=10000/10000/9636
+      summary/depot-c128-d512      r1 ok             Mops try/ok=10.38/10.38 fill= 50.2% n[b/m/h]=10000/10000/9692
+      summary/depot-c128-d512      r2 ok             Mops try/ok=10.10/10.10 fill= 50.2% n[b/m/h]=10000/10000/9624
+      summary/depot-c128-d512      r3 ok             Mops try/ok=10.11/10.11 fill= 50.2% n[b/m/h]=10000/10000/9636
+      summary/depot-c128-d512      r4 ok             Mops try/ok=10.17/10.17 fill= 50.2% n[b/m/h]=10000/10000/9635
+      summary/depot-c128-d512      r5 ok             Mops try/ok=10.35/10.35 fill= 50.2% n[b/m/h]=10000/10000/9709
+      summary/depot-c128-d512      r6 ok             Mops try/ok=10.47/10.47 fill= 50.2% n[b/m/h]=10000/10000/9445
+[cell 4/96 elapsed 107s eta ~3317s] pool=262144 threads=1 mix=kernel flow=directional handoff=25 util=30 ops/thr=524288
+      summary/depot-c128-d512      r0 ok             Mops try/ok=9.88/9.88 fill= 30.2% n[b/m/h]=10000/10000/9586
+      summary/depot-c128-d512      r1 ok             Mops try/ok=9.97/9.97 fill= 30.2% n[b/m/h]=10000/10000/9694
+      summary/depot-c128-d512      r2 ok             Mops try/ok=10.13/10.13 fill= 30.2% n[b/m/h]=10000/10000/9657
+      summary/depot-c128-d512      r3 ok             Mops try/ok=10.41/10.41 fill= 30.2% n[b/m/h]=10000/10000/9696
+      summary/depot-c128-d512      r4 ok             Mops try/ok=10.13/10.13 fill= 30.2% n[b/m/h]=10000/10000/9629
+      summary/depot-c128-d512      r5 ok             Mops try/ok=9.96/9.96 fill= 30.2% n[b/m/h]=10000/10000/9628
+      summary/depot-c128-d512      r6 ok             Mops try/ok=10.50/10.50 fill= 30.2% n[b/m/h]=10000/10000/9401
+      summary/mag-c128             r0 ok             Mops try/ok=9.94/9.94 fill= 30.2% n[b/m/h]=10000/10000/9586
+      summary/mag-c128             r1 ok             Mops try/ok=10.02/10.02 fill= 30.2% n[b/m/h]=10000/10000/9694
+      summary/mag-c128             r2 ok             Mops try/ok=10.19/10.19 fill= 30.2% n[b/m/h]=10000/10000/9657
+      summary/mag-c128             r3 ok             Mops try/ok=10.43/10.43 fill= 30.2% n[b/m/h]=10000/10000/9696
+      summary/mag-c128             r4 ok             Mops try/ok=10.26/10.26 fill= 30.2% n[b/m/h]=10000/10000/9629
+      summary/mag-c128             r5 ok             Mops try/ok=10.07/10.07 fill= 30.2% n[b/m/h]=10000/10000/9628
+      summary/mag-c128             r6 ok             Mops try/ok=10.56/10.56 fill= 30.2% n[b/m/h]=10000/10000/9401
+      summary/bare                 r0 ok             Mops try/ok=9.92/9.92 fill= 30.2% n[b/m/h]=10000/10000/9586
+      summary/bare                 r1 ok             Mops try/ok=10.10/10.10 fill= 30.2% n[b/m/h]=10000/10000/9694
