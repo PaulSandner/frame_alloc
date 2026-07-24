@@ -1,17 +1,17 @@
 {
-  "benchmark": "selection_fill",
+  "benchmark": "selection_mix",
   "machine": "zen4",
   "hostname": "zen4-students",
-  "timestamp_utc": "2026-07-24T05:49:24+00:00",
+  "timestamp_utc": "2026-07-20T01:44:41+00:00",
   "run_window_utc": {
-    "started": "2026-07-23T21:21:17Z",
-    "finished": "2026-07-24T05:49:24Z"
+    "started": "2026-07-19T21:37:57Z",
+    "finished": "2026-07-20T01:44:41Z"
   },
   "git": {
-    "commit": "bb4a2eef854c6f1e1043855a7d868960e3837df0",
+    "commit": "043b7f48efa79a13db884b1679f0f356b23a549f",
     "branch": "HEAD",
     "dirty": false,
-    "describe": "thesis-workload-bench-code",
+    "describe": "thesis-bench-code",
     "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "toolchain": {
@@ -82,9 +82,9 @@
   },
   "memory": {
     "MemTotal": "64957596 kB",
-    "MemAvailable": "62132472 kB",
+    "MemAvailable": "62360476 kB",
     "SwapTotal": "33554428 kB",
-    "SwapFree": "33313296 kB"
+    "SwapFree": "33273616 kB"
   },
   "kernel_cmdline": "BOOT_IMAGE=/boot/vmlinuz-6.8.0-100-generic root=UUID=60f094c7-d3d9-4594-88a7-ab846055282a ro",
   "bench_env": {
@@ -92,10 +92,10 @@
     "SEL_REPS": "7",
     "SEL_UTIL_CYCLES": "0",
     "SEL_CROSS": "20",
-    "SEL_MIX": "kernel",
+    "SEL_MIX": "base,multi,huge,kernel,huge-heavy",
     "SEL_POOLS": "65536,1048576",
     "SEL_UTIL_FLOOR": "50",
-    "SEL_UTIL_PEAK": "40,60,80,90,95,99",
+    "SEL_UTIL_PEAK": "70",
     "SEL_OPS_PER_FRAME": "2",
     "SEL_RAM_CAP": "1048576",
     "SEL_MAX_OPS": "4000000",
@@ -105,16 +105,16 @@
     "BENCH_CPU_LIST": "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31",
     "BENCH_CELL_BUDGET_S": "90",
     "BENCH_WARMUP_PCT": "100",
-    "BENCH_RUN_STARTED_UTC": "2026-07-23T21:21:17Z",
+    "BENCH_RUN_STARTED_UTC": "2026-07-19T21:37:57Z",
     "BENCH_LATENCY_SAMPLES": "10000",
     "BENCH_MIN_RUNTIME_MS": "500",
-    "BENCH_RUN_FINISHED_UTC": "2026-07-24T05:49:24Z",
+    "BENCH_RUN_FINISHED_UTC": "2026-07-20T01:44:41Z",
     "BENCH_IMPRACTICAL_SKIP": "2",
     "BENCH_ORDER_SEED": "2974628459203128626",
     "BENCH_ALLOW_UNSTABLE_CPU": "1"
   },
   "measurement": {
-    "instant_floor_ns": 40
+    "instant_floor_ns": 30
   },
   "harness_versions": {
     "criterion": "0.8.2"
