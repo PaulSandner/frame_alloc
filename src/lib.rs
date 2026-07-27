@@ -43,18 +43,6 @@ pub use strategies::cpu_id::{CpuId, NoCpuId};
 pub use strategies::interrupt::{InterruptControl, NoInterruptControl};
 pub use strategies::provenance::Provenance;
 
-// Convenience compositions:
-
-pub type RegionedDepot<
-    const REGIONS: usize,
-    A,
-    S,
-    const SLOTS: usize,
-    const CAP: usize = 128,
-    const DEPOT_CAP: usize = 512,
-    I = NoInterruptControl,
-> = RegionedAllocator<REGIONS, DepotAllocator<A, S, SLOTS, CAP, DEPOT_CAP, I>, S>;
-
 // Tests:
 
 #[cfg(test)]

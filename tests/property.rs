@@ -29,10 +29,20 @@ mod common;
 use common::{HhdmProvenance, OwnedRegion, TestProvenance, n};
 use core::sync::atomic::{AtomicUsize, Ordering};
 use frame_alloc::{
-    CpuId, DepotAllocator, NoCpuId, PageSize, PhysRange, PhysicalAllocator, RegionInit,
-    RegionedAllocator, RegionedDepot, SummaryBuddyAllocator,
+    CpuId, DepotAllocator, NoCpuId, NoInterruptControl, PageSize, PhysRange, PhysicalAllocator,
+    RegionInit, RegionedAllocator, SummaryBuddyAllocator,
 };
 use std::collections::HashSet;
+
+pub type RegionedDepot<
+    const REGIONS: usize,
+    A,
+    S,
+    const SLOTS: usize,
+    const CAP: usize = 128,
+    const DEPOT_CAP: usize = 512,
+    I = NoInterruptControl,
+> = RegionedAllocator<REGIONS, DepotAllocator<A, S, SLOTS, CAP, DEPOT_CAP, I>, S>;
 
 const BASE: PageSize = PageSize::from_log2(6);
 const ORDERS: usize = 4;

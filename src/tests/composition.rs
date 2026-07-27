@@ -16,8 +16,8 @@ extern crate std;
 
 use crate::tests::common::{N1, OwnedRegion, TestProvenance};
 use crate::{
-    AllocError, CpuId, DepotAllocator, PageSize, PhysRange, PhysicalAllocator, RegionedAllocator,
-    RegionedDepot, SummaryBuddyAllocator,
+    AllocError, CpuId, DepotAllocator, NoInterruptControl, PageSize, PhysRange, PhysicalAllocator,
+    RegionedAllocator, SummaryBuddyAllocator,
 };
 use core::cell::Cell;
 use core::sync::atomic::AtomicUsize;
@@ -51,6 +51,16 @@ impl CpuId for TestCpuId {
         CPU.with(Cell::get)
     }
 }
+
+pub type RegionedDepot<
+    const REGIONS: usize,
+    A,
+    S,
+    const SLOTS: usize,
+    const CAP: usize = 128,
+    const DEPOT_CAP: usize = 512,
+    I = NoInterruptControl,
+> = RegionedAllocator<REGIONS, DepotAllocator<A, S, SLOTS, CAP, DEPOT_CAP, I>, S>;
 
 type Comp =
     RegionedDepot<REGIONS, SummaryBuddyAllocator<ORDERS, TestProvenance>, TestCpuId, SLOTS, CAP>;
