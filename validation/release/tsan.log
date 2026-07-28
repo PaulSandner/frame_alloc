@@ -1,0 +1,36 @@
+=== frame-alloc verify.sh — layer: tsan ===
+date (UTC) : 2026-07-28T17:24:15Z
+commit     : ae68fdc7ada347686859ba632c94ba1a97446190
+host       : Linux 7.0.0-28-generic x86_64
+rustc      : rustc 1.95.0 (59807616e 2026-04-14)
+cargo      : cargo 1.95.0 (f2d3ce0bd 2026-03-21)
+nightly    : rustc 1.98.0-nightly (c397dae80 2026-07-02)
+
+== ThreadSanitizer — data-race check on the real allocators ==
+   Compiling frame-alloc v0.1.0 (/home/pauls/Desktop/bachelorarbeit/frame-alloc)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.53s
+     Running unittests src/lib.rs (target/x86_64-unknown-linux-gnu/debug/deps/frame_alloc-11a8363d99cd5d83)
+
+running 5 tests
+test tests::lifo::concurrent_pushes_keep_every_frame ... ok
+test tests::lifo::concurrent_pops_hand_out_each_frame_once ... ok
+test tests::composition::concurrent_cross_cpu_no_double_alloc_or_leak ... ok
+test tests::depot::concurrent_cross_cpu_no_double_alloc_or_leak ... ok
+test tests::lock::mutual_exclusion_under_contention ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 0.67s
+
+     Running tests/conformance.rs (target/x86_64-unknown-linux-gnu/debug/deps/conformance-30ca8ead9a0d332a)
+
+running 8 tests
+test depot::concurrent_alloc_no_duplicates ... ok
+test regioned::concurrent_alloc_no_duplicates ... ok
+test summary_buddy::concurrent_alloc_no_duplicates ... ok
+test regioned_over_depot::concurrent_alloc_no_duplicates ... ok
+test regioned::concurrent_alloc_dealloc_churn ... ok
+test summary_buddy::concurrent_alloc_dealloc_churn ... ok
+test regioned_over_depot::concurrent_alloc_dealloc_churn ... ok
+test depot::concurrent_alloc_dealloc_churn ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 64 filtered out; finished in 0.54s
+

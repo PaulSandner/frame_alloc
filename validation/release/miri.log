@@ -1,0 +1,26 @@
+=== frame-alloc verify.sh — layer: miri ===
+date (UTC) : 2026-07-28T17:24:17Z
+commit     : ae68fdc7ada347686859ba632c94ba1a97446190
+host       : Linux 7.0.0-28-generic x86_64
+rustc      : rustc 1.95.0 (59807616e 2026-04-14)
+cargo      : cargo 1.95.0 (f2d3ce0bd 2026-03-21)
+nightly    : rustc 1.98.0-nightly (c397dae80 2026-07-02)
+miri       : miri 0.1.0 (c397dae808 2026-07-02)
+
+== Miri — UB / provenance check on the real allocators (curated subset) ==
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running unittests src/lib.rs (target/miri/x86_64-unknown-linux-gnu/debug/deps/frame_alloc-abf6ab80cd5991c4)
+
+running 9 tests
+test tests::depot::frees_overflow_into_depot_and_other_cpu_reuses ... ok
+test tests::depot::single_frame_oom_steals_from_sibling_magazine ... ok
+test tests::regioned::add_usable_routes_to_owning_region ... ok
+test tests::regioned::default_selector_alloc_dealloc ... ok
+test tests::summary_buddy::bitmap_hosted_past_span_start_hole ... ok
+test tests::summary_buddy::free_stats_split_and_merge ... ok
+test tests::summary_buddy::managed_frames_not_written ... ok
+test tests::summary_buddy::multi_frame_count_rounds_up_to_order ... ok
+test tests::summary_buddy::phantom_prefix_reserved_for_unaligned_phys_base ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 85 filtered out; finished in 11.14s
+
