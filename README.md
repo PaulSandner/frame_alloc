@@ -13,6 +13,14 @@ The thesis text is not part of this repository - see [Relation to the thesis](#r
 > and demonstrated in one integration (a single-core x86-64 QEMU kernel). ARM/RISC-V hosts, a
 > UEFI memory-map path, SMP bring-up, and re-entrancy through a live ISR are untested.
 
+> This branch carries the full research artifact:
+> all four core allocators, the controlled alternatives they are compared against, the
+> benchmark harness, and the committed measurement data. The reduced release - the components
+> the evaluation actually recommends keeping (`SummaryBuddyAllocator`, `DepotAllocator`,
+> `RegionedAllocator`) with no benchmark scaffolding - lives on the
+> [`release`](https://github.com/PaulSandner/frame_alloc/tree/release) branch, which is what
+> any published crate is built from. Start there if you want to *use* the allocator.
+
 ## Quick Start
 
 ```bash
