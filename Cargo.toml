@@ -2,7 +2,7 @@
 name = "frame-alloc"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.87"
 license = "MIT"
 description = "A no_std, dependency-free, const-constructible physical frame allocator for kernels"
 repository = "https://github.com/PaulSandner/frame_alloc"
