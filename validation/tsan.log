@@ -1,0 +1,48 @@
+=== frame-alloc verify.sh — layer: tsan ===
+date (UTC) : 2026-07-28T16:20:08Z
+commit     : 73bd512d07f81f6739780c6e5fc145bed9dfc39a
+host       : Linux 7.0.0-28-generic x86_64
+rustc      : rustc 1.95.0 (59807616e 2026-04-14)
+cargo      : cargo 1.95.0 (f2d3ce0bd 2026-03-21)
+nightly    : rustc 1.98.0-nightly (c397dae80 2026-07-02)
+
+== ThreadSanitizer — data-race check on the real allocators ==
+   Compiling frame-alloc v0.1.0 (/home/pauls/Desktop/bachelorarbeit/frame-alloc)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.24s
+     Running unittests src/lib.rs (target/x86_64-unknown-linux-gnu/debug/deps/frame_alloc-6707fd34a8bc4260)
+
+running 7 tests
+test tests::lifo::concurrent_pushes_keep_every_frame ... ok
+test tests::lifo::concurrent_pops_hand_out_each_frame_once ... ok
+test tests::composition::concurrent_cross_cpu_no_double_alloc_or_leak ... ok
+test tests::lock::mutual_exclusion_under_contention ... ok
+test tests::magazine::concurrent_no_double_alloc_or_leak ... ok
+test tests::depot::concurrent_cross_cpu_no_double_alloc_or_leak ... ok
+test tests::spurious_oom::concurrent_cross_allocator_churn_no_loss ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 149 filtered out; finished in 15.86s
+
+     Running tests/conformance.rs (target/x86_64-unknown-linux-gnu/debug/deps/conformance-ba3bff7fdc6ac219)
+
+running 18 tests
+test bitmap_buddy::concurrent_alloc_no_duplicates ... ok
+test depot::concurrent_alloc_no_duplicates ... ok
+test list_buddy::concurrent_alloc_no_duplicates ... ok
+test free_list::concurrent_alloc_no_duplicates ... ok
+test bitmap_buddy::concurrent_alloc_dealloc_churn ... ok
+test magazine::concurrent_alloc_no_duplicates ... ok
+test regioned::concurrent_alloc_no_duplicates ... ok
+test regioned_over_depot::concurrent_alloc_no_duplicates ... ok
+test regioned_over_magazine::concurrent_alloc_no_duplicates ... ok
+test list_buddy::concurrent_alloc_dealloc_churn ... ok
+test free_list::concurrent_alloc_dealloc_churn ... ok
+test summary_buddy::concurrent_alloc_no_duplicates ... ok
+test regioned::concurrent_alloc_dealloc_churn ... ok
+test magazine::concurrent_alloc_dealloc_churn ... ok
+test summary_buddy::concurrent_alloc_dealloc_churn ... ok
+test depot::concurrent_alloc_dealloc_churn ... ok
+test regioned_over_depot::concurrent_alloc_dealloc_churn ... ok
+test regioned_over_magazine::concurrent_alloc_dealloc_churn ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 144 filtered out; finished in 0.74s
+

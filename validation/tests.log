@@ -1,0 +1,371 @@
+=== frame-alloc verify.sh — layer: tests ===
+date (UTC) : 2026-07-28T16:20:02Z
+commit     : 73bd512d07f81f6739780c6e5fc145bed9dfc39a
+host       : Linux 7.0.0-28-generic x86_64
+rustc      : rustc 1.95.0 (59807616e 2026-04-14)
+cargo      : cargo 1.95.0 (f2d3ce0bd 2026-03-21)
+
+== unit + doc tests (stable) ==
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.09s
+     Running unittests src/lib.rs (target/debug/deps/frame_alloc-8effd10c7c8673f8)
+
+running 156 tests
+test tests::bitmap_buddy::add_usable_on_uninit_panics - should panic ... ok
+test tests::bitmap_buddy::adjacent_add_regions_merge ... ok
+test tests::bitmap_buddy::add_usable_out_of_span_panics - should panic ... ok
+test tests::bitmap_buddy::alloc_on_uninit_returns_oom ... ok
+test tests::bitmap_buddy::allocate_physical_rejects_page_above_max_page ... ok
+test tests::bitmap_buddy::bitmap_hosted_past_span_start_hole ... ok
+test tests::bitmap_buddy::dealloc_invalid_page_size_panics - should panic ... ok
+test tests::bitmap_buddy::dealloc_on_uninit_panics - should panic ... ok
+test tests::bitmap_buddy::empty_usable_metadata_wont_fit ... ok
+test tests::bitmap_buddy::free_stats_split_and_merge ... ok
+test tests::bitmap_buddy::init_phys_base_not_max_aligned_rounds_down ... ok
+test tests::bitmap_buddy::managed_frames_not_written ... ok
+test tests::bitmap_buddy::max_page_above_top_block_panics - should panic ... ok
+test tests::bitmap_buddy::multi_frame_count_rounds_up_to_order ... ok
+test tests::bitmap_buddy::phantom_prefix_reserved_for_unaligned_phys_base ... ok
+test tests::bitmap_buddy::request_exceeding_max_order_is_too_large ... ok
+test tests::bitmap_buddy::reserved_frames_carved_from_pool ... ok
+test tests::bitmap_buddy::reserved_frames_zero_before_init ... ok
+test tests::bitmap_buddy::stats_total_largest_and_free_bytes ... ok
+test tests::bitmap_buddy::with_max_page_relaxes_phys_base_alignment ... ok
+test tests::bitmap_buddy::zero_orders_panics - should panic ... ok
+test tests::composition::dealloc_routes_to_owning_region_not_freeing_cpu ... ok
+test tests::composition::fast_path_cache_hit_stays_in_home_region ... ok
+test tests::composition::home_exhaustion_steals_from_other_region ... ok
+test tests::composition::per_region_caches_are_private ... ok
+test tests::composition::pinned_region_never_steals_even_with_cache ... ok
+test tests::depot::activity_stats_reset_uses_current_depot_as_peak_baseline ... ok
+test tests::depot::alloc_dealloc_single_is_lifo_and_cached ... ok
+test tests::composition::full_drain_through_both_layers_conserves ... ok
+test tests::depot::cap_below_two_panics - should panic ... ok
+test tests::depot::dealloc_caches_in_current_cpu_magazine ... ok
+test tests::depot::explicit_flush_drains_depot_and_magazines ... ok
+test tests::depot::frees_overflow_into_depot_and_other_cpu_reuses ... ok
+test tests::depot::depot_cap_zero_panics - should panic ... ok
+test tests::depot::multiframe_requests_pass_through ... ok
+test tests::depot::small_multiframe_bypasses_and_keeps_depot ... ok
+test tests::depot::non_oom_error_preserves_all_caches ... ok
+test tests::depot::satisfiable_contiguous_request_preserves_depot ... ok
+test tests::depot::single_frame_oom_steals_from_sibling_magazine ... ok
+test tests::depot::successful_backend_request_preserves_caches ... ok
+test tests::depot::zero_slots_panics - should panic ... ok
+test tests::free_list::adjacent_add_regions_merge ... ok
+test tests::depot::unsatisfiable_request_drains_all_caches ... ok
+test tests::free_list::base_too_small_panics - should panic ... ok
+test tests::depot::try_init_forwards_backend_error ... ok
+test tests::free_list::coalesce_none ... ok
+test tests::free_list::dealloc_invalid_page_size_panics - should panic ... ok
+test tests::free_list::dealloc_misaligned_phys_panics - should panic ... ok
+test tests::free_list::double_free_pred_overlap_panics - should panic ... ok
+test tests::free_list::hhdm_round_trip_and_coalesce ... ok
+test tests::free_list::coalesce_left_right_both ... ok
+test tests::free_list::double_free_succ_overlap_panics - should panic ... ok
+test tests::free_list::hole_refill_recovers_contiguous_region ... ok
+test tests::free_list::large_page_aligned_alloc ... ok
+test tests::free_list::large_page_exhaustion_and_no_max_size ... ok
+test tests::free_list::stats_total_largest_and_free_bytes ... ok
+test tests::lifo::is_full_tracks_capacity_boundary ... ok
+test tests::lifo::push_pop_is_lifo ... ok
+test tests::depot::progressive_recovery_handles_requests_below_equal_and_above_cap ... ok
+test tests::lifo::push_slice_accepts_only_what_fits ... ok
+test tests::lifo::push_slice_into_full_takes_nothing ... ok
+test tests::lifo::take_top_returns_oldest_first_and_frees_slots ... ok
+test tests::lifo::take_top_zero_is_an_empty_slice ... ok
+test tests::list_buddy::base_too_small_panics - should panic ... ok
+test tests::list_buddy::coalesce_none ... ok
+test tests::list_buddy::dealloc_invalid_page_size_panics - should panic ... ok
+test tests::list_buddy::free_stats_split_and_merge ... ok
+test tests::list_buddy::greedy_add_partial_region ... ok
+test tests::list_buddy::hole_refill_recovers_contiguous_region ... ok
+test tests::lifo::concurrent_pushes_keep_every_frame ... ok
+test tests::list_buddy::hhdm_round_trip_and_coalesce ... ok
+test tests::list_buddy::request_exceeding_max_order_is_too_large ... ok
+test tests::list_buddy::stats_total_largest_and_free_bytes ... ok
+test tests::list_buddy::top_block_size_overflow_panics - should panic ... ok
+test tests::list_buddy::zero_orders_panics - should panic ... ok
+test tests::list_buddy::multi_frame_count_rounds_up_to_order ... ok
+test tests::lock::nested_locks_restore_in_order ... ok
+test tests::lock::no_interrupt_control_is_zero_sized ... ok
+test tests::lock::release_restores_each_acquires_own_state ... ok
+test tests::lock::single_acquire_release_balances ... ok
+test tests::lifo::concurrent_pops_hand_out_each_frame_once ... ok
+test tests::magazine::alloc_dealloc_single_is_lifo_and_cached ... ok
+test tests::magazine::cap_below_two_panics - should panic ... ok
+test tests::magazine::dealloc_caches_in_current_cpu_magazine ... ok
+test tests::free_list::invariant_holds_after_random_ops ... ok
+test tests::magazine::full_magazine_spills_excess_to_backend ... ok
+test tests::magazine::genuinely_unsatisfiable_multiframe_request_still_reclaims_magazines ... ok
+test tests::magazine::multiframe_oom_reclaims_magazines_and_retries ... ok
+test tests::magazine::multiframe_requests_pass_through ... ok
+test tests::magazine::single_frame_oom_steals_from_sibling_magazine ... ok
+test tests::magazine::successful_multiframe_and_non_oom_error_preserve_magazines ... ok
+test tests::magazine::try_init_forwards_backend_error ... ok
+test tests::magazine::zero_slots_panics - should panic ... ok
+test tests::page_size::align_down_already_aligned ... ok
+test tests::page_size::align_down_unaligned ... ok
+test tests::page_size::align_up_already_aligned ... ok
+test tests::page_size::align_up_overflow ... ok
+test tests::page_size::align_up_unaligned ... ok
+test tests::page_size::bytes_matches_shift ... ok
+test tests::page_size::is_aligned_false ... ok
+test tests::page_size::is_aligned_true ... ok
+test tests::page_size::total_bytes_normal ... ok
+test tests::page_size::total_bytes_overflow ... ok
+test tests::regioned::add_usable_routes_to_owning_region ... ok
+test tests::regioned::alloc_in_chain_follows_order_and_falls_back ... ok
+test tests::regioned::alloc_in_chain_out_of_range_panics - should panic ... ok
+test tests::regioned::alloc_in_chain_empty_is_oom ... ok
+test tests::regioned::alloc_in_region_pins_and_never_steals ... ok
+test tests::regioned::dealloc_routes_by_address_not_current_cpu ... ok
+test tests::regioned::dealloc_unowned_address_panics_in_debug - should panic ... ok
+test tests::regioned::default_selector_alloc_dealloc ... ok
+test tests::regioned::drains_both_regions_and_conserves ... ok
+test tests::regioned::init_at_double_init_errors ... ok
+test tests::regioned::init_at_err_leaves_region_retryable ... ok
+test tests::regioned::init_at_out_of_range_panics - should panic ... ok
+test tests::regioned::init_at_overlapping_spans_errors ... ok
+test tests::regioned::init_at_unaligned_base_errors ... ok
+test tests::regioned::alloc_in_region_out_of_range_panics - should panic ... ok
+test tests::regioned::init_at_unaligned_span_errors ... ok
+test tests::regioned::init_at_zero_span_errors ... ok
+test tests::regioned::pad_cells_moves_each_element_exactly_once ... ok
+test tests::regioned::local_oom_steals_from_other_region ... ok
+test tests::regioned::zero_regions_panics - should panic ... ok
+test tests::spurious_oom::spurious_oom_retry_sweep ... ignored, measurement, not a pass/fail check; run with --ignored --nocapture
+test tests::summary_buddy::add_usable_on_uninit_panics - should panic ... ok
+test tests::summary_buddy::add_usable_out_of_span_panics - should panic ... ok
+test tests::summary_buddy::adjacent_add_regions_merge ... ok
+test tests::summary_buddy::alloc_on_uninit_returns_oom ... ok
+test tests::summary_buddy::allocate_physical_rejects_page_above_max_page ... ok
+test tests::lifo::guard_drop_releases_the_lock ... ok
+test tests::lock::acquire_blocks_while_held ... ok
+test tests::depot::concurrent_cross_cpu_no_double_alloc_or_leak ... ok
+test tests::lock::mutual_exclusion_under_contention ... ok
+test tests::summary_buddy::bitmap_hosted_past_span_start_hole ... ok
+test tests::summary_buddy::free_stats_split_and_merge ... ok
+test tests::summary_buddy::dealloc_invalid_page_size_panics - should panic ... ok
+test tests::summary_buddy::managed_frames_not_written ... ok
+test tests::summary_buddy::max_page_above_top_block_panics - should panic ... ok
+test tests::summary_buddy::multi_frame_count_rounds_up_to_order ... ok
+test tests::summary_buddy::phantom_prefix_reserved_for_unaligned_phys_base ... ok
+test tests::summary_buddy::request_exceeding_max_order_is_too_large ... ok
+test tests::summary_buddy::dealloc_on_uninit_panics - should panic ... ok
+test tests::summary_buddy::reserved_frames_carved_from_pool ... ok
+test tests::summary_buddy::reserved_frames_zero_before_init ... ok
+test tests::summary_buddy::init_phys_base_not_max_aligned_rounds_down ... ok
+test tests::summary_buddy::stats_total_largest_and_free_bytes ... ok
+test tests::summary_buddy::empty_usable_metadata_wont_fit ... ok
+test tests::summary_buddy::with_max_page_relaxes_phys_base_alignment ... ok
+test tests::summary_buddy::zero_orders_panics - should panic ... ok
+test tests::summary_buddy::summary_consistent_under_churn ... ok
+test tests::summary_buddy::stale_positive_summary_bit_is_repaired_on_probe ... ok
+test tests::magazine::concurrent_no_double_alloc_or_leak ... ok
+test tests::summary_buddy::summary_multiword_scan ... ok
+test tests::composition::concurrent_cross_cpu_no_double_alloc_or_leak ... ok
+test tests::summary_buddy::cursor_active_drain_refill ... ok
+test tests::spurious_oom::concurrent_cross_allocator_churn_no_loss ... ok
+
+test result: ok. 155 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 2.33s
+
+     Running tests/conformance.rs (target/debug/deps/conformance-fe8abc27e13757eb)
+
+running 162 tests
+test bitmap_buddy::add_usable_grows_free_pool ... ok
+test bitmap_buddy::alloc_is_frame_aligned_and_roundtrips ... ok
+test bitmap_buddy::drain_to_empty_then_recover ... ok
+test bitmap_buddy::empty_range_errors ... ok
+test bitmap_buddy::holes_are_never_handed_out ... ok
+test bitmap_buddy::init_err_leaves_allocator_retryable ... ok
+test bitmap_buddy::init_zero_total_frames_errors ... ok
+test bitmap_buddy::out_of_span_usable_errors ... ok
+test bitmap_buddy::overlapping_usable_errors ... ok
+test bitmap_buddy::oversized_request_errors ... ok
+test bitmap_buddy::total_bytes_stable_across_alloc ... ok
+test bitmap_buddy::second_successful_init_returns_already_initialized ... ok
+test bitmap_buddy::unaligned_range_base_errors ... ok
+test bitmap_buddy::page_size_below_base_is_invalid ... ok
+test bitmap_buddy::concurrent_alloc_no_duplicates ... ok
+test bitmap_buddy::unsorted_usable_errors ... ok
+test bitmap_buddy::unaligned_range_len_errors ... ok
+test depot::add_usable_grows_free_pool ... ok
+test depot::alloc_is_frame_aligned_and_roundtrips ... ok
+test depot::drain_to_empty_then_recover ... ok
+test depot::empty_range_errors ... ok
+test depot::holes_are_never_handed_out ... ok
+test depot::init_err_leaves_allocator_retryable ... ok
+test depot::init_zero_total_frames_errors ... ok
+test bitmap_buddy::concurrent_alloc_dealloc_churn ... ok
+test depot::out_of_span_usable_errors ... ok
+test depot::concurrent_alloc_no_duplicates ... ok
+test depot::overlapping_usable_errors ... ok
+test depot::oversized_request_errors ... ok
+test depot::page_size_below_base_is_invalid ... ok
+test depot::second_successful_init_returns_already_initialized ... ok
+test depot::total_bytes_stable_across_alloc ... ok
+test depot::unaligned_range_base_errors ... ok
+test depot::unaligned_range_len_errors ... ok
+test free_list::add_usable_grows_free_pool ... ok
+test free_list::alloc_is_frame_aligned_and_roundtrips ... ok
+test free_list::drain_to_empty_then_recover ... ok
+test free_list::init_err_leaves_allocator_retryable ... ok
+test depot::unsorted_usable_errors ... ok
+test free_list::empty_range_errors ... ok
+test free_list::holes_are_never_handed_out ... ok
+test free_list::overlapping_usable_errors ... ok
+test free_list::oversized_request_errors ... ok
+test free_list::init_zero_total_frames_errors ... ok
+test free_list::out_of_span_usable_errors ... ok
+test free_list::unaligned_range_len_errors ... ok
+test free_list::second_successful_init_returns_already_initialized ... ok
+test free_list::total_bytes_stable_across_alloc ... ok
+test free_list::unaligned_range_base_errors ... ok
+test depot::concurrent_alloc_dealloc_churn ... ok
+test free_list::page_size_below_base_is_invalid ... ok
+test list_buddy::add_usable_grows_free_pool ... ok
+test list_buddy::drain_to_empty_then_recover ... ok
+test free_list::unsorted_usable_errors ... ok
+test list_buddy::empty_range_errors ... ok
+test list_buddy::holes_are_never_handed_out ... ok
+test list_buddy::init_err_leaves_allocator_retryable ... ok
+test list_buddy::init_zero_total_frames_errors ... ok
+test list_buddy::out_of_span_usable_errors ... ok
+test list_buddy::overlapping_usable_errors ... ok
+test list_buddy::oversized_request_errors ... ok
+test list_buddy::page_size_below_base_is_invalid ... ok
+test list_buddy::second_successful_init_returns_already_initialized ... ok
+test list_buddy::alloc_is_frame_aligned_and_roundtrips ... ok
+test list_buddy::total_bytes_stable_across_alloc ... ok
+test free_list::concurrent_alloc_no_duplicates ... ok
+test list_buddy::unaligned_range_base_errors ... ok
+test list_buddy::concurrent_alloc_no_duplicates ... ok
+test magazine::add_usable_grows_free_pool ... ok
+test magazine::alloc_is_frame_aligned_and_roundtrips ... ok
+test list_buddy::unaligned_range_len_errors ... ok
+test list_buddy::unsorted_usable_errors ... ok
+test magazine::empty_range_errors ... ok
+test magazine::init_zero_total_frames_errors ... ok
+test magazine::init_err_leaves_allocator_retryable ... ok
+test magazine::overlapping_usable_errors ... ok
+test list_buddy::concurrent_alloc_dealloc_churn ... ok
+test magazine::oversized_request_errors ... ok
+test magazine::page_size_below_base_is_invalid ... ok
+test magazine::second_successful_init_returns_already_initialized ... ok
+test magazine::unaligned_range_base_errors ... ok
+test magazine::unaligned_range_len_errors ... ok
+test magazine::unsorted_usable_errors ... ok
+test regioned::add_usable_grows_free_pool ... ok
+test magazine::total_bytes_stable_across_alloc ... ok
+test regioned::alloc_is_frame_aligned_and_roundtrips ... ok
+test magazine::out_of_span_usable_errors ... ok
+test magazine::drain_to_empty_then_recover ... ok
+test magazine::concurrent_alloc_no_duplicates ... ok
+test free_list::concurrent_alloc_dealloc_churn ... ok
+test magazine::concurrent_alloc_dealloc_churn ... ok
+test magazine::holes_are_never_handed_out ... ok
+test regioned::drain_to_empty_then_recover ... ok
+test regioned::concurrent_alloc_no_duplicates ... ok
+test regioned::empty_range_errors ... ok
+test regioned::holes_are_never_handed_out ... ok
+test regioned::out_of_span_usable_errors ... ok
+test regioned::init_err_leaves_allocator_retryable ... ok
+test regioned::overlapping_usable_errors ... ok
+test regioned::oversized_request_errors ... ok
+test regioned::page_size_below_base_is_invalid ... ok
+test regioned::init_zero_total_frames_errors ... ok
+test regioned::unaligned_range_base_errors ... ok
+test regioned::unsorted_usable_errors ... ok
+test regioned::unaligned_range_len_errors ... ok
+test regioned_over_depot::alloc_is_frame_aligned_and_roundtrips ... ok
+test regioned::total_bytes_stable_across_alloc ... ok
+test regioned::second_successful_init_returns_already_initialized ... ok
+test regioned_over_depot::drain_to_empty_then_recover ... ok
+test regioned_over_depot::empty_range_errors ... ok
+test regioned_over_depot::holes_are_never_handed_out ... ok
+test regioned_over_depot::add_usable_grows_free_pool ... ok
+test regioned_over_depot::oversized_request_errors ... ok
+test regioned_over_depot::concurrent_alloc_no_duplicates ... ok
+test regioned::concurrent_alloc_dealloc_churn ... ok
+test regioned_over_depot::out_of_span_usable_errors ... ok
+test regioned_over_depot::init_zero_total_frames_errors ... ok
+test regioned_over_depot::overlapping_usable_errors ... ok
+test regioned_over_depot::init_err_leaves_allocator_retryable ... ok
+test regioned_over_depot::unsorted_usable_errors ... ok
+test regioned_over_magazine::alloc_is_frame_aligned_and_roundtrips ... ok
+test regioned_over_depot::second_successful_init_returns_already_initialized ... ok
+test regioned_over_depot::total_bytes_stable_across_alloc ... ok
+test regioned_over_depot::unaligned_range_base_errors ... ok
+test regioned_over_depot::unaligned_range_len_errors ... ok
+test regioned_over_magazine::add_usable_grows_free_pool ... ok
+test regioned_over_magazine::empty_range_errors ... ok
+test regioned_over_depot::page_size_below_base_is_invalid ... ok
+test regioned_over_magazine::drain_to_empty_then_recover ... ok
+test regioned_over_magazine::init_err_leaves_allocator_retryable ... ok
+test regioned_over_magazine::out_of_span_usable_errors ... ok
+test regioned_over_magazine::overlapping_usable_errors ... ok
+test regioned_over_magazine::page_size_below_base_is_invalid ... ok
+test regioned_over_magazine::oversized_request_errors ... ok
+test regioned_over_magazine::holes_are_never_handed_out ... ok
+test regioned_over_magazine::second_successful_init_returns_already_initialized ... ok
+test regioned_over_magazine::init_zero_total_frames_errors ... ok
+test regioned_over_magazine::total_bytes_stable_across_alloc ... ok
+test regioned_over_magazine::concurrent_alloc_no_duplicates ... ok
+test summary_buddy::add_usable_grows_free_pool ... ok
+test regioned_over_magazine::unaligned_range_base_errors ... ok
+test regioned_over_magazine::unaligned_range_len_errors ... ok
+test regioned_over_magazine::unsorted_usable_errors ... ok
+test summary_buddy::alloc_is_frame_aligned_and_roundtrips ... ok
+test summary_buddy::drain_to_empty_then_recover ... ok
+test summary_buddy::holes_are_never_handed_out ... ok
+test summary_buddy::empty_range_errors ... ok
+test summary_buddy::concurrent_alloc_no_duplicates ... ok
+test regioned_over_magazine::concurrent_alloc_dealloc_churn ... ok
+test summary_buddy::out_of_span_usable_errors ... ok
+test summary_buddy::init_zero_total_frames_errors ... ok
+test summary_buddy::init_err_leaves_allocator_retryable ... ok
+test summary_buddy::overlapping_usable_errors ... ok
+test summary_buddy::oversized_request_errors ... ok
+test summary_buddy::page_size_below_base_is_invalid ... ok
+test summary_buddy::second_successful_init_returns_already_initialized ... ok
+test summary_buddy::unaligned_range_len_errors ... ok
+test summary_buddy::unsorted_usable_errors ... ok
+test summary_buddy::total_bytes_stable_across_alloc ... ok
+test summary_buddy::unaligned_range_base_errors ... ok
+test summary_buddy::concurrent_alloc_dealloc_churn ... ok
+test regioned_over_depot::concurrent_alloc_dealloc_churn ... ok
+
+test result: ok. 162 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+     Running tests/property.rs (target/debug/deps/property-d22e0418e8ec0a35)
+
+running 20 tests
+test bitmap_buddy_matches_occupancy_oracle_hhdm ... ok
+test free_list_matches_occupancy_oracle ... ok
+test free_list_matches_occupancy_oracle_holed ... ok
+test depot_matches_occupancy_oracle ... ok
+test depot_matches_occupancy_oracle_holed ... ok
+test bitmap_buddy_matches_occupancy_oracle_holed ... ok
+test bitmap_buddy_matches_occupancy_oracle ... ok
+test free_list_matches_occupancy_oracle_hhdm ... ok
+test list_buddy_matches_occupancy_oracle_hhdm ... ok
+test list_buddy_matches_occupancy_oracle ... ok
+test magazine_matches_occupancy_oracle ... ok
+test magazine_matches_occupancy_oracle_holed ... ok
+test regioned_matches_occupancy_oracle_holed ... ok
+test list_buddy_matches_occupancy_oracle_holed ... ok
+test regioned_matches_occupancy_oracle_three_regions ... ok
+test regioned_matches_occupancy_oracle_two_regions ... ok
+test summary_buddy_matches_occupancy_oracle ... ok
+test summary_buddy_matches_occupancy_oracle_holed ... ok
+test regioned_over_magazine_matches_occupancy_oracle ... ok
+test summary_buddy_matches_occupancy_oracle_hhdm ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.21s
+
+   Doc-tests frame_alloc
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

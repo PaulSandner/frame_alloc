@@ -191,9 +191,6 @@ scripts/                verify.sh (validation layers), capture_meta.py (run prov
 docs/                   figures used by this README
 ```
 
-`figures/` and `thesis/` are intentionally untracked: the thesis source and its plots live
-outside this repository.
-
 ## Reproducibility
 
 Raw measurements are reproducible from this repository, the plots are not. Figures in the

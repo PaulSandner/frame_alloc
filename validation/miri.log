@@ -1,0 +1,28 @@
+=== frame-alloc verify.sh — layer: miri ===
+date (UTC) : 2026-07-28T16:20:26Z
+commit     : 73bd512d07f81f6739780c6e5fc145bed9dfc39a
+host       : Linux 7.0.0-28-generic x86_64
+rustc      : rustc 1.95.0 (59807616e 2026-04-14)
+cargo      : cargo 1.95.0 (f2d3ce0bd 2026-03-21)
+nightly    : rustc 1.98.0-nightly (c397dae80 2026-07-02)
+miri       : miri 0.1.0 (c397dae808 2026-07-02)
+
+== Miri — UB / provenance check on the real allocators (curated subset) ==
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.09s
+     Running unittests src/lib.rs (target/miri/x86_64-unknown-linux-gnu/debug/deps/frame_alloc-561db4baa4ac7141)
+
+running 11 tests
+test tests::bitmap_buddy::managed_frames_not_written ... ok
+test tests::bitmap_buddy::phantom_prefix_reserved_for_unaligned_phys_base ... ok
+test tests::depot::frees_overflow_into_depot_and_other_cpu_reuses ... ok
+test tests::free_list::coalesce_left_right_both ... ok
+test tests::free_list::hhdm_round_trip_and_coalesce ... ok
+test tests::free_list::large_page_aligned_alloc ... ok
+test tests::list_buddy::hhdm_round_trip_and_coalesce ... ok
+test tests::magazine::full_magazine_spills_excess_to_backend ... ok
+test tests::regioned::default_selector_alloc_dealloc ... ok
+test tests::summary_buddy::managed_frames_not_written ... ok
+test tests::summary_buddy::phantom_prefix_reserved_for_unaligned_phys_base ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 145 filtered out; finished in 12.19s
+

@@ -1,0 +1,605 @@
+=== frame-alloc verify.sh — layer: miri-concurrent ===
+date (UTC) : 2026-07-28T16:20:40Z
+commit     : 73bd512d07f81f6739780c6e5fc145bed9dfc39a
+host       : Linux 7.0.0-28-generic x86_64
+rustc      : rustc 1.95.0 (59807616e 2026-04-14)
+cargo      : cargo 1.95.0 (f2d3ce0bd 2026-03-21)
+nightly    : rustc 1.98.0-nightly (c397dae80 2026-07-02)
+miri       : miri 0.1.0 (c397dae808 2026-07-02)
+
+== Miri (concurrent) — weak-memory emulation + schedule exploration ==
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/miri/x86_64-unknown-linux-gnu/debug/deps/frame_alloc-561db4baa4ac7141)
+Trying seed: 0
+Trying seed: 15
+Trying seed: 12
+Trying seed: 10
+Trying seed: 14
+Trying seed: 13
+Trying seed: 11
+Trying seed: 9
+
+running 7 tests
+
+running 7 tests
+
+running 7 tests
+test tests::composition::concurrent_cross_cpu_no_double_alloc_or_leak ... test tests::composition::concurrent_cross_cpu_no_double_alloc_or_leak ... 
+running 7 tests
+test tests::composition::concurrent_cross_cpu_no_double_alloc_or_leak ... 
+running 7 tests
+
+running 7 tests
+
+running 7 tests
+test tests::composition::concurrent_cross_cpu_no_double_alloc_or_leak ... 
+running 7 tests
+test tests::composition::concurrent_cross_cpu_no_double_alloc_or_leak ... test tests::composition::concurrent_cross_cpu_no_double_alloc_or_leak ... test tests::composition::concurrent_cross_cpu_no_double_alloc_or_leak ... test tests::composition::concurrent_cross_cpu_no_double_alloc_or_leak ... okok
+
+test tests::depot::concurrent_cross_cpu_no_double_alloc_or_leak ... test tests::depot::concurrent_cross_cpu_no_double_alloc_or_leak ... ok
+test tests::depot::concurrent_cross_cpu_no_double_alloc_or_leak ... ok
+test tests::depot::concurrent_cross_cpu_no_double_alloc_or_leak ... ok
+test tests::depot::concurrent_cross_cpu_no_double_alloc_or_leak ... okok
+
+test tests::depot::concurrent_cross_cpu_no_double_alloc_or_leak ... test tests::depot::concurrent_cross_cpu_no_double_alloc_or_leak ... ok
+test tests::depot::concurrent_cross_cpu_no_double_alloc_or_leak ... ok
+test tests::lifo::concurrent_pops_hand_out_each_frame_once ... ok
+test tests::lifo::concurrent_pops_hand_out_each_frame_once ... ok
+test tests::lifo::concurrent_pops_hand_out_each_frame_once ... ok
+test tests::lifo::concurrent_pushes_keep_every_frame ... ok
+test tests::lifo::concurrent_pops_hand_out_each_frame_once ... ok
+test tests::lifo::concurrent_pushes_keep_every_frame ... ok
+test tests::lifo::concurrent_pops_hand_out_each_frame_once ... ok
+test tests::lifo::concurrent_pops_hand_out_each_frame_once ... ok
+test tests::lifo::concurrent_pops_hand_out_each_frame_once ... okok
+
+test tests::lock::mutual_exclusion_under_contention ... test tests::lifo::concurrent_pops_hand_out_each_frame_once ... ok
+test tests::lifo::concurrent_pushes_keep_every_frame ... ok
+test tests::lock::mutual_exclusion_under_contention ... ok
+ok
+oktest tests::lifo::concurrent_pushes_keep_every_frame ... 
+test tests::lifo::concurrent_pushes_keep_every_frame ... test tests::lifo::concurrent_pushes_keep_every_frame ... ok
+test tests::lifo::concurrent_pushes_keep_every_frame ... ok
+test tests::lifo::concurrent_pushes_keep_every_frame ... ok
+test tests::lock::mutual_exclusion_under_contention ... ok
+test tests::lock::mutual_exclusion_under_contention ... ok
+test tests::lock::mutual_exclusion_under_contention ... ok
+test tests::lock::mutual_exclusion_under_contention ... ok
+ok
+test tests::lock::mutual_exclusion_under_contention ... test tests::lock::mutual_exclusion_under_contention ... ok
+test tests::magazine::concurrent_no_double_alloc_or_leak ... ok
+test tests::magazine::concurrent_no_double_alloc_or_leak ... ok
+ok
+test tests::magazine::concurrent_no_double_alloc_or_leak ... test tests::magazine::concurrent_no_double_alloc_or_leak ... ok
+oktest tests::magazine::concurrent_no_double_alloc_or_leak ... 
+test tests::magazine::concurrent_no_double_alloc_or_leak ... ok
+oktest tests::magazine::concurrent_no_double_alloc_or_leak ... 
+test tests::magazine::concurrent_no_double_alloc_or_leak ... ok
+test tests::spurious_oom::concurrent_cross_allocator_churn_no_loss ... ok
+ok
+test tests::spurious_oom::concurrent_cross_allocator_churn_no_loss ... test tests::spurious_oom::concurrent_cross_allocator_churn_no_loss ... ok
+test tests::spurious_oom::concurrent_cross_allocator_churn_no_loss ... ok
+test tests::spurious_oom::concurrent_cross_allocator_churn_no_loss ... ok
+test tests::spurious_oom::concurrent_cross_allocator_churn_no_loss ... ok
+test tests::spurious_oom::concurrent_cross_allocator_churn_no_loss ... ok
+test tests::spurious_oom::concurrent_cross_allocator_churn_no_loss ... ok
+
+test result: okok
+
+test result: . 7 passed; 0 failed; 0 ignored; 0 measured; 149 filtered outok; finished in 26.80s
+
+. 7 passed; 0 failed; 0 ignored; 0 measured; 149 filtered outTrying seed: 8
+; finished in 26.68s
+
+Trying seed: 1
+ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 149 filtered out; finished in 27.29s
+
+Trying seed: 7
+ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 149 filtered out; finished in 27.87s
+
+Trying seed: 6
+ok
+
+test result: ok
+okok
+test result: 
+ok. 7 passed; 0 failed; 0 ignored; 0 measured; 149 filtered out
+test result: . 7 passed; 0 failed; 0 ignored; 0 measured; 149 filtered outok; finished in 28.63s
+
+; finished in 28.66s
+
+. 7 passed; 0 failed; 0 ignored; 0 measured; 149 filtered outTrying seed: 5
+; finished in 28.30sTrying seed: 4
+
+
+Trying seed: 3
+ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 149 filtered out; finished in 28.39s
+
+Trying seed: 2
+
+running 7 tests
+
+running 7 tests
+test tests::composition::concurrent_cross_cpu_no_double_alloc_or_leak ... test tests::composition::concurrent_cross_cpu_no_double_alloc_or_leak ... 
+running 7 tests
+test tests::composition::concurrent_cross_cpu_no_double_alloc_or_leak ... 
+running 7 tests
+test tests::composition::concurrent_cross_cpu_no_double_alloc_or_leak ... 
+running 7 tests
+test tests::composition::concurrent_cross_cpu_no_double_alloc_or_leak ... 
+running 7 tests
+
+running 7 tests
+test tests::composition::concurrent_cross_cpu_no_double_alloc_or_leak ... test tests::composition::concurrent_cross_cpu_no_double_alloc_or_leak ... 
+running 7 tests
+test tests::composition::concurrent_cross_cpu_no_double_alloc_or_leak ... ok
+test tests::depot::concurrent_cross_cpu_no_double_alloc_or_leak ... ok
+ok
+test tests::depot::concurrent_cross_cpu_no_double_alloc_or_leak ... test tests::depot::concurrent_cross_cpu_no_double_alloc_or_leak ... ok
+test tests::depot::concurrent_cross_cpu_no_double_alloc_or_leak ... ok
+test tests::depot::concurrent_cross_cpu_no_double_alloc_or_leak ... ok
+test tests::depot::concurrent_cross_cpu_no_double_alloc_or_leak ... ok
+test tests::depot::concurrent_cross_cpu_no_double_alloc_or_leak ... ok
+test tests::depot::concurrent_cross_cpu_no_double_alloc_or_leak ... ok
+test tests::lifo::concurrent_pops_hand_out_each_frame_once ... ok
+test tests::lifo::concurrent_pops_hand_out_each_frame_once ... ok
+test tests::lifo::concurrent_pops_hand_out_each_frame_once ... ok
+test tests::lifo::concurrent_pushes_keep_every_frame ... ok
+test tests::lifo::concurrent_pops_hand_out_each_frame_once ... ok
+test tests::lifo::concurrent_pushes_keep_every_frame ... ok
+test tests::lifo::concurrent_pops_hand_out_each_frame_once ... ok
+test tests::lock::mutual_exclusion_under_contention ... ok
+ok
+test tests::lifo::concurrent_pops_hand_out_each_frame_once ... test tests::lifo::concurrent_pushes_keep_every_frame ... ok
+test tests::lifo::concurrent_pushes_keep_every_frame ... ok
+test tests::lock::mutual_exclusion_under_contention ... ok
+test tests::lifo::concurrent_pushes_keep_every_frame ... ok
+test tests::lifo::concurrent_pushes_keep_every_frame ... ok
+test tests::lock::mutual_exclusion_under_contention ... ok
+ok
+test tests::lock::mutual_exclusion_under_contention ... test tests::lifo::concurrent_pops_hand_out_each_frame_once ... ok
+test tests::lifo::concurrent_pops_hand_out_each_frame_once ... ok
+test tests::lock::mutual_exclusion_under_contention ... ok
+test tests::lock::mutual_exclusion_under_contention ... ok
+test tests::lifo::concurrent_pushes_keep_every_frame ... ok
+test tests::lifo::concurrent_pushes_keep_every_frame ... ok
+test tests::lock::mutual_exclusion_under_contention ... ok
+test tests::lock::mutual_exclusion_under_contention ... ok
+test tests::magazine::concurrent_no_double_alloc_or_leak ... ok
+test tests::magazine::concurrent_no_double_alloc_or_leak ... ok
+test tests::magazine::concurrent_no_double_alloc_or_leak ... ok
+test tests::magazine::concurrent_no_double_alloc_or_leak ... ok
+test tests::magazine::concurrent_no_double_alloc_or_leak ... ok
+test tests::magazine::concurrent_no_double_alloc_or_leak ... ok
+test tests::magazine::concurrent_no_double_alloc_or_leak ... ok
+test tests::magazine::concurrent_no_double_alloc_or_leak ... ok
+test tests::spurious_oom::concurrent_cross_allocator_churn_no_loss ... ok
+test tests::spurious_oom::concurrent_cross_allocator_churn_no_loss ... ok
+test tests::spurious_oom::concurrent_cross_allocator_churn_no_loss ... ok
+oktest tests::spurious_oom::concurrent_cross_allocator_churn_no_loss ... 
+test tests::spurious_oom::concurrent_cross_allocator_churn_no_loss ... ok
+test tests::spurious_oom::concurrent_cross_allocator_churn_no_loss ... ok
+test tests::spurious_oom::concurrent_cross_allocator_churn_no_loss ... ok
+test tests::spurious_oom::concurrent_cross_allocator_churn_no_loss ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 149 filtered out; finished in 27.91s
+
+ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 149 filtered outok
+; finished in 28.38s
+
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 149 filtered out; finished in 26.53s
+
+ok
+
+test result: okok
+
+. 7 passed; 0 failed; 0 ignored; 0 measured; 149 filtered outtest result: ok; finished in 27.07s
+
+. 7 passed; 0 failed; 0 ignored; 0 measured; 149 filtered out; finished in 29.41s
+
+ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 149 filtered out; finished in 28.23s
+
+ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 149 filtered out; finished in 28.51s
+
+ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 149 filtered out; finished in 29.38s
+
+     Running tests/conformance.rs (target/miri/x86_64-unknown-linux-gnu/debug/deps/conformance-9b8c952755ed3533)
+Trying seed: 0
+Trying seed: 15
+Trying seed: 14
+Trying seed: 13
+Trying seed: 11
+Trying seed: 10
+Trying seed: 9
+Trying seed: 12
+
+running 18 tests
+
+running 18 tests
+
+running 18 tests
+
+running 18 tests
+
+running 18 tests
+test bitmap_buddy::concurrent_alloc_dealloc_churn ... test bitmap_buddy::concurrent_alloc_dealloc_churn ... test bitmap_buddy::concurrent_alloc_dealloc_churn ... 
+running 18 tests
+
+running 18 tests
+test bitmap_buddy::concurrent_alloc_dealloc_churn ... 
+running 18 tests
+test bitmap_buddy::concurrent_alloc_dealloc_churn ... test bitmap_buddy::concurrent_alloc_dealloc_churn ... test bitmap_buddy::concurrent_alloc_dealloc_churn ... test bitmap_buddy::concurrent_alloc_dealloc_churn ... okok
+
+ok
+test bitmap_buddy::concurrent_alloc_no_duplicates ... okok
+test bitmap_buddy::concurrent_alloc_no_duplicates ... ok
+
+test bitmap_buddy::concurrent_alloc_no_duplicates ... test bitmap_buddy::concurrent_alloc_no_duplicates ... ok
+ok
+test bitmap_buddy::concurrent_alloc_no_duplicates ... test bitmap_buddy::concurrent_alloc_no_duplicates ... test bitmap_buddy::concurrent_alloc_no_duplicates ... test bitmap_buddy::concurrent_alloc_no_duplicates ... ok
+test depot::concurrent_alloc_dealloc_churn ... okokok
+
+
+ok
+test depot::concurrent_alloc_dealloc_churn ... oktest depot::concurrent_alloc_dealloc_churn ... test depot::concurrent_alloc_dealloc_churn ... 
+okok
+
+test depot::concurrent_alloc_dealloc_churn ... test depot::concurrent_alloc_dealloc_churn ... test depot::concurrent_alloc_dealloc_churn ... test depot::concurrent_alloc_dealloc_churn ... ok
+test depot::concurrent_alloc_no_duplicates ... ok
+ok
+test depot::concurrent_alloc_no_duplicates ... test depot::concurrent_alloc_no_duplicates ... ok
+test depot::concurrent_alloc_no_duplicates ... ok
+test depot::concurrent_alloc_no_duplicates ... ok
+test depot::concurrent_alloc_no_duplicates ... ok
+test depot::concurrent_alloc_no_duplicates ... ok
+test depot::concurrent_alloc_no_duplicates ... ok
+test free_list::concurrent_alloc_dealloc_churn ... ok
+test free_list::concurrent_alloc_dealloc_churn ... okok
+
+test free_list::concurrent_alloc_dealloc_churn ... test free_list::concurrent_alloc_dealloc_churn ... ok
+test free_list::concurrent_alloc_dealloc_churn ... ok
+test free_list::concurrent_alloc_dealloc_churn ... ok
+test free_list::concurrent_alloc_dealloc_churn ... ok
+test free_list::concurrent_alloc_dealloc_churn ... ok
+test free_list::concurrent_alloc_no_duplicates ... ok
+test free_list::concurrent_alloc_no_duplicates ... okok
+
+ok
+test free_list::concurrent_alloc_no_duplicates ... test free_list::concurrent_alloc_no_duplicates ... ok
+test free_list::concurrent_alloc_no_duplicates ... test free_list::concurrent_alloc_no_duplicates ... ok
+test free_list::concurrent_alloc_no_duplicates ... ok
+test list_buddy::concurrent_alloc_dealloc_churn ... ok
+test free_list::concurrent_alloc_no_duplicates ... ok
+test list_buddy::concurrent_alloc_dealloc_churn ... ok
+ok
+test list_buddy::concurrent_alloc_dealloc_churn ... test list_buddy::concurrent_alloc_dealloc_churn ... ok
+ok
+test list_buddy::concurrent_alloc_dealloc_churn ... ok
+test list_buddy::concurrent_alloc_dealloc_churn ... test list_buddy::concurrent_alloc_dealloc_churn ... ok
+test list_buddy::concurrent_alloc_dealloc_churn ... ok
+test list_buddy::concurrent_alloc_no_duplicates ... ok
+test list_buddy::concurrent_alloc_no_duplicates ... ok
+ok
+test list_buddy::concurrent_alloc_no_duplicates ... test list_buddy::concurrent_alloc_no_duplicates ... ok
+test list_buddy::concurrent_alloc_no_duplicates ... ok
+ok
+test list_buddy::concurrent_alloc_no_duplicates ... test magazine::concurrent_alloc_dealloc_churn ... ok
+test list_buddy::concurrent_alloc_no_duplicates ... ok
+test list_buddy::concurrent_alloc_no_duplicates ... ok
+test magazine::concurrent_alloc_dealloc_churn ... ok
+test magazine::concurrent_alloc_dealloc_churn ... ok
+test magazine::concurrent_alloc_dealloc_churn ... ok
+test magazine::concurrent_alloc_dealloc_churn ... ok
+test magazine::concurrent_alloc_no_duplicates ... ok
+test magazine::concurrent_alloc_dealloc_churn ... ok
+test magazine::concurrent_alloc_dealloc_churn ... ok
+test magazine::concurrent_alloc_dealloc_churn ... ok
+test magazine::concurrent_alloc_no_duplicates ... ok
+test magazine::concurrent_alloc_no_duplicates ... ok
+test magazine::concurrent_alloc_no_duplicates ... ok
+test regioned::concurrent_alloc_dealloc_churn ... ok
+test magazine::concurrent_alloc_no_duplicates ... ok
+test regioned::concurrent_alloc_dealloc_churn ... ok
+test magazine::concurrent_alloc_no_duplicates ... ok
+ok
+test magazine::concurrent_alloc_no_duplicates ... test magazine::concurrent_alloc_no_duplicates ... ok
+test regioned::concurrent_alloc_dealloc_churn ... ok
+ok
+test regioned::concurrent_alloc_dealloc_churn ... test regioned::concurrent_alloc_no_duplicates ... ok
+ok
+test regioned::concurrent_alloc_no_duplicates ... test regioned::concurrent_alloc_dealloc_churn ... ok
+oktest regioned::concurrent_alloc_dealloc_churn ... 
+test regioned::concurrent_alloc_no_duplicates ... ok
+ok
+ok
+test regioned_over_depot::concurrent_alloc_dealloc_churn ... test regioned::concurrent_alloc_no_duplicates ... test regioned::concurrent_alloc_dealloc_churn ... ok
+test regioned::concurrent_alloc_dealloc_churn ... ok
+test regioned_over_depot::concurrent_alloc_dealloc_churn ... ok
+ok
+test regioned::concurrent_alloc_no_duplicates ... test regioned_over_depot::concurrent_alloc_dealloc_churn ... ok
+test regioned::concurrent_alloc_no_duplicates ... ok
+test regioned_over_depot::concurrent_alloc_dealloc_churn ... ok
+test regioned::concurrent_alloc_no_duplicates ... ok
+test regioned::concurrent_alloc_no_duplicates ... ok
+test regioned_over_depot::concurrent_alloc_dealloc_churn ... ok
+test regioned_over_depot::concurrent_alloc_dealloc_churn ... ok
+test regioned_over_depot::concurrent_alloc_dealloc_churn ... ok
+test regioned_over_depot::concurrent_alloc_dealloc_churn ... ok
+test regioned_over_depot::concurrent_alloc_no_duplicates ... ok
+test regioned_over_depot::concurrent_alloc_no_duplicates ... ok
+test regioned_over_depot::concurrent_alloc_no_duplicates ... ok
+test regioned_over_depot::concurrent_alloc_no_duplicates ... ok
+test regioned_over_depot::concurrent_alloc_no_duplicates ... ok
+ok
+test regioned_over_magazine::concurrent_alloc_dealloc_churn ... test regioned_over_depot::concurrent_alloc_no_duplicates ... ok
+test regioned_over_magazine::concurrent_alloc_dealloc_churn ... ok
+oktest regioned_over_magazine::concurrent_alloc_dealloc_churn ... 
+test regioned_over_depot::concurrent_alloc_no_duplicates ... ok
+test regioned_over_depot::concurrent_alloc_no_duplicates ... ok
+test regioned_over_magazine::concurrent_alloc_dealloc_churn ... ok
+test regioned_over_magazine::concurrent_alloc_dealloc_churn ... ok
+test regioned_over_magazine::concurrent_alloc_dealloc_churn ... ok
+test regioned_over_magazine::concurrent_alloc_no_duplicates ... ok
+test regioned_over_magazine::concurrent_alloc_dealloc_churn ... ok
+test regioned_over_magazine::concurrent_alloc_no_duplicates ... ok
+test regioned_over_magazine::concurrent_alloc_no_duplicates ... ok
+test regioned_over_magazine::concurrent_alloc_dealloc_churn ... ok
+test regioned_over_magazine::concurrent_alloc_no_duplicates ... ok
+test summary_buddy::concurrent_alloc_dealloc_churn ... ok
+test summary_buddy::concurrent_alloc_dealloc_churn ... ok
+test summary_buddy::concurrent_alloc_dealloc_churn ... okok
+
+test regioned_over_magazine::concurrent_alloc_no_duplicates ... test regioned_over_magazine::concurrent_alloc_no_duplicates ... ok
+ok
+test summary_buddy::concurrent_alloc_dealloc_churn ... test regioned_over_magazine::concurrent_alloc_no_duplicates ... ok
+ok
+test regioned_over_magazine::concurrent_alloc_no_duplicates ... test summary_buddy::concurrent_alloc_no_duplicates ... ok
+test summary_buddy::concurrent_alloc_no_duplicates ... ok
+test summary_buddy::concurrent_alloc_no_duplicates ... ok
+test summary_buddy::concurrent_alloc_no_duplicates ... ok
+test summary_buddy::concurrent_alloc_dealloc_churn ... ok
+ok
+test summary_buddy::concurrent_alloc_dealloc_churn ... test summary_buddy::concurrent_alloc_dealloc_churn ... ok
+ok
+
+test result: 
+oktest result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 144 filtered out. 18 passed; 0 failed; 0 ignored; 0 measured; 144 filtered outok; finished in 22.16s; finished in 22.35s
+
+
+
+
+Trying seed: 8
+Trying seed: 7
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 144 filtered out; finished in 22.74s
+
+Trying seed: 6
+ok
+
+test result: okok
+test summary_buddy::concurrent_alloc_dealloc_churn ... . 18 passed; 0 failed; 0 ignored; 0 measured; 144 filtered out; finished in 23.27s
+
+Trying seed: 5
+ok
+ok
+test summary_buddy::concurrent_alloc_no_duplicates ... test summary_buddy::concurrent_alloc_no_duplicates ... ok
+test summary_buddy::concurrent_alloc_no_duplicates ... ok
+test summary_buddy::concurrent_alloc_no_duplicates ... ok
+ok
+
+test result: ok
+test result: ok
+ok
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 144 filtered out. 18 passed; 0 failed; 0 ignored; 0 measured; 144 filtered out; finished in 23.53s; finished in 23.91s
+
+. 18 passed; 0 failed; 0 ignored; 0 measured; 144 filtered out
+
+; finished in 24.26sTrying seed: 1
+
+
+Trying seed: 4
+Trying seed: 3
+ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 144 filtered out; finished in 24.90s
+
+Trying seed: 2
+
+running 18 tests
+test bitmap_buddy::concurrent_alloc_dealloc_churn ... 
+running 18 tests
+test bitmap_buddy::concurrent_alloc_dealloc_churn ... 
+running 18 tests
+test bitmap_buddy::concurrent_alloc_dealloc_churn ... 
+running 18 tests
+test bitmap_buddy::concurrent_alloc_dealloc_churn ... ok
+test bitmap_buddy::concurrent_alloc_no_duplicates ... ok
+test bitmap_buddy::concurrent_alloc_no_duplicates ... ok
+test bitmap_buddy::concurrent_alloc_no_duplicates ... ok
+test bitmap_buddy::concurrent_alloc_no_duplicates ... ok
+test depot::concurrent_alloc_dealloc_churn ... 
+running 18 tests
+
+running 18 tests
+test bitmap_buddy::concurrent_alloc_dealloc_churn ... test bitmap_buddy::concurrent_alloc_dealloc_churn ... 
+running 18 tests
+ok
+test bitmap_buddy::concurrent_alloc_dealloc_churn ... oktest depot::concurrent_alloc_dealloc_churn ... 
+test depot::concurrent_alloc_dealloc_churn ... ok
+test depot::concurrent_alloc_dealloc_churn ... 
+running 18 tests
+test bitmap_buddy::concurrent_alloc_dealloc_churn ... ok
+ok
+test bitmap_buddy::concurrent_alloc_no_duplicates ... test bitmap_buddy::concurrent_alloc_no_duplicates ... ok
+test bitmap_buddy::concurrent_alloc_no_duplicates ... ok
+test bitmap_buddy::concurrent_alloc_no_duplicates ... ok
+ok
+oktest depot::concurrent_alloc_dealloc_churn ... 
+test depot::concurrent_alloc_no_duplicates ... test depot::concurrent_alloc_dealloc_churn ... ok
+test depot::concurrent_alloc_dealloc_churn ... ok
+test depot::concurrent_alloc_no_duplicates ... ok
+test depot::concurrent_alloc_no_duplicates ... ok
+ok
+test depot::concurrent_alloc_dealloc_churn ... test depot::concurrent_alloc_no_duplicates ... ok
+test free_list::concurrent_alloc_dealloc_churn ... ok
+test depot::concurrent_alloc_no_duplicates ... ok
+ok
+test depot::concurrent_alloc_no_duplicates ... test free_list::concurrent_alloc_dealloc_churn ... ok
+ok
+ok
+test depot::concurrent_alloc_no_duplicates ... test free_list::concurrent_alloc_dealloc_churn ... test free_list::concurrent_alloc_dealloc_churn ... ok
+test depot::concurrent_alloc_no_duplicates ... ok
+test free_list::concurrent_alloc_no_duplicates ... ok
+test free_list::concurrent_alloc_dealloc_churn ... ok
+test free_list::concurrent_alloc_no_duplicates ... ok
+ok
+ok
+test free_list::concurrent_alloc_dealloc_churn ... test free_list::concurrent_alloc_no_duplicates ... test free_list::concurrent_alloc_dealloc_churn ... ok
+test free_list::concurrent_alloc_no_duplicates ... ok
+test free_list::concurrent_alloc_dealloc_churn ... ok
+test list_buddy::concurrent_alloc_dealloc_churn ... okok
+
+test list_buddy::concurrent_alloc_dealloc_churn ... test list_buddy::concurrent_alloc_dealloc_churn ... ok
+test list_buddy::concurrent_alloc_dealloc_churn ... ok
+test free_list::concurrent_alloc_no_duplicates ... ok
+ok
+test free_list::concurrent_alloc_no_duplicates ... test free_list::concurrent_alloc_no_duplicates ... ok
+test free_list::concurrent_alloc_no_duplicates ... ok
+test list_buddy::concurrent_alloc_dealloc_churn ... ok
+test list_buddy::concurrent_alloc_dealloc_churn ... ok
+test list_buddy::concurrent_alloc_dealloc_churn ... ok
+test list_buddy::concurrent_alloc_dealloc_churn ... ok
+test list_buddy::concurrent_alloc_no_duplicates ... ok
+test list_buddy::concurrent_alloc_no_duplicates ... ok
+test list_buddy::concurrent_alloc_no_duplicates ... ok
+test magazine::concurrent_alloc_dealloc_churn ... ok
+test list_buddy::concurrent_alloc_no_duplicates ... ok
+test list_buddy::concurrent_alloc_no_duplicates ... ok
+test magazine::concurrent_alloc_dealloc_churn ... ok
+test list_buddy::concurrent_alloc_no_duplicates ... ok
+test magazine::concurrent_alloc_dealloc_churn ... ok
+test magazine::concurrent_alloc_dealloc_churn ... ok
+test magazine::concurrent_alloc_dealloc_churn ... ok
+test magazine::concurrent_alloc_no_duplicates ... ok
+test list_buddy::concurrent_alloc_no_duplicates ... ok
+test list_buddy::concurrent_alloc_no_duplicates ... ok
+ok
+test magazine::concurrent_alloc_dealloc_churn ... oktest magazine::concurrent_alloc_no_duplicates ... 
+test magazine::concurrent_alloc_no_duplicates ... ok
+ok
+test magazine::concurrent_alloc_no_duplicates ... test regioned::concurrent_alloc_dealloc_churn ... ok
+test magazine::concurrent_alloc_dealloc_churn ... ok
+test magazine::concurrent_alloc_dealloc_churn ... ok
+test magazine::concurrent_alloc_no_duplicates ... ok
+test regioned::concurrent_alloc_no_duplicates ... ok
+test regioned::concurrent_alloc_dealloc_churn ... ok
+oktest regioned::concurrent_alloc_dealloc_churn ... 
+test regioned::concurrent_alloc_dealloc_churn ... ok
+test magazine::concurrent_alloc_no_duplicates ... ok
+ok
+test magazine::concurrent_alloc_no_duplicates ... ok
+test magazine::concurrent_alloc_no_duplicates ... ok
+test regioned::concurrent_alloc_dealloc_churn ... test regioned_over_depot::concurrent_alloc_dealloc_churn ... ok
+ok
+test regioned::concurrent_alloc_no_duplicates ... test regioned::concurrent_alloc_no_duplicates ... ok
+test regioned::concurrent_alloc_no_duplicates ... ok
+test regioned::concurrent_alloc_dealloc_churn ... ok
+test regioned::concurrent_alloc_no_duplicates ... ok
+test regioned::concurrent_alloc_dealloc_churn ... ok
+test regioned_over_depot::concurrent_alloc_dealloc_churn ... ok
+ok
+test regioned_over_depot::concurrent_alloc_dealloc_churn ... oktest regioned::concurrent_alloc_dealloc_churn ... 
+test regioned_over_depot::concurrent_alloc_dealloc_churn ... ok
+test regioned_over_depot::concurrent_alloc_no_duplicates ... ok
+test regioned_over_depot::concurrent_alloc_dealloc_churn ... ok
+test regioned::concurrent_alloc_no_duplicates ... ok
+test regioned::concurrent_alloc_no_duplicates ... ok
+test regioned::concurrent_alloc_no_duplicates ... ok
+test regioned_over_magazine::concurrent_alloc_dealloc_churn ... ok
+test regioned_over_depot::concurrent_alloc_dealloc_churn ... ok
+test regioned_over_depot::concurrent_alloc_dealloc_churn ... ok
+test regioned_over_depot::concurrent_alloc_no_duplicates ... ok
+ok
+test regioned_over_depot::concurrent_alloc_dealloc_churn ... test regioned_over_depot::concurrent_alloc_no_duplicates ... ok
+test regioned_over_depot::concurrent_alloc_no_duplicates ... ok
+test regioned_over_depot::concurrent_alloc_no_duplicates ... ok
+test regioned_over_magazine::concurrent_alloc_no_duplicates ... ok
+test regioned_over_magazine::concurrent_alloc_dealloc_churn ... ok
+ok
+test regioned_over_depot::concurrent_alloc_no_duplicates ... test regioned_over_magazine::concurrent_alloc_dealloc_churn ... ok
+test regioned_over_magazine::concurrent_alloc_dealloc_churn ... ok
+okoktest regioned_over_depot::concurrent_alloc_no_duplicates ... 
+
+test regioned_over_depot::concurrent_alloc_no_duplicates ... test regioned_over_magazine::concurrent_alloc_dealloc_churn ... ok
+test summary_buddy::concurrent_alloc_dealloc_churn ... ok
+ok
+test regioned_over_magazine::concurrent_alloc_dealloc_churn ... test regioned_over_magazine::concurrent_alloc_no_duplicates ... ok
+test regioned_over_magazine::concurrent_alloc_dealloc_churn ... ok
+test regioned_over_magazine::concurrent_alloc_no_duplicates ... okok
+
+test regioned_over_magazine::concurrent_alloc_no_duplicates ... test regioned_over_magazine::concurrent_alloc_no_duplicates ... okok
+
+test regioned_over_magazine::concurrent_alloc_dealloc_churn ... test summary_buddy::concurrent_alloc_no_duplicates ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 144 filtered out; finished in 21.54s
+
+ok
+test summary_buddy::concurrent_alloc_dealloc_churn ... ok
+ok
+test regioned_over_magazine::concurrent_alloc_no_duplicates ... test summary_buddy::concurrent_alloc_dealloc_churn ... okok
+
+test summary_buddy::concurrent_alloc_dealloc_churn ... test summary_buddy::concurrent_alloc_dealloc_churn ... ok
+test regioned_over_magazine::concurrent_alloc_no_duplicates ... ok
+test regioned_over_magazine::concurrent_alloc_no_duplicates ... ok
+test summary_buddy::concurrent_alloc_no_duplicates ... ok
+test summary_buddy::concurrent_alloc_no_duplicates ... ok
+test summary_buddy::concurrent_alloc_no_duplicates ... ok
+test summary_buddy::concurrent_alloc_no_duplicates ... ok
+test summary_buddy::concurrent_alloc_dealloc_churn ... ok
+test summary_buddy::concurrent_alloc_dealloc_churn ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 144 filtered out; finished in 22.72s
+
+ok
+
+test result: okok
+. 18 passed; 0 failed; 0 ignored; 0 measured; 144 filtered outok
+test summary_buddy::concurrent_alloc_dealloc_churn ... ; finished in 22.56s
+test result: 
+
+okok
+. 18 passed; 0 failed; 0 ignored; 0 measured; 144 filtered out; finished in 23.61s
+
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 144 filtered out; finished in 23.41s
+
+ok
+test summary_buddy::concurrent_alloc_no_duplicates ... ok
+test summary_buddy::concurrent_alloc_no_duplicates ... ok
+test summary_buddy::concurrent_alloc_no_duplicates ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 144 filtered out; finished in 23.34s
+
+ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 144 filtered out; finished in 23.42s
+
+ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 144 filtered out; finished in 23.03s
+
