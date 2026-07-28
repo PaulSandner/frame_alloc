@@ -31,8 +31,32 @@
 #
 # Run all layers:   ./scripts/verify.sh
 # Run one layer:    ./scripts/verify.sh tsan   (or: tests | miri | miri-concurrent | audit)
+#
+# Archiving a run:  ./scripts/verify.sh --log            (writes validation/<layer>.log)
+#                   ./scripts/verify.sh --log=DIR miri
+#
+# --log tees each layer's combined output to its own file and prefixes it with a
+# provenance header (commit, dirty flag, host, and the toolchain versions that
+# layer actually used). The nightly a Miri log was produced with is not
+# reconstructable later, so an archived log without it is of little use.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+LOG_DIR=""
+
+usage() {
+    echo "usage: $0 [--log[=DIR]] [all|tests|tsan|miri|miri-concurrent|audit]" >&2
+}
+
+while [[ "${1:-}" == -* ]]; do
+    case "$1" in
+        --log) LOG_DIR="validation" ;;
+        --log=*) LOG_DIR="${1#--log=}" ;;
+        -h | --help) usage; exit 0 ;;
+        *) echo "unknown option: $1" >&2; usage; exit 2 ;;
+    esac
+    shift
+done
 
 run_tests() {
     echo "== unit + doc tests (stable) =="
@@ -51,15 +75,24 @@ run_tsan() {
         --lib --test conformance -- concurrent mutual_exclusion_under_contention
 }
 
-# Curated white-box unit tests that exercise the crate's core unsafe.
+# Curated white-box unit tests that exercise the crate's core unsafe. Miri is far
+# too slow to run the whole suite, so this list is chosen for coverage of the
+# unsafe categories rather than breadth.
 MIRI_TESTS=(
-    coalesce_left_right_both
-    hhdm_round_trip
-    large_page_aligned_alloc
+    # In-pool bitmap: placement, split/merge arithmetic, and the guarantee that
+    # metadata never writes into a frame that was handed out.
     managed_frames_not_written
-    phantom_origin
-    default_selector_alloc_dealloc
+    bitmap_hosted_past_span_start_hole
+    free_stats_split_and_merge
+    # Span geometry: unaligned phys_base prefix reservation and order rounding.
+    phantom_prefix_reserved_for_unaligned_phys_base
+    multi_frame_count_rounds_up_to_order
+    # Cache tier: depot overflow with cross-CPU reuse, and sibling-magazine steal.
     frees_overflow_into_depot_and_other_cpu_reuses
+    single_frame_oom_steals_from_sibling_magazine
+    # Region routing: CPU-selected allocation and address-routed donation.
+    default_selector_alloc_dealloc
+    add_usable_routes_to_owning_region
 )
 
 run_miri() {
@@ -80,22 +113,53 @@ run_audit() {
     RUSTFLAGS="--cfg audit" cargo test --features stats
 }
 
+provenance_header() {
+    local layer=$1
+    echo "=== frame-alloc verify.sh — layer: $layer ==="
+    echo "date (UTC) : $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "commit     : $(git rev-parse HEAD 2>/dev/null || echo unknown)"
+    if [[ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
+        echo "tree       : DIRTY — this log does not correspond to the commit above"
+    fi
+    echo "host       : $(uname -srm)"
+    echo "rustc      : $(rustc -V 2>/dev/null || echo unknown)"
+    echo "cargo      : $(cargo -V 2>/dev/null || echo unknown)"
+    case "$layer" in
+        tsan | miri | miri-concurrent)
+            echo "nightly    : $(rustc +nightly -V 2>/dev/null || echo 'not installed')"
+            ;;
+    esac
+    case "$layer" in
+        miri | miri-concurrent)
+            echo "miri       : $(cargo +nightly miri -V 2>/dev/null || echo 'not installed')"
+            ;;
+    esac
+    echo
+}
+
+# Dispatch one layer, teeing it to $LOG_DIR/<layer>.log when --log is set. The
+# tee runs inside the pipeline, so a failing layer still leaves its log behind
+# (pipefail then propagates the failure and set -e aborts, as without --log).
+run_layer() {
+    local layer=$1 fn="run_${1//-/_}"
+    if [[ -z "$LOG_DIR" ]]; then
+        "$fn"
+        return
+    fi
+    mkdir -p "$LOG_DIR"
+    { provenance_header "$layer"; "$fn"; } 2>&1 | tee "$LOG_DIR/$layer.log"
+}
+
 case "${1:-all}" in
-    tests) run_tests ;;
-    tsan) run_tsan ;;
-    miri) run_miri ;;
-    miri-concurrent) run_miri_concurrent ;;
-    audit) run_audit ;;
+    tests | tsan | miri | miri-concurrent | audit) run_layer "$1" ;;
     all)
-        run_tests
-        run_tsan
-        run_miri
-        run_miri_concurrent
-        run_audit
+        for layer in tests tsan miri miri-concurrent audit; do
+            run_layer "$layer"
+        done
         echo "All verification layers passed."
         ;;
     *)
-        echo "usage: $0 [all|tests|tsan|miri|miri-concurrent|audit]" >&2
+        usage
         exit 2
         ;;
 esac

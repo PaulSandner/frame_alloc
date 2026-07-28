@@ -75,13 +75,42 @@ jobs:
           components: miri
       - uses: Swatinem/rust-cache@v2
       - name: cargo miri test (curated subset)
+        # Keep this filter list in sync with MIRI_TESTS in scripts/verify.sh. A
+        # name that matches nothing does not fail — it silently runs fewer tests.
         run: |
           cargo miri test --lib --features stats -- \
-            coalesce_left_right_both hhdm_round_trip \
-            large_page_aligned_alloc managed_frames_not_written \
-            phantom_origin default_selector_alloc_dealloc
+            managed_frames_not_written \
+            bitmap_hosted_past_span_start_hole \
+            free_stats_split_and_merge \
+            phantom_prefix_reserved_for_unaligned_phys_base \
+            multi_frame_count_rounds_up_to_order \
+            frees_overflow_into_depot_and_other_cpu_reuses \
+            single_frame_oom_steals_from_sibling_magazine \
+            default_selector_alloc_dealloc \
+            add_usable_routes_to_owning_region
         env:
           MIRIFLAGS: "-Zmiri-permissive-provenance"
+
+  # Weak-memory emulation over 16 scheduler seeds — the only layer that can
+  # surface an insufficient atomic ordering. TSan flags unsynchronised accesses
+  # but not synchronised-but-wrong protocols, and the x86 runners' TSO model
+  # hides acquire/release mistakes at runtime. cfg(miri) shrinks iteration
+  # counts to keep this tractable; it is still the slowest job here.
+  miri-concurrent:
+    name: Miri (concurrent / weak memory)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo miri test (threaded, 16 seeds)
+        run: |
+          cargo miri test --features stats --lib --test conformance \
+            -- concurrent mutual_exclusion_under_contention
+        env:
+          MIRIFLAGS: "-Zmiri-permissive-provenance -Zmiri-many-seeds=0..16"
 
   # Per-op structural-invariant check. Audit-incompatible tests are gated in code.
   audit:
