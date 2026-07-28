@@ -1,17 +1,17 @@
 {
-  "benchmark": "micro_init",
-  "machine": "laptop",
+  "benchmark": "footprint",
+  "machine": "deterministic",
   "hostname": "pauls-HP-Laptop-17-cn0xxx",
-  "timestamp_utc": "2026-07-14T00:27:45+00:00",
+  "timestamp_utc": "2026-07-28T15:30:28+00:00",
   "run_window_utc": {
-    "started": "2026-07-13T23:41:05Z",
-    "finished": "2026-07-14T00:27:45Z"
+    "started": null,
+    "finished": null
   },
   "git": {
-    "commit": "556828df194aed24855e0a02520ae9935aec88dc",
+    "commit": "bb4a2eef854c6f1e1043855a7d868960e3837df0",
     "branch": "HEAD",
     "dirty": false,
-    "describe": "thesis-bench-code",
+    "describe": "thesis-workload-bench-code",
     "diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "toolchain": {
@@ -20,7 +20,7 @@
     "bench_profile": "release (cargo bench)"
   },
   "os": {
-    "uname": "Linux 6.17.0-35-generic x86_64 GNU/Linux",
+    "uname": "Linux 7.0.0-28-generic x86_64 GNU/Linux",
     "distro": "Ubuntu 24.04.4 LTS"
   },
   "cpu": {
@@ -44,7 +44,7 @@
       6,
       7
     ],
-    "benchmark_cpu_list": "0,1,2,3,4,5,6,7"
+    "benchmark_cpu_list": null
   },
   "cpu_freq": {
     "governor": "performance",
@@ -57,20 +57,17 @@
     "cpuinfo_max_mhz": 2400
   },
   "memory": {
-    "MemTotal": "16036244 kB",
-    "MemAvailable": "13376408 kB",
+    "MemTotal": "16032996 kB",
+    "MemAvailable": "6660008 kB",
     "SwapTotal": "4194300 kB",
-    "SwapFree": "3908016 kB"
+    "SwapFree": "2840324 kB"
   },
-  "kernel_cmdline": "BOOT_IMAGE=/boot/vmlinuz-6.17.0-35-generic root=UUID=820b74dc-56b5-4ad6-95c9-9c1b0b2e63dc ro quiet splash vt.handoff=7",
+  "kernel_cmdline": "BOOT_IMAGE=/boot/vmlinuz-7.0.0-28-generic root=UUID=820b74dc-56b5-4ad6-95c9-9c1b0b2e63dc ro quiet splash vt.handoff=7",
   "bench_env": {
-    "BENCH_MAX_THREADS": null,
-    "BENCH_CPU_LIST": "0,1,2,3,4,5,6,7",
-    "BENCH_RUN_STARTED_UTC": "2026-07-13T23:41:05Z",
-    "BENCH_RUN_FINISHED_UTC": "2026-07-14T00:27:45Z"
+    "BENCH_MAX_THREADS": null
   },
   "measurement": {
-    "instant_floor_ns": 50
+    "instant_floor_ns": null
   },
   "harness_versions": {
     "criterion": "0.8.2"
